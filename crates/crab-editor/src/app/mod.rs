@@ -344,7 +344,7 @@ impl EditorApp {
             console: Default::default(),
             dialog: None,
             pull: None,
-            theme: theme::light(),
+            theme: theme::material(theme::saved_seed(), false),
             themes: theme::load_all(),
             theme_editor: None,
             block_editor: None,
@@ -404,9 +404,9 @@ impl EditorApp {
                 crate::i18n::msg("Сохранённые пароли не прочитаны: {0}", &[&e]),
             ),
         }
-        if let Some(t) =
-            theme::saved_choice().and_then(|n| app.themes.iter().find(|t| t.name == n).cloned())
-        {
+        // Without a saved choice the Material light theme is used.
+        let choice = theme::saved_choice().unwrap_or_else(|| theme::MATERIAL_LIGHT.to_owned());
+        if let Some(t) = app.themes.iter().find(|t| t.name == choice).cloned() {
             app.theme = t;
         }
         if let Some(lang) = theme::saved_language().and_then(|c| crate::i18n::Lang::from_code(&c)) {
@@ -521,6 +521,7 @@ impl eframe::App for EditorApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        crate::theme::paint_background(&ctx, &self.theme);
         crate::splash::show(&ctx);
         crab_core::local::editor_beat(self.doc.as_ref().map(|d| d.project.path.as_path()));
         ctx.request_repaint_after(crab_core::local::EDITOR_BEAT);
@@ -599,9 +600,6 @@ impl eframe::App for EditorApp {
         egui::Panel::top("menu").show(ui, |ui| {
             self.title_bar(ui);
         });
-        if self.doc.is_some() {
-            egui::Panel::top("mode_tabs").show(ui, |ui| crate::panelview::tabs(self, ui));
-        }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         let mut sizes = self.panels;
         if sizes.log_open {
@@ -617,6 +615,13 @@ impl eframe::App for EditorApp {
             egui::Panel::bottom("log_collapsed")
                 .resizable(false)
                 .show(ui, |ui| panels::bottom(self, ui, &mut sizes.log_open));
+        }
+        if self.doc.is_some() {
+            egui::Panel::left("rail")
+                .resizable(false)
+                .exact_size(crate::md::RAIL_WIDTH)
+                .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(0))
+                .show(ui, |ui| crate::panelview::rail(self, ui));
         }
         panels::side_panel(
             ui,

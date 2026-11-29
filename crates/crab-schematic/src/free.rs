@@ -99,6 +99,7 @@ pub(crate) fn free_sheets(
             .panel_layout
             .caption(id)
             .map_or(default, str::to_owned);
+        crate::texts::draw_texts(&mut c, &project.panel_layout, id);
         sheets.push(Sheet::new(Some(id), title, c));
     }
     (sheets, places, drawn)

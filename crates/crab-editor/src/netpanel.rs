@@ -167,7 +167,7 @@ fn service(
                     crate::i18n::tr("Двойной щелчок — настройки; перетащите весь блок на плату")
                 })
             }
-            _ => ui.selectable_label(false, title_text),
+            _ => crate::md::row(ui, false, title_text),
         };
         if let Some(b) = block {
             if resp.double_clicked() {

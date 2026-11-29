@@ -214,12 +214,45 @@ pub fn install_fonts(ctx: &egui::Context) {
         ("indic-fallback", r"C:\Windows\Fonts\Nirmala.ttf"),
     ];
     let mut fonts = egui::FontDefinitions::default();
+    // Roboto is the text of the interface (`specs/material-ui`, task 5; Apache 2.0, see
+    // `fonts/LICENSE-Roboto.txt`); egui's own fonts stay behind it for the signs it lacks.
+    fonts.font_data.insert(
+        "roboto".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../fonts/Roboto-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "roboto-medium".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../fonts/Roboto-Medium.ttf"
+        ))),
+    );
+    if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        list.insert(0, "roboto".to_owned());
+    }
+    // Headings and buttons of the Material look: `FontFamily::Name("medium")`.
+    let mut medium = vec!["roboto-medium".to_owned()];
+    medium.extend(
+        fonts
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default(),
+    );
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("medium".into()), medium);
     for (name, path) in CANDIDATES {
         let Ok(bytes) = fs::read(path) else { continue };
         fonts
             .font_data
             .insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        for family in [
+            egui::FontFamily::Proportional,
+            egui::FontFamily::Monospace,
+            egui::FontFamily::Name("medium".into()),
+        ] {
             if let Some(list) = fonts.families.get_mut(&family) {
                 list.push(name.to_owned());
             }

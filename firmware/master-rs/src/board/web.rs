@@ -153,7 +153,8 @@ fn start_server() -> Option<EspHttpServer<'static>> {
             } else {
                 "GET"
             };
-            let request = Request::from_uri(name, &uri, body);
+            let mut request = Request::from_uri(name, &uri, body);
+            request.own_page = req.header("X-Crab") == Some("1");
             let info = system_info();
             let response = {
                 let mut guard = lock();

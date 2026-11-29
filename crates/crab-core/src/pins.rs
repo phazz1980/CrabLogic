@@ -341,6 +341,15 @@ impl BoardLayout {
         &self.expanders
     }
 
+    /// The bus of the board by default: the SDA and SCL pins of its first expander, when it has
+    /// some. Used while the project sets no shared bus (`[i2c]`).
+    pub fn default_bus(&self) -> Option<(i64, i64)> {
+        self.expanders
+            .first()
+            .map(|b| (b.expander.sda, b.expander.scl))
+            .filter(|(sda, scl)| *sda >= 0 && *scl >= 0)
+    }
+
     /// The board's description of the project's expander, if it is the same chip.
     pub fn expander_for(&self, e: &Expander) -> Option<&BoardExpander> {
         self.expanders.iter().find(|b| b.is(e))

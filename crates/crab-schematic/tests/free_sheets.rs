@@ -400,3 +400,251 @@ fn a_breaker_put_by_hand_is_drawn_like_on_the_power_sheet() {
     let x = |name: &str| ports.iter().find(|p| p.name == name).unwrap().x;
     assert_eq!(x("1"), x("2"));
 }
+
+#[test]
+fn a_module_put_on_a_free_sheet_is_drawn_as_a_box_with_wires_between_modules() {
+    let panel = format!(
+        "{PANEL}
+[[device]]
+id = \"A1\"
+kind = \"module\"
+element = \"thermo2\"
+
+[[device]]
+id = \"A2\"
+kind = \"module\"
+element = \"thermo2\"
+
+[[link]]
+from = \"A1:A\"
+to = \"A2:A\"
+
+[[element]]
+id = \"thermo2\"
+name = \"Терморегулятор\"
+prefix = \"A\"
+
+[[element.terminal_group]]
+caption = \"Питание\"
+kind = \"power\"
+side = \"top\"
+terminals = [\"L\", \"N\"]
+
+[[element.terminal_group]]
+caption = \"RS-485\"
+kind = \"bus\"
+side = \"bottom\"
+terminals = [\"A\", \"B\", \"GND\"]
+"
+    );
+    let mut project = pump(&panel);
+    project
+        .panel_layout
+        .place("A1", SheetId::Free(0), 200.0, 300.0);
+    project
+        .panel_layout
+        .place("A2", SheetId::Free(0), 500.0, 300.0);
+    let doc = document(&project);
+    let here = sheet(&doc, first_free(&doc));
+    assert_eq!(here.id, Some(SheetId::Free(0)));
+    assert!(has_symbol(here, "control", "A1"));
+    assert!(has_symbol(here, "control", "A2"));
+    assert!(has_wire(here, "A1:A>A2:A"));
+    // A module is no part of the chain of the supply: the power sheets do not draw it, even when
+    // it is not marked as free.
+    for sheet in doc
+        .sheets
+        .iter()
+        .filter(|s| matches!(s.id, Some(SheetId::Power(_))))
+    {
+        assert!(!has_symbol(sheet, "power", "A1"));
+        assert!(!has_symbol(sheet, "power", "A2"));
+    }
+}
+
+/// How far the lines of the wire `key` reach vertically on `sheet`.
+fn wire_reach(sheet: &Sheet, key: &str) -> f32 {
+    use crab_schematic::Op;
+    let item = sheet
+        .items
+        .iter()
+        .find(|i| matches!(&i.kind, ItemKind::Wire { key: k, .. } if k == key))
+        .unwrap();
+    let ys: Vec<f32> = item
+        .ops
+        .iter()
+        .filter_map(|&o| match &sheet.ops[o] {
+            Op::Line { points, .. } => Some(points.iter().map(|p| p.1).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    ys.iter().copied().fold(f32::MIN, f32::max) - ys.iter().copied().fold(f32::MAX, f32::min)
+}
+
+/// A hand wire from a module on a power sheet to a supply line is drawn to the line, which goes on
+/// to it, and not as a stub with the name of the line.
+#[test]
+fn a_wire_from_a_module_to_a_supply_line_is_drawn_to_the_line() {
+    let panel = format!(
+        "{PANEL}
+[[device]]
+id = \"A1\"
+kind = \"module\"
+element = \"m\"
+
+[[link]]
+from = \"A1:N\"
+to = \"bus:N\"
+
+[[element]]
+id = \"m\"
+name = \"M\"
+prefix = \"A\"
+
+[[element.terminal_group]]
+kind = \"power\"
+side = \"top\"
+terminals = [\"L\", \"N\"]
+"
+    );
+    let mut project = pump(&panel);
+    project
+        .panel_layout
+        .place("A1", SheetId::Power(0), 900.0, 300.0);
+    let doc = document(&project);
+    let here = doc
+        .sheets
+        .iter()
+        .find(|s| has_symbol(s, "control", "A1"))
+        .expect("the module is drawn on the power sheet");
+    assert!(has_wire(here, "A1:N>bus:N"));
+    // It runs down to the line, far beyond a stub.
+    assert!(wire_reach(here, "A1:N>bus:N") > 100.0);
+}
+
+/// The same wire turned into a reference ends in a stub with the name of the line.
+#[test]
+fn a_wire_from_a_module_to_a_supply_line_turns_into_a_reference() {
+    let panel = format!(
+        "{PANEL}
+[[device]]
+id = \"A1\"
+kind = \"module\"
+element = \"m\"
+
+[[link]]
+from = \"A1:N\"
+to = \"bus:N\"
+
+[[element]]
+id = \"m\"
+name = \"M\"
+prefix = \"A\"
+
+[[element.terminal_group]]
+kind = \"power\"
+side = \"top\"
+terminals = [\"L\", \"N\"]
+"
+    );
+    let mut project = pump(&panel);
+    project
+        .panel_layout
+        .place("A1", SheetId::Power(0), 900.0, 300.0);
+    project.panel_layout.set_broken("A1:N>bus:N", true);
+    let doc = document(&project);
+    let here = doc
+        .sheets
+        .iter()
+        .find(|s| has_symbol(s, "control", "A1"))
+        .unwrap();
+    // A stub with a break mark, no line down to the rail.
+    assert!(wire_reach(here, "A1:N>bus:N") < 20.0);
+}
+
+/// The same for a coil put on a power sheet: its wire to a supply line is drawn to the line.
+#[test]
+fn a_wire_from_a_coil_to_a_supply_line_is_drawn_to_the_line() {
+    let panel = format!(
+        "{PANEL}
+[[link]]
+from = \"K9:A1\"
+to = \"bus:L\"
+"
+    );
+    let mut project = pump(&panel);
+    project
+        .panel_layout
+        .place("K9/coil", SheetId::Power(0), 900.0, 300.0);
+    let doc = document(&project);
+    let here = doc
+        .sheets
+        .iter()
+        .find(|s| has_wire(s, "K9:A1>bus:L"))
+        .expect("the wire is drawn");
+    assert!(wire_reach(here, "K9:A1>bus:L") > 100.0);
+}
+
+/// The vertical wire of a module to a supply line can be moved sideways like the others.
+#[test]
+fn the_vertical_wire_to_a_supply_line_moves_sideways() {
+    use crab_schematic::Op;
+    let panel = format!(
+        "{PANEL}
+[[device]]
+id = \"A1\"
+kind = \"module\"
+element = \"m\"
+
+[[link]]
+from = \"A1:N\"
+to = \"bus:N\"
+
+[[element]]
+id = \"m\"
+name = \"M\"
+prefix = \"A\"
+
+[[element.terminal_group]]
+kind = \"power\"
+side = \"top\"
+terminals = [\"L\", \"N\"]
+"
+    );
+    let mut project = pump(&panel);
+    project
+        .panel_layout
+        .place("A1", SheetId::Power(0), 900.0, 300.0);
+    let width = |project: &Project| {
+        let doc = document(project);
+        let here = doc
+            .sheets
+            .iter()
+            .find(|s| has_wire(s, "A1:N>bus:N"))
+            .unwrap();
+        let item = here
+            .items
+            .iter()
+            .find(|i| matches!(&i.kind, ItemKind::Wire { key, .. } if key == "A1:N>bus:N"))
+            .unwrap();
+        let xs: Vec<f32> = item
+            .ops
+            .iter()
+            .filter_map(|&o| match &here.ops[o] {
+                Op::Line { points, .. } => Some(points.iter().map(|p| p.0).collect::<Vec<_>>()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min)
+    };
+    assert!(width(&project) < 1.0, "straight down at first");
+    project
+        .panel_layout
+        .set_jog("A1:N>bus:N", true, Some(960.0));
+    assert!(
+        width(&project) > 20.0,
+        "the vertical segment moved sideways"
+    );
+}

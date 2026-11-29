@@ -54,6 +54,8 @@ pub fn device_kind_name(kind: DeviceKind, lang: Lang) -> &'static str {
         DeviceKind::Sensor => lang.pick("Датчик", "Sensor"),
         DeviceKind::Button => lang.pick("Кнопка", "Push button"),
         DeviceKind::Aux => lang.pick("Дополнительный контакт", "Auxiliary contact"),
+        DeviceKind::Line => lang.pick("Линия питания", "Supply line"),
+        DeviceKind::Module => lang.pick("Модуль", "Module"),
     }
 }
 
@@ -121,7 +123,8 @@ pub fn terminals_table(project: &Project, nets: &Nets, lang: Lang) -> Table {
 
 /// All the wires, by number.
 pub fn wires_table(nets: &Nets, lang: Lang) -> Table {
-    let mut wires: Vec<_> = nets.wires.iter().collect();
+    // A wire that is not numbered (`0`) is not listed.
+    let mut wires: Vec<_> = nets.wires.iter().filter(|w| w.number > 0).collect();
     wires.sort_by_key(|w| w.number);
     let rows = wires
         .iter()
@@ -160,23 +163,58 @@ pub fn bom_table(project: &Project, lang: Lang) -> Table {
         kind: DeviceKind,
         rating: &'a str,
         part: &'a str,
+        /// The element and the data of a module: modules of different elements or data are
+        /// different lines.
+        element: &'a str,
+        data: &'a std::collections::BTreeMap<String, String>,
         designations: Vec<String>,
     }
     let mut lines: Vec<Line> = Vec::new();
     for d in &project.panel.devices {
-        match lines
-            .iter_mut()
-            .find(|l| l.kind == d.kind && l.rating == d.rating && l.part == d.part)
-        {
+        match lines.iter_mut().find(|l| {
+            l.kind == d.kind
+                && l.rating == d.rating
+                && l.part == d.part
+                && l.element == d.element
+                && l.data == &d.data
+        }) {
             Some(line) => line.designations.push(d.designation()),
             None => lines.push(Line {
                 kind: d.kind,
                 rating: &d.rating,
                 part: &d.part,
+                element: &d.element,
+                data: &d.data,
                 designations: vec![d.designation()],
             }),
         }
     }
+    // A module is named by its element; its data fields follow the rating.
+    let name_of = |l: &Line| match project.panel.element(l.element) {
+        Some(e) if l.kind == DeviceKind::Module => e.name.clone(),
+        _ => device_kind_name(l.kind, lang).to_owned(),
+    };
+    let rating_of = |l: &Line| {
+        let fields = l.data.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| {
+            let caption = project
+                .panel
+                .element(l.element)
+                .and_then(|e| e.fields.iter().find(|f| f.name == *k))
+                .map_or(k.as_str(), |f| {
+                    if f.caption.is_empty() {
+                        f.name.as_str()
+                    } else {
+                        f.caption.as_str()
+                    }
+                });
+            format!("{caption}: {v}")
+        });
+        std::iter::once(l.rating.to_owned())
+            .filter(|r| !r.is_empty())
+            .chain(fields)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let total: usize = lines.iter().map(|l| l.designations.len()).sum();
     let rows = lines
         .iter()
@@ -185,8 +223,8 @@ pub fn bom_table(project: &Project, lang: Lang) -> Table {
             vec![
                 (i + 1).to_string(),
                 l.designations.join(", "),
-                device_kind_name(l.kind, lang).to_owned(),
-                l.rating.to_owned(),
+                name_of(l),
+                rating_of(l),
                 l.part.to_owned(),
                 l.designations.len().to_string(),
             ]

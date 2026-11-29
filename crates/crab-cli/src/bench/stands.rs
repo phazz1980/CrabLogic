@@ -394,6 +394,7 @@ impl Builder {
                 uart: Vec::new(),
                 retain: Default::default(),
                 run: Default::default(),
+                i2c: Default::default(),
             },
             logic: Logic::default(),
             layout: Layout::default(),

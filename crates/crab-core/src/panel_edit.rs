@@ -3,7 +3,7 @@
 //!
 //! Every operation checks everything first and changes nothing when it refuses.
 
-use crate::panel::{link_device, ContactForm, DeviceKind, Panel, WireLink};
+use crate::panel::{link_device, ContactForm, Device, DeviceKind, Panel, WireLink};
 use crate::{panel_binding, panel_tags, Library, ParamKind, ParamValue, Project};
 
 /// Designation of the controller board in the wires (the same as `crab_schematic::BOARD`).
@@ -14,7 +14,11 @@ const BOARD: &str = "A1";
 fn never_fed(kind: DeviceKind) -> bool {
     matches!(
         kind,
-        DeviceKind::Feed | DeviceKind::Sensor | DeviceKind::Button | DeviceKind::Aux
+        DeviceKind::Feed
+            | DeviceKind::Sensor
+            | DeviceKind::Button
+            | DeviceKind::Aux
+            | DeviceKind::Line
     )
 }
 
@@ -32,6 +36,7 @@ fn can_feed(kind: DeviceKind) -> bool {
             | DeviceKind::Contactor
             | DeviceKind::Relay
             | DeviceKind::Terminal
+            | DeviceKind::Line
     )
 }
 
@@ -52,6 +57,8 @@ fn kind_name(kind: DeviceKind) -> &'static str {
         DeviceKind::Sensor => "датчик",
         DeviceKind::Button => "кнопка",
         DeviceKind::Aux => "доп. контакт",
+        DeviceKind::Line => "линия питания",
+        DeviceKind::Module => "модуль",
     }
 }
 
@@ -150,6 +157,75 @@ impl Panel {
         }
         *self = next;
         Ok(())
+    }
+
+    /// Puts a supply line on the output of the switching device `on` (spec power-line): the new
+    /// line `W1` takes over what `on` fed (its `load` and the devices on a branch of it), so the
+    /// chain goes on from the line. Returns the designation of the line. Nothing changes when it
+    /// refuses: `on` is not a switching device, or already has a line.
+    pub fn add_line(&mut self, on: &str) -> Result<String, String> {
+        let (kind, relay_contact) = self.feed_kind(on)?;
+        let switching = matches!(
+            kind,
+            DeviceKind::Breaker
+                | DeviceKind::Rcd
+                | DeviceKind::Fuse
+                | DeviceKind::Switch
+                | DeviceKind::Contactor
+                | DeviceKind::Relay
+        );
+        if !switching && !relay_contact {
+            return Err(format!(
+                "-{on}: линию питания ставят на выход аппарата (автомат, УЗО, предохранитель, рубильник, контактор, реле) или контакта реле"
+            ));
+        }
+        if self.device(on).is_some_and(|d| d.main) {
+            return Err(format!(
+                "-{on}: вводной аппарат — шины ввода продолжаются от него сами, линию питания на него не ставят"
+            ));
+        }
+        if let Some(line) = self
+            .devices
+            .iter()
+            .find(|d| d.kind == DeviceKind::Line && d.of == on)
+        {
+            return Err(format!(
+                "-{on}: на выходе уже стоит линия питания -{}",
+                line.id
+            ));
+        }
+        let id = self.next_id(DeviceKind::Line);
+        let mut load = String::new();
+        for d in &mut self.devices {
+            if d.id == on {
+                load = std::mem::replace(&mut d.load, id.clone());
+            } else if d.from == on {
+                d.from = id.clone();
+            }
+        }
+        self.devices.push(Device {
+            id: id.clone(),
+            kind: DeviceKind::Line,
+            rating: String::new(),
+            part: String::new(),
+            bind: String::new(),
+            load,
+            poles: None,
+            of: on.to_owned(),
+            form: ContactForm::default(),
+            pins: String::new(),
+            from: String::new(),
+            free: false,
+            series: String::new(),
+            conductors: Vec::new(),
+            via: String::new(),
+            no_pe: false,
+            names: Vec::new(),
+            main: false,
+            element: String::new(),
+            data: Default::default(),
+        });
+        Ok(id)
     }
 
     /// Makes `parent` feed `device`: `parent.load = device`. `None`, or a feed as the parent, means
@@ -257,8 +333,13 @@ pub fn reassign_contact(project: &mut Project, id: &str, of: &str) -> Result<Str
     } else {
         let owner = panel
             .device(of)
-            .filter(|d| matches!(d.kind, DeviceKind::Relay | DeviceKind::Contactor))
-            .ok_or_else(|| format!("«{of}»: нет такого реле или контактора"))?;
+            .filter(|d| {
+                matches!(
+                    d.kind,
+                    DeviceKind::Relay | DeviceKind::Contactor | DeviceKind::Module
+                )
+            })
+            .ok_or_else(|| format!("«{of}»: нет такого реле, контактора или модуля"))?;
         Some(owner.kind)
     };
     // A relay contact that switches a load of its own stays a relay contact: only a relay's
@@ -266,7 +347,7 @@ pub fn reassign_contact(project: &mut Project, id: &str, of: &str) -> Result<Str
     let powered = !contact.from.is_empty()
         || !contact.load.is_empty()
         || panel.devices.iter().any(|d| d.load == id || d.from == id);
-    if powered && owner_kind != Some(DeviceKind::Relay) {
+    if powered && !matches!(owner_kind, Some(DeviceKind::Relay | DeviceKind::Module)) {
         return Err(format!(
             "контакт «{id}» коммутирует нагрузку: его можно перенести только на другое реле"
         ));

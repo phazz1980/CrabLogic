@@ -601,38 +601,72 @@ fn web_page_goes_through_the_master() {
     assert!(io.web_layout.contains("\"k\":\"textin\""));
     assert!(io.web_layout.contains("\"y\":1"));
     assert!(io.web_layout.contains("\"k\":\"chart\""));
-    // An image of a widget (`tank_2`) is not a widget of its own.
+    // An image of a widget (`tank_2`) is not a widget of its own. The shape and the image (layer -1)
+    // go first, under the rest: the other widgets follow them.
     let kinds: Vec<u8> = io.web_items.iter().map(|i| i.kind).collect();
     assert_eq!(
         kinds,
-        [0, 0, 2, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1]
+        [0, 0, 0, 0, 2, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1]
     );
     // The network form: defaults from the block, one widget of the table; the saved ssid is shown.
     assert_eq!(io.web_net.len(), 10);
     assert_eq!(io.web_net[0], "home");
     assert_eq!(io.web_net[2], "1");
     // The slider keeps its initial value; the text input its initial text.
-    assert_eq!(io.web_items[1].value, 25.0);
-    assert_eq!(io.web_items[2].text, "CRAB");
+    assert_eq!(io.web_items[3].value, 25.0);
+    assert_eq!(io.web_items[4].text, "CRAB");
     // The chart: 30 points and a period of 2 s go to the master, which samples the value itself.
-    assert_eq!(io.web_items[5].points, 30);
-    assert_eq!(io.web_items[5].value, 25.0);
+    assert_eq!(io.web_items[7].points, 30);
+    assert_eq!(io.web_items[7].value, 25.0);
     module.step(10).unwrap();
     let io = module.io();
-    assert_eq!(io.web_items[3].value, 25.0, "value shown from the slider");
-    assert_eq!(io.web_items[6].text, "Привет, CRAB");
+    assert_eq!(io.web_items[5].value, 25.0, "value shown from the slider");
+    assert_eq!(io.web_items[8].text, "Привет, CRAB");
     assert_eq!(io.web_items[17].text, "home", "ssid from the form");
     // The page changes the switch, the slider and the name.
     let io = module.io_mut();
-    io.web_items[0].value = 1.0;
-    io.web_items[1].value = 70.0;
-    io.web_items[2].text = "Мир".to_string();
+    io.web_items[2].value = 1.0;
+    io.web_items[3].value = 70.0;
+    io.web_items[4].text = "Мир".to_string();
     module.step(10).unwrap();
     module.step(10).unwrap();
     let io = module.io();
-    assert_eq!(io.web_items[3].value, 70.0);
-    assert_eq!(io.web_items[4].value, 1.0, "led follows the switch");
-    assert_eq!(io.web_items[6].text, "Привет, Мир");
+    assert_eq!(io.web_items[5].value, 70.0);
+    assert_eq!(io.web_items[6].value, 1.0, "led follows the switch");
+    assert_eq!(io.web_items[8].text, "Привет, Мир");
+}
+
+/// A linked input holds a control: the number input shows the slider and the page cannot change it.
+#[test]
+fn a_linked_input_holds_a_web_control() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/web_wasm")).unwrap();
+    project.logic.links.push(crab_core::Link {
+        from: "level.out".parse().unwrap(),
+        to: "inp.in".parse().unwrap(),
+    });
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    module.step(10).unwrap();
+    // The table follows the layout: the item of the input is the one captioned «Уставка».
+    let at = |layout: &str, caption: &str| {
+        let pos = layout.find(&format!("\"l\":\"{caption}\"")).unwrap();
+        layout[..pos].matches("\"k\":").count() - 1
+    };
+    let io = module.io();
+    let (slider, input) = (at(&io.web_layout, "Уровень"), at(&io.web_layout, "Уставка"));
+    assert_eq!(io.web_items[input].value, io.web_items[slider].value);
+    let io = module.io_mut();
+    io.web_items[slider].value = 70.0;
+    io.web_items[input].value = 5.0;
+    module.step(10).unwrap();
+    assert_eq!(
+        module.io().web_items[input].value,
+        70.0,
+        "the schema wins over the page"
+    );
 }
 
 #[test]

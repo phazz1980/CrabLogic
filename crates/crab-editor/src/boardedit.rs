@@ -498,16 +498,22 @@ fn confirm_close(app: &mut EditorApp, ctx: &egui::Context, ed: &mut BoardEditor)
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(def.is_ok(), egui::Button::new(crate::i18n::tr("Сохранить")))
-                .clicked()
+            if crate::md::button(
+                ui,
+                crate::md::Kind::Filled,
+                None,
+                crate::i18n::tr("Сохранить"),
+                def.is_ok(),
+            )
+            .clicked()
             {
                 answer = Some(1);
             }
-            if ui.button(crate::i18n::tr("Выйти без сохранения")).clicked() {
+            if crate::md::tonal(ui, crate::i18n::tr("Выйти без сохранения")).clicked()
+            {
                 answer = Some(2);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(0);
@@ -546,10 +552,10 @@ fn confirm_delete(app: &mut EditorApp, ctx: &egui::Context, ed: &mut BoardEditor
         ));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button(crate::i18n::tr("Удалить")).clicked() {
+            if crate::md::filled(ui, crate::i18n::tr("Удалить")).clicked() {
                 answer = Some(true);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(false);
@@ -668,13 +674,18 @@ fn footer(
     let mut close = false;
     ui.horizontal(|ui| {
         let can_save = def.is_ok() && (ed.dirty() || ed.original.is_none());
-        if ui
-            .add_enabled(can_save, egui::Button::new(crate::i18n::tr("Сохранить")))
-            .clicked()
+        if crate::md::button(
+            ui,
+            crate::md::Kind::Filled,
+            None,
+            crate::i18n::tr("Сохранить"),
+            can_save,
+        )
+        .clicked()
         {
             save(app, ed);
         }
-        if ui.button(crate::i18n::tr("Закрыть")).clicked() {
+        if crate::md::text(ui, crate::i18n::tr("Закрыть")).clicked() {
             if ed.dirty() {
                 ed.confirm_close = true;
             } else {

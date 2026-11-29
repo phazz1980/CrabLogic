@@ -1,0 +1,48 @@
+id = "block_1"
+name = "1"
+prefix = "A"
+
+[[terminal_group]]
+caption = "Питание"
+kind = "power"
+side = "top"
+terminals = [
+    "L",
+    "N",
+]
+
+[[terminal_group]]
+kind = "bus"
+side = "top"
+terminals = [
+    "4",
+    "5",
+]
+
+[[terminal_group]]
+kind = "plain"
+side = "bottom"
+terminals = [
+    "1",
+    "2",
+    "3",
+]
+
+[grid]
+cols = 6
+rows = 4
+cells = [
+    [
+    0,
+    1,
+],
+    [
+    2,
+    3,
+],
+    [
+    0,
+    1,
+    2,
+],
+]

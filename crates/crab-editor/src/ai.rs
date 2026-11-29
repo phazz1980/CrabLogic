@@ -340,15 +340,14 @@ pub fn show(chat: &mut AiChat, pal: &Palette, ui: &mut Ui, has_project: bool) ->
             if chat.busy() {
                 crate::panels::busy(ui);
                 ui.label(crate::i18n::tr("Claude работает..."));
-            } else if ui
-                .add_enabled(has_project, egui::Button::new(crate::i18n::tr("Отправить")))
+            } else if crate::md::button(ui, crate::md::Kind::Filled, None, crate::i18n::tr("Отправить"), has_project)
                 .on_hover_text("Ctrl+Enter")
                 .clicked()
                 || ctrl_enter
             {
                 send = true;
             }
-            if ui.add_enabled(!chat.busy(), egui::Button::new(crate::i18n::tr("Новый разговор"))).clicked() {
+            if crate::md::button(ui, crate::md::Kind::Tonal, None, crate::i18n::tr("Новый разговор"), !chat.busy()).clicked() {
                 chat.clear();
             }
         });

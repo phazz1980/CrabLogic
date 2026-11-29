@@ -246,7 +246,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "crab-kernel"
-version = "2.2.1"
+version = "2.4.0-beta.1"
 dependencies = [
  "libm",
 ]
@@ -265,11 +265,11 @@ dependencies = [
 
 [[package]]
 name = "crab-netfind"
-version = "2.2.1"
+version = "2.4.0-beta.1"
 
 [[package]]
 name = "crab-sparkplug"
-version = "2.2.1"
+version = "2.4.0-beta.1"
 
 [[package]]
 name = "critical-section"

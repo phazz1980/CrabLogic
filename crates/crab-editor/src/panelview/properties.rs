@@ -111,6 +111,8 @@ fn coil_properties(app: &mut EditorApp, ui: &mut Ui, id: &str) {
         .and_then(|c| c.document.as_ref().ok());
     // The terminal of the coil and what it is connected to by hand (`None`: automatically).
     let mut connect: Option<(String, Option<String>)> = None;
+    // The names of the fields are never cut short, whatever the width of the panel.
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     egui::Grid::new("panel_coil_props")
         .num_columns(2)
         .spacing([8.0, 6.0])
@@ -283,7 +285,11 @@ pub(super) fn set_series(contact: &mut Device, series: &str) {
 pub(super) fn can_have_contacts(kind: DeviceKind) -> bool {
     matches!(
         kind,
-        DeviceKind::Breaker | DeviceKind::Rcd | DeviceKind::Contactor | DeviceKind::Relay
+        DeviceKind::Breaker
+            | DeviceKind::Rcd
+            | DeviceKind::Contactor
+            | DeviceKind::Relay
+            | DeviceKind::Module
     )
 }
 
@@ -391,65 +397,21 @@ pub(super) fn supply_name(supply: crab_core::Supply) -> &'static str {
     }
 }
 
-/// The properties of a text picked on the sheet: turned by 90°, the size of its font.
-fn label_properties(app: &mut EditorApp, ui: &mut Ui, key: &str, drawn: f32) {
-    let Some(doc) = &mut app.doc else {
-        return;
-    };
-    let (mut vertical, size) = doc.project.panel_layout.label_style(key);
-    let mut size = if size > 0.0 { size } else { drawn };
-    ui.heading(tr("Надпись"));
-    let (shift_x, shift_y) = doc.project.panel_layout.shift(key);
-    let mut changed = false;
-    egui::Grid::new("panel_label")
-        .num_columns(2)
-        .spacing([8.0, 6.0])
-        .show(ui, |ui| {
-            ui.label(tr("Повернуть на 90°"));
-            changed |= ui.checkbox(&mut vertical, "").changed();
-            ui.end_row();
-            ui.label(tr("Размер шрифта"));
-            changed |= ui
-                .add(egui::DragValue::new(&mut size).range(4.0..=80.0).speed(0.5))
-                .changed();
-            ui.end_row();
-        });
-    if changed {
-        let size = if (size - drawn).abs() < 0.5 {
-            0.0
-        } else {
-            size
-        };
-        doc.edit_panel_layout(Some(format!("style:{key}")), |l| {
-            l.set_label_style(key, vertical, size);
-        });
-        if let Some((_, d)) = &mut app.panel_view.label {
-            *d = drawn;
-        }
-    }
-    ui.add_space(6.0);
-    let moved = shift_x != 0.0 || shift_y != 0.0 || vertical || size != drawn;
-    if ui
-        .add_enabled(moved, egui::Button::new(tr("Вернуть положение и вид")))
-        .clicked()
-    {
-        doc.edit_panel_layout(None, |l| l.clear_symbol(key));
-    }
-    ui.add_space(6.0);
-    if ui.button(tr("Закрыть")).clicked() {
-        app.panel_view.label = None;
-    }
-}
-
 /// The properties of the selected device and the problems of the panel (right panel).
 pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
     refresh(app);
-    if let Some((key, drawn)) = app.panel_view.label.clone() {
-        label_properties(app, ui, &key, drawn);
-        return;
-    }
     let Some(doc) = &app.doc else {
         ui.weak(tr("Проект не открыт"));
+        return;
+    };
+    if let Some(id) = app.panel_view.text {
+        if doc.project.panel_layout.text(id).is_some() {
+            text_properties(app, ui, id);
+            return;
+        }
+        app.panel_view.text = None;
+    }
+    let Some(doc) = &app.doc else {
         return;
     };
     let selected = app
@@ -469,15 +431,21 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
             return;
         }
     }
-    ui.heading(tr("Свойства устройства"));
-    ui.separator();
     let Some(id) = selected else {
+        ui.heading(tr("Свойства схемы"));
+        ui.separator();
+        super::tree::supply_settings(app, ui);
+        ui.separator();
+        super::canvas::sheet_settings(app, ui);
+        ui.separator();
         ui.weak(tr(
-            "Выберите устройство в дереве слева или добавьте новое кнопкой «+» у группы.",
+            "Выберите устройство на листе или в дереве слева, чтобы увидеть его свойства.",
         ));
         problems(app, ui);
         return;
     };
+    ui.heading(tr("Свойства устройства"));
+    ui.separator();
     let Some(device) = doc.project.panel.device(&id).cloned() else {
         return;
     };
@@ -495,6 +463,14 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
     let is_aux = device.kind == DeviceKind::Aux;
     // A contact of a relay switches a load of its own: it is fed like a one-pole device.
     let relay_contact = doc.project.panel.is_relay_contact(&device);
+    // A contact of a module of the user is no input of the board and no part of a coil circuit:
+    // it has neither a binding nor a circuit to choose.
+    let of_module = is_aux
+        && doc
+            .project
+            .panel
+            .device(&device.of)
+            .is_some_and(|d| d.kind == DeviceKind::Module);
     // A contact either switches a load (it is fed) or stands in a control circuit: only the fields
     // of the one it does are shown (the check forbids both).
     let powered_contact = relay_contact
@@ -511,6 +487,8 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
     // relays of old projects that have them (`specs/panel-relay-contacts`).
     let old_relay = device.kind == DeviceKind::Relay;
     let relay_poles = !old_relay || device.poles.is_some();
+    // The names of the fields are never cut short, whatever the width of the panel.
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     egui::Grid::new("panel_props")
         .num_columns(2)
         .spacing([8.0, 6.0])
@@ -582,6 +560,105 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
             }
             ui.end_row();
 
+            if device.kind == DeviceKind::Module {
+                // The element the module is made from and the data fields it defines.
+                let element = doc.project.panel.element(&device.element);
+                ui.label(tr("Элемент"));
+                match element {
+                    Some(e) => ui.label(&e.name),
+                    None => ui.colored_label(ui.visuals().warn_fg_color, &device.element),
+                };
+                ui.end_row();
+                // The supply terminals of the module are wired to the outputs of this device: the
+                // row is there only for an element that has supply terminals.
+                let has_supply = element.is_some_and(|e| {
+                    e.groups
+                        .iter()
+                        .any(|g| g.kind == crab_core::panel_element::GroupKind::Power)
+                });
+                if has_supply {
+                    ui.label(tr("Питается от"));
+                    let fed =
+                        crab_schematic::module_feeder(&doc.project.panel, &id).unwrap_or_default();
+                    let mut chosen = fed.clone();
+                    egui::ComboBox::from_id_salt("panel_module_feeder")
+                        .selected_text(if fed.is_empty() {
+                            tr("нет").to_owned()
+                        } else if fed == crab_schematic::nets::BUS {
+                            tr("линии питания").to_owned()
+                        } else {
+                            format!("-{fed}")
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut chosen, String::new(), tr("нет"));
+                            ui.selectable_value(
+                                &mut chosen,
+                                crab_schematic::nets::BUS.to_owned(),
+                                tr("линии питания"),
+                            );
+                            for d in
+                                doc.project.panel.devices.iter().filter(|d| {
+                                    crab_schematic::can_feed_module(&doc.project.panel, d)
+                                })
+                            {
+                                ui.selectable_value(
+                                    &mut chosen,
+                                    d.id.clone(),
+                                    format!("-{}", d.id),
+                                );
+                            }
+                        });
+                    if chosen != fed {
+                        edit.module_feed = Some(chosen);
+                    }
+                    ui.end_row();
+                }
+                for field in element.map(|e| e.fields.as_slice()).unwrap_or_default() {
+                    ui.label(if field.caption.is_empty() {
+                        &field.name
+                    } else {
+                        &field.caption
+                    });
+                    let current = device.data.get(&field.name).cloned().unwrap_or_default();
+                    let mut value = current.clone();
+                    ui.add(egui::TextEdit::singleline(&mut value).desired_width(160.0));
+                    if value != current {
+                        edit.data = Some((field.name.clone(), value));
+                    }
+                    ui.end_row();
+                }
+            }
+
+            if device.kind == DeviceKind::Line {
+                // The names of the conductors of the line, separated by spaces; empty: `L1.1`, …
+                ui.label(tr("Имена линий"));
+                let mut names = device.names.join(" ");
+                let hint = doc
+                    .project
+                    .panel
+                    .line_names(&device, &["L1".to_owned(), "N".to_owned()])
+                    .join(" ");
+                ui.add(
+                    egui::TextEdit::singleline(&mut names)
+                        .hint_text(hint)
+                        .desired_width(160.0),
+                );
+                let entered: Vec<String> = names.split_whitespace().map(str::to_owned).collect();
+                if entered != device.names {
+                    edit.names = Some(entered);
+                }
+                ui.end_row();
+                // The sheet the rows of the line are carried on to (0: where its loads stand).
+                ui.label(tr("Продлить до листа"));
+                let current = doc.project.panel_layout.line_to(&device.id);
+                let mut sheet = current.unwrap_or(0);
+                ui.add(egui::DragValue::new(&mut sheet).range(0..=99));
+                if Some(sheet).filter(|s| *s > 0) != current {
+                    edit.line_to = Some((sheet > 0).then_some(sheet));
+                }
+                ui.end_row();
+            }
+
             if device.kind == DeviceKind::Sensor {
                 ui.label(tr("Через клеммник"));
                 let mut via = device.via.clone();
@@ -610,6 +687,60 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
                     });
                 if via != device.via {
                     edit.via = Some(via);
+                }
+                ui.end_row();
+            }
+
+            if device.kind == DeviceKind::Terminal {
+                // A block of a row: its designation and the numbers of its terminals go on after
+                // another block's.
+                ui.label(tr("Продолжает"));
+                let mut of = device.of.clone();
+                let shown = if of.is_empty() {
+                    tr("нет").to_owned()
+                } else {
+                    format!("-{of}")
+                };
+                egui::ComboBox::from_id_salt("panel_continues")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut of, String::new(), tr("нет"));
+                        for other in doc
+                            .project
+                            .panel
+                            .devices
+                            .iter()
+                            .filter(|d| d.kind == DeviceKind::Terminal && d.id != device.id)
+                        {
+                            ui.selectable_value(
+                                &mut of,
+                                other.id.clone(),
+                                format!("-{}", other.id),
+                            );
+                        }
+                    });
+                if of != device.of {
+                    edit.power_coil = Some(of);
+                }
+                ui.end_row();
+
+                ui.label(tr("Клемма PE"));
+                let mut pe = !device.no_pe;
+                if ui.checkbox(&mut pe, "").changed() {
+                    edit.no_pe = Some(!pe);
+                }
+                ui.end_row();
+            }
+
+            if matches!(
+                device.kind,
+                DeviceKind::Breaker | DeviceKind::Rcd | DeviceKind::Fuse | DeviceKind::Switch
+            ) {
+                // The main device: the lines of the feed end on it and go on from its outputs.
+                ui.label(tr("Вводной"));
+                let mut main = device.main;
+                if ui.checkbox(&mut main, "").changed() {
+                    edit.main = Some(main);
                 }
                 ui.end_row();
             }
@@ -665,7 +796,10 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
                                 ui.selectable_value(&mut of, String::new(), tr("нет"));
                             }
                             for coil in doc.project.panel.devices.iter().filter(|d| {
-                                matches!(d.kind, DeviceKind::Contactor | DeviceKind::Relay)
+                                matches!(
+                                    d.kind,
+                                    DeviceKind::Contactor | DeviceKind::Relay | DeviceKind::Module
+                                )
                             }) {
                                 ui.selectable_value(
                                     &mut of,
@@ -711,7 +845,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
                 }
                 ui.end_row();
             }
-            if is_aux && !powered_contact {
+            if is_aux && !powered_contact && !of_module {
                 // The circuit: an input of the board, or in series with a coil.
                 ui.label(tr("Цепь контакта"));
                 let mut series = device.series.clone();
@@ -747,6 +881,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
                 && !is_coil
                 && !(is_aux && !device.series.is_empty())
                 && !powered_contact
+                && !of_module
             {
                 ui.label(tr("Привязка"));
                 let mut bind = device.bind.clone();
@@ -774,7 +909,10 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
             }
 
             // The device this one hangs under: the one whose load it is.
-            if !is_aux || (relay_contact && !controlled_contact) {
+            if device.kind != DeviceKind::Line
+                && device.kind != DeviceKind::Module
+                && (!is_aux || (relay_contact && !controlled_contact))
+            {
                 let feeder = doc
                     .project
                     .panel
@@ -923,11 +1061,84 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
         ui.colored_label(app.theme.palette.error, problem);
     }
     ui.add_space(6.0);
-    if ui.button(tr("Удалить из проекта")).clicked() {
+    let keys = [symbol_key("power", &id), symbol_key("control", &id)];
+    let moved = keys
+        .iter()
+        .any(|k| doc.project.panel_layout.symbols.contains_key(k));
+    if crate::md::button(
+        ui,
+        crate::md::Kind::Tonal,
+        None,
+        tr("Сбросить положение"),
+        moved,
+    )
+    .on_hover_text(tr("Вернуть выбранному устройству автоматическое положение"))
+    .clicked()
+    {
+        edit.reset_position = true;
+    }
+    if crate::md::button(
+        ui,
+        crate::md::Kind::Text,
+        Some(crate::icons::Icon::Delete),
+        tr("Удалить из проекта"),
+        true,
+    )
+    .clicked()
+    {
         edit.remove = true;
     }
     problems(app, ui);
     apply_edit(app, &id, edit);
+}
+
+/// The properties of the free text `id`: its lines, size and weight (`specs/panel-text`).
+fn text_properties(app: &mut EditorApp, ui: &mut Ui, id: u32) {
+    let Some(doc) = &mut app.doc else {
+        return;
+    };
+    let Some(t) = doc.project.panel_layout.text(id).cloned() else {
+        return;
+    };
+    ui.heading(tr("Надпись"));
+    ui.separator();
+    let (mut text, mut size, mut bold) = (t.text.clone(), t.size, t.bold);
+    ui.label(tr("Текст"));
+    ui.add(
+        egui::TextEdit::multiline(&mut text)
+            .desired_rows(4)
+            .desired_width(f32::INFINITY),
+    );
+    egui::Grid::new("panel_text_props")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            ui.label(tr("Размер"));
+            ui.add(egui::DragValue::new(&mut size).range(6.0..=60.0).speed(0.5));
+            ui.end_row();
+            ui.label(tr("Жирный"));
+            crate::md::switch(ui, &mut bold);
+            ui.end_row();
+        });
+    if text != t.text || (size - t.size).abs() > f32::EPSILON || bold != t.bold {
+        // Typing in the field is one step of undo.
+        doc.edit_panel_layout(Some(format!("text:{id}")), |l| {
+            l.set_text(id, &text, size, bold);
+        });
+    }
+    ui.add_space(6.0);
+    if crate::md::button(
+        ui,
+        crate::md::Kind::Text,
+        Some(crate::icons::Icon::Delete),
+        tr("Удалить"),
+        true,
+    )
+    .clicked()
+    {
+        doc.edit_panel_layout(None, |l| l.remove_text(id));
+        app.panel_view.text = None;
+    }
 }
 
 /// The value of the list «Питается от» for a device that is connected to nothing yet.
@@ -939,11 +1150,15 @@ struct Edit {
     rename: Option<String>,
     rating: Option<String>,
     part: Option<String>,
+    /// A data field of a module: its name and the new value (empty: the value is taken away).
+    data: Option<(String, String)>,
     /// Number of poles (`Some(None)`: all the conductors of the supply).
     poles: Option<Option<u8>>,
     bind: Option<String>,
     /// The device that feeds this one (empty: straight from the feed).
     feeder: Option<String>,
+    /// The device a module is fed from (empty: none), see `crab_schematic::feed_module`.
+    module_feed: Option<String>,
     /// Form of an auxiliary contact.
     form: Option<ContactForm>,
     /// Terminal numbers of an auxiliary contact.
@@ -961,6 +1176,13 @@ struct Edit {
     /// The terminal block a sensor is wired through (empty: straight).
     via: Option<String>,
     power_coil: Option<String>,
+    no_pe: Option<bool>,
+    main: Option<bool>,
+    names: Option<Vec<String>>,
+    /// The sheet the rows of a supply line go on to (`Some(None)`: automatically).
+    line_to: Option<Option<usize>>,
+    /// The symbols of the device go back to their automatic places.
+    reset_position: bool,
     remove: bool,
 }
 
@@ -1045,6 +1267,24 @@ fn apply_edit(app: &mut EditorApp, id: &str, edit: Edit) {
     if let Some(of) = edit.power_coil {
         field(doc, "of", &|d| d.of = of.clone());
     }
+    if let Some(no_pe) = edit.no_pe {
+        field(doc, "no_pe", &|d| d.no_pe = no_pe);
+    }
+    if let Some(main) = edit.main {
+        // There is one main device: marking this one unmarks the others.
+        let _ = doc.edit_panel::<(), ()>(key("main"), |p| {
+            for d in &mut p.devices {
+                d.main = main && d.id == id;
+            }
+            Ok(())
+        });
+    }
+    if let Some(names) = edit.names {
+        field(doc, "names", &|d| d.names = names.clone());
+    }
+    if let Some(to) = edit.line_to {
+        doc.edit_panel_layout(Some(format!("lineto:{id}")), |l| l.set_line_to(id, to));
+    }
     if let Some((keys, number)) = edit.number {
         // Two conductors never share a number.
         let nets = crab_schematic::build_nets(&doc.project, &app.lib);
@@ -1111,6 +1351,15 @@ fn apply_edit(app: &mut EditorApp, id: &str, edit: Edit) {
     if let Some(part) = edit.part {
         field(doc, "part", &|d| d.part = part.clone());
     }
+    if let Some((name, value)) = edit.data {
+        field(doc, &format!("data:{name}"), &|d| {
+            if value.is_empty() {
+                d.data.remove(&name);
+            } else {
+                d.data.insert(name.clone(), value.clone());
+            }
+        });
+    }
     if let Some(bind) = edit.bind {
         field(doc, "bind", &|d| d.bind = bind.clone());
     }
@@ -1123,6 +1372,15 @@ fn apply_edit(app: &mut EditorApp, id: &str, edit: Edit) {
                 doc.edit_panel_layout(None, |l| l.clear_symbol(&symbol_key("power", id)));
                 app.panel_view.problem = None;
             }
+            Err(message) => app.panel_view.problem = Some(message),
+        }
+    }
+    if let Some(source) = edit.module_feed {
+        let source = (!source.is_empty()).then_some(source);
+        match doc.edit_panel(None, |p| {
+            crab_schematic::feed_module(p, id, source.as_deref())
+        }) {
+            Ok(()) => app.panel_view.problem = None,
             Err(message) => app.panel_view.problem = Some(message),
         }
     }
@@ -1149,6 +1407,15 @@ fn apply_edit(app: &mut EditorApp, id: &str, edit: Edit) {
                 app.panel_view.problem = Some(message);
                 app.panel_view.rename = None;
             }
+        }
+    }
+    if edit.reset_position {
+        if let Some(doc) = &mut app.doc {
+            let (a, b) = (symbol_key("power", id), symbol_key("control", id));
+            doc.edit_panel_layout(None, |l| {
+                l.clear_symbol(&a);
+                l.clear_symbol(&b);
+            });
         }
     }
     if edit.remove {

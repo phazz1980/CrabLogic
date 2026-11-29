@@ -138,21 +138,23 @@ label = "0x3F (PCF8574A, A2 A1 A0 = 111)"
 
 [[param]]
 name = "sda"
+show = "hidden"
 label = "Вывод SDA"
 type = "pin"
 default = -1
 min = -1
 bus = "i2c-sda"
-description = "Вывод линии SDA; -1 — выводы I²C по умолчанию для платы"
+description = "Вывод SDA берётся из общей шины проекта («Шина I²C» в дереве платы)"
 
 [[param]]
 name = "scl"
+show = "hidden"
 label = "Вывод SCL"
 type = "pin"
 default = -1
 min = -1
 bus = "i2c-scl"
-description = "Вывод линии SCL; -1 — выводы I²C по умолчанию для платы"
+description = "Вывод SCL берётся из общей шины проекта («Шина I²C» в дереве платы)"
 
 [[param]]
 name = "inverted"

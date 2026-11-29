@@ -278,10 +278,10 @@ impl EditorApp {
                 } else {
                     "Залить так"
                 };
-                if ui.button(crate::i18n::tr(go)).clicked() {
+                if crate::md::filled(ui, crate::i18n::tr(go)).clicked() {
                     answer = Some(true);
                 }
-                if ui.button(crate::i18n::tr("Отмена")).clicked() {
+                if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked() {
                     answer = Some(false);
                 }
             });

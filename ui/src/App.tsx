@@ -1,0 +1,569 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import * as api from "@/api";
+import type { JobEvent, Status, Tree } from "@/api";
+import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@/checkreport";
+import { AppBar } from "@/components/AppBar";
+import { usePanelPins } from "@/components/panelPins";
+import { NavRail, type Mode } from "@/components/NavRail";
+import { NewProjectDialog } from "@/components/NewProjectDialog";
+import { OpenDialog } from "@/components/OpenDialog";
+import { ProjectPanel } from "@/components/ProjectPanel";
+import { SidePanel } from "@/components/SidePanel";
+import { StatusBar, type StatusMessage } from "@/components/StatusBar";
+import { Toast } from "@/components/Toast";
+import { WebFrame } from "@/components/WebFrame";
+import type { SimSetFn } from "@/logic/simContext";
+import { setSimFrame } from "@/logic/simStore";
+import { BlockDialog } from "@/logic/BlockDialog";
+import { CheckPanel } from "@/logic/CheckPanel";
+import { LogicCanvas } from "@/logic/LogicCanvas";
+import type { FocusRequest, FocusTarget } from "@/logic/tags";
+import { PanelView } from "@/panel/PanelView";
+import type { PanelSelection } from "@/panel/selection";
+import { usePanelData, type PanelData } from "@/panel/usePanel";
+import { useTheme } from "@/theme/useTheme";
+
+function errorText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+export interface CentreAreaProps {
+  mode: Mode;
+  revision: number;
+  onReload: () => Promise<void>;
+  onOpenProperties: (id: string) => void;
+  sheet: number;
+  onSheetChange: (sheet: number) => void;
+  focus: FocusRequest | null;
+  onFocusMissed: () => void;
+  /** The last check or build report; its panel sits under the canvas. */
+  report: CheckReport | null;
+  onFocusBlock: (id: string) => void;
+  onCloseReport: () => void;
+  panel: PanelData;
+  panelIndex: number;
+  onPanelIndexChange: (index: number) => void;
+  panelSelected: PanelSelection;
+  onPanelSelect: (sel: PanelSelection) => void;
+  onPanelEdited: (next?: PanelSelection) => void;
+  onPanelError: (e: unknown) => void;
+  onPanelNotice: (text: string) => void;
+  /** The simulation frame while the mode is on, else null. */
+  /** The simulation mode is on (its frames come from simStore). */
+  simOn: boolean;
+  onSimSet: SimSetFn;
+  /** A mark of a link to a page widget: open the «Веб» or «Экраны» view. */
+  onOpenPage: (page: "web" | "screens") => void;
+}
+
+/** Centre area: the logic canvas with the check panel, a built-in web page, or the panel sheets. */
+function CentreArea({
+  mode,
+  revision,
+  onReload,
+  onOpenProperties,
+  sheet,
+  onSheetChange,
+  focus,
+  onFocusMissed,
+  report,
+  onFocusBlock,
+  onCloseReport,
+  panel,
+  panelIndex,
+  onPanelIndexChange,
+  panelSelected,
+  onPanelSelect,
+  onPanelEdited,
+  onPanelError,
+  onPanelNotice,
+  simOn,
+  onSimSet,
+  onOpenPage,
+}: CentreAreaProps) {
+  if (mode === "logic") {
+    const hasRows = report != null && report.errors.length + report.warnings.length > 0;
+    return (
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <LogicCanvas
+          revision={revision}
+          onReload={onReload}
+          onOpenProperties={onOpenProperties}
+          sheet={sheet}
+          onSheetChange={onSheetChange}
+          focus={focus}
+          onFocusMissed={onFocusMissed}
+          simOn={simOn}
+          onSimSet={onSimSet}
+          onOpenPage={onOpenPage}
+        />
+        {report && hasRows && <CheckPanel report={report} onFocusBlock={onFocusBlock} onClose={onCloseReport} />}
+      </main>
+    );
+  }
+  if (mode === "screens") return <WebFrame path="/screens" designer revision={revision} />;
+  if (mode === "web") return <WebFrame path="/designer" designer revision={revision} />;
+  return (
+    <PanelView
+      data={panel}
+      index={panelIndex}
+      onIndexChange={onPanelIndexChange}
+      selection={panelSelected}
+      onSelect={onPanelSelect}
+      onEdited={onPanelEdited}
+      onError={onPanelError}
+      onNotice={onPanelNotice}
+    />
+  );
+}
+
+export default function App() {
+  const theme = useTheme();
+  /** Pinned (docked) or auto-hiding state of the two side panels. */
+  const { leftPinned, rightPinned, setLeftPinned, setRightPinned } = usePanelPins();
+  const [mode, setMode] = useState<Mode>("logic");
+  const [status, setStatus] = useState<Status | null>(null);
+  const [tree, setTree] = useState<Tree | null>(null);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  const [message, setMessage] = useState<StatusMessage | null>(null);
+  const [openDialogVisible, setOpenDialogVisible] = useState(false);
+  const [newProjectVisible, setNewProjectVisible] = useState(false);
+  /** Bumped after every change of the project; views re-read what they show. */
+  const [revision, setRevision] = useState(0);
+  /** The block whose settings window is open (double click, «Свойства…»), or null. */
+  const [propertiesBlock, setPropertiesBlock] = useState<string | null>(null);
+  /** The sheet shown on the logic canvas; the tree drops onto it. */
+  const [sheet, setSheet] = useState(1);
+  /** A request from the tree to find a block on the canvas. */
+  const [focus, setFocus] = useState<FocusRequest | null>(null);
+  const focusCount = useRef(0);
+  /** The last check or build result, shown under the canvas. */
+  const [report, setReport] = useState<CheckReport | null>(null);
+  /** The panel sheet shown (its index) and the selected item of it. */
+  const [panelIndex, setPanelIndex] = useState(0);
+  const [panelSelected, setPanelSelected] = useState<PanelSelection>(null);
+  const panel = usePanelData(panelIndex, mode === "panel", revision);
+  /** The last job (upload or flash) from the backend. */
+  const [job, setJob] = useState<JobEvent | null>(null);
+  /** A short message about a failed job. */
+  const [toast, setToast] = useState<{ text: string } | null>(null);
+  const busy = job?.state === "running";
+
+  const showInfo = useCallback((text: string) => setMessage({ kind: "info", text }), []);
+  const showError = useCallback((e: unknown) => setMessage({ kind: "error", text: errorText(e) }), []);
+
+  /** The simulation mode is on; its frames live in simStore, so they do not redraw the window. */
+  const [simOn, setSimOn] = useState(false);
+  /** Unsubscribes from the simulation frames; set exactly while the mode is on. */
+  const simUnsub = useRef<(() => void) | null>(null);
+
+  /** Turns the simulation mode on: the backend builds it from the open project, frames follow as events. */
+  const startSim = useCallback(async () => {
+    try {
+      const frame = await api.simStart();
+      simUnsub.current?.();
+      // Unlistening is asynchronous in Tauri: a frame that comes after «Стоп» must not turn the mode back on.
+      simUnsub.current = api.onSim((next) => {
+        if (simUnsub.current) setSimFrame(next);
+      });
+      setSimFrame(frame);
+      setSimOn(true);
+    } catch (e) {
+      showError(e);
+    }
+  }, [showError]);
+
+  /** Turns the simulation mode off, whether or not the backend could stop it cleanly. */
+  const stopSim = useCallback(async () => {
+    try {
+      await api.simStop();
+    } catch (e) {
+      showError(e);
+    }
+    simUnsub.current?.();
+    simUnsub.current = null;
+    setSimFrame(null);
+    setSimOn(false);
+  }, [showError]);
+
+  const toggleSim = useCallback(() => {
+    if (simUnsub.current) void stopSim();
+    else void startSim();
+  }, [startSim, stopSim]);
+
+  /** A hand-set value of the simulation; a failure is shown in the status bar. */
+  const simSet = useCallback(
+    async (port: string, value: boolean | number | string) => {
+      try {
+        await api.simSet(port, value);
+      } catch (e) {
+        showError(e);
+      }
+    },
+    [showError],
+  );
+
+  // Turned off when the component goes away.
+  useEffect(() => () => simUnsub.current?.(), []);
+
+  // The schematic changed while the simulation runs: the backend rebuilds it, hand-set values stay.
+  useEffect(() => {
+    if (!simUnsub.current) return;
+    api.simSync().catch(showError);
+  }, [revision, showError]);
+
+  const focusOn = useCallback((target: FocusTarget) => {
+    focusCount.current += 1;
+    setFocus({ target, nonce: focusCount.current });
+  }, []);
+
+  const openProperties = useCallback((id: string) => setPropertiesBlock(id), []);
+
+  const onFocusMissed = useCallback(() => showInfo("Не стоит на листе"), [showInfo]);
+
+  const refreshTree = useCallback(async () => {
+    try {
+      setTree(await api.projectTree());
+      setTreeError(null);
+    } catch (e) {
+      setTree(null);
+      setTreeError(errorText(e));
+    }
+  }, []);
+
+  /** Re-reads status and the project tree, then every view of the project. */
+  const reload = useCallback(async () => {
+    try {
+      setStatus(await api.status());
+    } catch (e) {
+      showError(e);
+    }
+    await refreshTree();
+    setRevision((r) => r + 1);
+  }, [refreshTree, showError]);
+
+  /** A panel edit is done: the selection it names is shown, and every view is read again. */
+  const onPanelEdited = useCallback(
+    (next?: PanelSelection) => {
+      if (next !== undefined) setPanelSelected(next);
+      void reload();
+    },
+    [reload],
+  );
+
+  /** A failed panel edit goes to a toast, as a failed job does. */
+  const onPanelError = useCallback((e: unknown) => setToast({ text: errorText(e) }), []);
+
+  /** Selects a device of the panel; when it stands on another sheet, that sheet is shown. */
+  const findPanelDevice = useCallback(
+    async (id: string) => {
+      setPanelSelected({ kind: "device", id });
+      if (panel.sheet?.items.some((item) => item.device === id)) return;
+      for (const s of panel.info?.sheets ?? []) {
+        if (s.index === panelIndex) continue;
+        try {
+          const other = await api.panelSheet(s.index);
+          if (other.items.some((item) => item.device === id)) {
+            setPanelIndex(s.index);
+            setPanelSelected({ kind: "device", id });
+            return;
+          }
+        } catch {
+          // A sheet that cannot be read is skipped.
+        }
+      }
+      showInfo(`Устройство ${id} не стоит на листах`);
+    },
+    [panel.sheet, panel.info, panelIndex, showInfo],
+  );
+
+  const closeToast = useCallback(() => setToast(null), []);
+  const closeReport = useCallback(() => setReport(null), []);
+
+  /** Check of the logic: the panel shows the rows, the status bar the count. */
+  const check = useCallback(async () => {
+    try {
+      const result = await api.checkProject();
+      const next = reportFromCheck(result);
+      setReport(next);
+      showInfo(reportSummary(next));
+    } catch (e) {
+      showError(e);
+    }
+  }, [showError, showInfo]);
+
+  /** Build of the modules: a failure goes to the panel as an error row. */
+  const build = useCallback(async () => {
+    try {
+      const result = await api.buildModules();
+      setReport(null);
+      showInfo(`Собрано модулей: ${result.modules.length}`);
+    } catch (e) {
+      const text = errorText(e);
+      setReport(reportFromBuildError(text));
+      showError(text);
+    }
+  }, [showError, showInfo]);
+
+  const upload = useCallback(
+    async (port: string | null, debug: boolean) => {
+      try {
+        await api.upload(port, debug);
+      } catch (e) {
+        showError(e);
+      }
+    },
+    [showError],
+  );
+
+  const flash = useCallback(
+    async (port: string | null) => {
+      try {
+        await api.flashMaster(port);
+      } catch (e) {
+        showError(e);
+      }
+    },
+    [showError],
+  );
+
+  // Job events: the status bar follows every job; a failed one also shows a toast.
+  useEffect(
+    () =>
+      api.onJob((ev) => {
+        setJob(ev);
+        if (ev.state === "error") setToast({ text: ev.text });
+      }),
+    [],
+  );
+
+  // The web pages changed the project: re-read the views.
+  useEffect(() => api.onProjectChanged(() => void reload()), [reload]);
+
+  // Loads the initial state once on start.
+  useEffect(() => {
+    api.status().then(setStatus).catch(showError);
+    void refreshTree();
+  }, [refreshTree, showError]);
+
+  /** Runs a backend action, stores the new status and reports the result. */
+  const runAction = useCallback(
+    async (label: string, action: () => Promise<Status>, reloadTree: boolean) => {
+      try {
+        const next = await action();
+        setStatus(next);
+        if (reloadTree) await refreshTree();
+        setRevision((r) => r + 1);
+        showInfo(label);
+      } catch (e) {
+        showError(e);
+      }
+    },
+    [refreshTree, showError, showInfo],
+  );
+
+  const openProject = useCallback(
+    async (path: string) => {
+      if (status?.dirty && !window.confirm("Есть несохранённые изменения. Открыть другой проект?")) {
+        return;
+      }
+      setOpenDialogVisible(false);
+      setPropertiesBlock(null);
+      if (simUnsub.current) await stopSim();
+      await runAction("Проект открыт", () => api.openProject(path), true);
+    },
+    [runAction, status?.dirty, stopSim],
+  );
+
+  /** Double click in the library: the block goes onto the current sheet, placed by the backend. */
+  const addBlock = useCallback(
+    async (type: string) => {
+      try {
+        await api.runCommand("add_block", { type, sheet });
+        await reload();
+      } catch (e) {
+        showError(e);
+      }
+    },
+    [sheet, reload, showError],
+  );
+
+  /** «Открыть»: the system file dialog in the app; in a browser the path is typed. */
+  const requestOpen = useCallback(async () => {
+    if (!api.isTauri()) {
+      setOpenDialogVisible(true);
+      return;
+    }
+    try {
+      const path = await api.pickProjectFile();
+      if (path) await openProject(path);
+    } catch (e) {
+      showError(e);
+    }
+  }, [openProject, showError]);
+
+  /** Opens the «Новый проект» dialog; unsaved changes are asked about first, as for opening. */
+  const requestNewProject = useCallback(() => {
+    if (status?.dirty && !window.confirm("Есть несохранённые изменения. Создать новый проект?")) {
+      return;
+    }
+    setNewProjectVisible(true);
+  }, [status?.dirty]);
+
+  /** The new project is open: the status, tree and canvas are read again. */
+  const onProjectCreated = useCallback(
+    (next: Status) => {
+      setNewProjectVisible(false);
+      setPropertiesBlock(null);
+      if (simUnsub.current) void stopSim();
+      showInfo(`Проект «${next.name ?? ""}» открыт`);
+      void reload();
+    },
+    [reload, showInfo, stopSim],
+  );
+
+  const save = useCallback(() => runAction("Сохранено", () => api.saveProject(), false), [runAction]);
+  const undo = useCallback(() => runAction("Отменено", () => api.undo(), true), [runAction]);
+  const redo = useCallback(() => runAction("Повторено", () => api.redo(), true), [runAction]);
+
+  // Keyboard shortcuts: Ctrl+S save, Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+O open.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "F7" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        void check();
+        return;
+      }
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      const target = e.target as HTMLElement | null;
+      const inText = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA";
+
+      if (key === "s") {
+        e.preventDefault();
+        void save();
+      } else if (key === "n") {
+        e.preventDefault();
+        requestNewProject();
+      } else if (key === "o") {
+        e.preventDefault();
+        setOpenDialogVisible(true);
+      } else if (key === "l" && e.shiftKey) {
+        e.preventDefault();
+        setLeftPinned(!leftPinned);
+      } else if (key === "r" && e.shiftKey) {
+        e.preventDefault();
+        setRightPinned(!rightPinned);
+      } else if (key === "z" && !e.shiftKey) {
+        if (inText) return; // keep the native text undo in fields
+        e.preventDefault();
+        void undo();
+      } else if (key === "y" || (key === "z" && e.shiftKey)) {
+        if (inText) return;
+        e.preventDefault();
+        void redo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [save, undo, redo, check, requestNewProject, leftPinned, rightPinned, setLeftPinned, setRightPinned]);
+
+  return (
+    <div className="flex h-full flex-col">
+      <AppBar
+        status={status}
+        onNew={requestNewProject}
+        onOpen={requestOpen}
+        onSave={save}
+        onUndo={undo}
+        onRedo={redo}
+        theme={theme}
+        busy={busy}
+        onCheck={check}
+        onBuild={build}
+        onUpload={upload}
+        onFlash={flash}
+        simOn={simOn}
+        onToggleSim={toggleSim}
+      />
+
+      <div className="flex min-h-0 flex-1">
+        <ProjectPanel
+          rail={<NavRail mode={mode} onModeChange={setMode} />}
+          revision={revision}
+          tree={tree}
+          mode={mode}
+          error={treeError}
+          sheet={sheet}
+          onFocus={focusOn}
+          onOpenProperties={openProperties}
+          onReload={reload}
+          onNotice={showInfo}
+          onError={showError}
+          onFindDevice={findPanelDevice}
+          pinned={leftPinned}
+          onPinnedChange={setLeftPinned}
+        />
+        <CentreArea
+          mode={mode}
+          revision={revision}
+          onReload={reload}
+          onOpenProperties={openProperties}
+          sheet={sheet}
+          onSheetChange={setSheet}
+          focus={focus}
+          onFocusMissed={onFocusMissed}
+          report={report}
+          onFocusBlock={(id) => focusOn({ kind: "block", id })}
+          onCloseReport={closeReport}
+          panel={panel}
+          panelIndex={panelIndex}
+          onPanelIndexChange={(next) => {
+            setPanelIndex(next);
+            setPanelSelected(null);
+          }}
+          panelSelected={panelSelected}
+          onPanelSelect={setPanelSelected}
+          onPanelEdited={onPanelEdited}
+          onPanelError={onPanelError}
+          onPanelNotice={showInfo}
+          simOn={simOn}
+          onSimSet={simSet}
+          onOpenPage={setMode}
+        />
+        <SidePanel
+          mode={mode}
+          revision={revision}
+          panelInfo={panel.info}
+          panelSelection={panelSelected}
+          onPanelEdited={onPanelEdited}
+          onError={showError}
+          onAddBlock={addBlock}
+          pinned={rightPinned}
+          onPinnedChange={setRightPinned}
+        />
+      </div>
+
+      <StatusBar status={status} message={message} job={job} />
+
+      {toast && <Toast text={toast.text} onClose={closeToast} />}
+
+      {propertiesBlock && (
+        <BlockDialog
+          blockId={propertiesBlock}
+          revision={revision}
+          onEdited={reload}
+          onError={showError}
+          onClose={() => setPropertiesBlock(null)}
+        />
+      )}
+
+      {openDialogVisible && <OpenDialog onClose={() => setOpenDialogVisible(false)} onOpen={openProject} />}
+
+      {newProjectVisible && (
+        <NewProjectDialog onClose={() => setNewProjectVisible(false)} onCreated={onProjectCreated} />
+      )}
+    </div>
+  );
+}

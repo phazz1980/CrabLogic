@@ -49,7 +49,7 @@ pub struct Pin {
 }
 
 impl Pin {
-    fn new(device: &str, terminal: impl Into<String>) -> Self {
+    pub(crate) fn new(device: &str, terminal: impl Into<String>) -> Self {
         Self {
             device: device.to_owned(),
             terminal: terminal.into(),
@@ -146,6 +146,9 @@ pub fn mains(supply: Supply) -> &'static [&'static str] {
     }
 }
 
+/// What the name of a supply line's conductor gets for its supply side pin.
+pub const LINE_IN: &str = "_in";
+
 /// Devices that take part in the power graph.
 fn is_powered(kind: DeviceKind) -> bool {
     matches!(
@@ -160,6 +163,7 @@ fn is_powered(kind: DeviceKind) -> bool {
             | DeviceKind::Motor
             | DeviceKind::Load
             | DeviceKind::Terminal
+            | DeviceKind::Line
     )
 }
 
@@ -256,6 +260,9 @@ pub(crate) fn in_pin(panel: &Panel, device: &Device, i: usize, name: &str) -> Pi
     }
     if has_poles(device.kind) {
         Pin::new(&device.id, (2 * i + 1).to_string())
+    } else if device.kind == DeviceKind::Line {
+        // The supply side of a line: the top of the conductor; the bus below is the load side.
+        Pin::new(&device.id, format!("{name}{LINE_IN}"))
     } else {
         Pin::new(&device.id, name)
     }
@@ -331,7 +338,7 @@ pub fn terminals_of(panel: &Panel, device: &Device) -> Vec<String> {
         DeviceKind::Sensor => vec!["+".to_owned(), "-".to_owned(), "S".to_owned()],
         DeviceKind::Button => vec!["1".to_owned(), "2".to_owned()],
         DeviceKind::Terminal => lines()
-            .chain(["PE".to_owned()])
+            .chain((!device.no_pe).then(|| "PE".to_owned()))
             .chain(
                 sensors_on(panel, device)
                     .flat_map(|s| ["+", "-", "S"].map(|name| format!("{}{name}", s.id))),
@@ -340,7 +347,17 @@ pub fn terminals_of(panel: &Panel, device: &Device) -> Vec<String> {
         DeviceKind::Motor | DeviceKind::Load | DeviceKind::Feed => {
             lines().chain(["PE".to_owned()]).collect()
         }
+        // A supply line has two pins for each conductor: the supply side (`L1_in`, at the top)
+        // and the load side, named as the conductor (`L1`, the bus the devices hang on).
+        DeviceKind::Line => lines()
+            .flat_map(|name| [format!("{name}{LINE_IN}"), name])
+            .collect(),
         DeviceKind::Psu => lines().chain(CONTROL.map(str::to_owned)).collect(),
+        // The terminals of a module are those of its element, in the order of its groups.
+        DeviceKind::Module => panel
+            .element(&device.element)
+            .map(|e| e.terminals().map(|(_, t)| t.to_owned()).collect())
+            .unwrap_or_default(),
     }
 }
 
@@ -425,6 +442,11 @@ fn phases_of(
         Some(up) if depth <= feeder.len() => phases_of(panel, feeder, up, memo, depth + 1),
         _ => lines.to_vec(),
     };
+    // A supply line carries on exactly the conductors of its device.
+    if device.kind == DeviceKind::Line {
+        memo.insert(device.id.clone(), passed.clone());
+        return passed;
+    }
     let avail: Vec<&'static str> = lines
         .iter()
         .copied()
@@ -521,6 +543,15 @@ pub fn build_nets(project: &Project, lib: &Library) -> Nets {
 
     // Who feeds whom: `load` of the feeding device names the one it feeds.
     let mut feeder: HashMap<&str, &Device> = HashMap::new();
+    // A supply line stands on the output of its device and passes everything it gives on.
+    for line in devices.iter().filter(|d| d.kind == DeviceKind::Line) {
+        if let Some(source) = devices
+            .iter()
+            .find(|s| s.id == line.of && (has_poles(s.kind) || is_relay_contact(panel, s)))
+        {
+            feeder.insert(line.id.as_str(), source);
+        }
+    }
     for d in devices {
         let can_feed = is_powered_device(panel, d) || d.kind == DeviceKind::Feed;
         if can_feed && d.load != d.id && ids.contains(d.load.as_str()) {
@@ -662,12 +693,13 @@ pub fn build_nets(project: &Project, lib: &Library) -> Nets {
             d.kind,
             DeviceKind::Motor | DeviceKind::Load | DeviceKind::Psu | DeviceKind::Terminal
         ) && in_chain(d)
+            && !(d.kind == DeviceKind::Terminal && d.no_pe)
     }) {
         let mut above = feeder.get(t.id.as_str()).copied();
         let mut terminal = None;
         for _ in 0..=devices.len() {
             let Some(d) = above else { break };
-            if d.kind == DeviceKind::Terminal {
+            if d.kind == DeviceKind::Terminal && !d.no_pe {
                 terminal = Some(d);
                 break;
             }
@@ -921,6 +953,15 @@ pub fn build_nets(project: &Project, lib: &Library) -> Nets {
     let mut used: HashSet<u32> = HashSet::new();
     let mut fresh: Vec<usize> = Vec::new();
     for (net, members) in nets.iter().enumerate() {
+        // A wire the user asked not to number (`0` kept for it) leaves its conductor without a
+        // number: the number is neither drawn nor listed, and no number is spent on it.
+        if members
+            .iter()
+            .any(|&i| panel.wire_numbers.get(&wires[i].key()) == Some(&0))
+        {
+            members.iter().for_each(|&i| wires[i].number = 0);
+            continue;
+        }
         let kept = members
             .iter()
             .filter_map(|&i| panel.wire_numbers.get(&wires[i].key()).copied())

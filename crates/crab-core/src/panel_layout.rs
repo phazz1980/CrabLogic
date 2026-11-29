@@ -109,6 +109,57 @@ pub struct PanelLayout {
     /// Captions of the sheets: key = the `SheetId` as text (`free:0`), value = the caption.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub captions: BTreeMap<String, String>,
+    /// Size of the sheets the editor shows and the PDF is made in: `a3` or `a4`; empty: the
+    /// default (A3).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    /// Free texts put on the drawing sheets (`specs/panel-text`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<SheetText>,
+}
+
+/// The size of a new free text (as the texts of the sheets).
+pub const TEXT_SIZE: f32 = 17.0;
+
+/// Most free texts of a panel and most characters of one (a guard against a runaway file).
+pub const MAX_TEXTS: usize = 500;
+pub const MAX_TEXT_LEN: usize = 2000;
+
+fn text_size() -> f32 {
+    TEXT_SIZE
+}
+
+/// A free text on a drawing sheet: lines one under the other from the point `(x, y)` (the top
+/// left of the first line), moved by hand like the other texts (offset under [`SheetText::key`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SheetText {
+    /// Stays the same while the text lives: the key of its offset is made from it.
+    pub id: u32,
+    pub sheet: SheetId,
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    #[serde(default = "text_size")]
+    pub size: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+}
+
+impl SheetText {
+    /// The key of the offset of the text in `symbols` (`text:3`).
+    pub fn key(&self) -> String {
+        text_key(self.id)
+    }
+}
+
+/// The key of the offset of the free text `id`.
+pub fn text_key(id: u32) -> String {
+    format!("text:{id}")
+}
+
+/// The free text of a layout key (`text:3` gives 3).
+pub fn text_of_key(key: &str) -> Option<u32> {
+    key.strip_prefix("text:")?.parse().ok()
 }
 
 /// Where a device was put on a drawing sheet by hand: the sheet and the place on it.
@@ -190,6 +241,20 @@ pub struct WireShape {
     /// The wire is drawn as a break with references at both ends instead of a line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub broken: bool,
+    /// X of the vertical segment at the start of the wire, moved sideways by hand (the wire
+    /// leaves its terminal with a short jog).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_from: Option<f32>,
+    /// The same at the end of the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_to: Option<f32>,
+}
+
+/// The vertical segments of a wire moved sideways by hand.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WireJogs {
+    pub from: Option<f32>,
+    pub to: Option<f32>,
 }
 
 /// Key of a device symbol on a view: `"<view>:<device id>"`. The view name must not contain
@@ -329,6 +394,7 @@ impl PanelLayout {
             && self.bus_to.is_empty()
             && self.placed.is_empty()
             && self.captions.is_empty()
+            && self.format.is_empty()
     }
 
     /// Caption the user gave the sheet; `None` when there is none.
@@ -380,6 +446,62 @@ impl PanelLayout {
             }
         }
         self.captions = captions;
+        // The texts of the sheet go with it, the texts of the next ones follow their sheet.
+        let gone: Vec<u32> = self
+            .texts
+            .iter()
+            .filter(|t| t.sheet == SheetId::Free(k))
+            .map(|t| t.id)
+            .collect();
+        for id in gone {
+            self.remove_text(id);
+        }
+        for t in &mut self.texts {
+            if let SheetId::Free(n) = t.sheet {
+                if n > k {
+                    t.sheet = SheetId::Free(n.saturating_sub(1));
+                }
+            }
+        }
+    }
+
+    /// Adds a free text `text` on `sheet` at `(x, y)` (snapped to the grid); returns its id, or
+    /// `None` when the panel has too many texts or the sheet is beyond `MAX_SHEETS`.
+    pub fn add_text(&mut self, sheet: SheetId, x: f32, y: f32, text: &str) -> Option<u32> {
+        if self.texts.len() >= MAX_TEXTS || sheet.number() >= MAX_SHEETS {
+            return None;
+        }
+        let id = self.texts.iter().map(|t| t.id + 1).max().unwrap_or(0);
+        self.texts.push(SheetText {
+            id,
+            sheet,
+            x: snap(x),
+            y: snap(y),
+            text: text.chars().take(MAX_TEXT_LEN).collect(),
+            size: TEXT_SIZE,
+            bold: false,
+        });
+        Some(id)
+    }
+
+    /// The free text `id`.
+    pub fn text(&self, id: u32) -> Option<&SheetText> {
+        self.texts.iter().find(|t| t.id == id)
+    }
+
+    /// Changes the free text `id`: its lines, size (6 to 60) and weight.
+    pub fn set_text(&mut self, id: u32, text: &str, size: f32, bold: bool) {
+        if let Some(t) = self.texts.iter_mut().find(|t| t.id == id) {
+            t.text = text.chars().take(MAX_TEXT_LEN).collect();
+            t.size = size.clamp(6.0, 60.0);
+            t.bold = bold;
+        }
+    }
+
+    /// Removes the free text `id` and its offset.
+    pub fn remove_text(&mut self, id: u32) {
+        self.texts.retain(|t| t.id != id);
+        self.symbols.remove(&text_key(id));
     }
 
     /// Offset of the symbol from its automatic place; `(0, 0)` when it has none.
@@ -432,42 +554,51 @@ impl PanelLayout {
         self.wires.get(key).is_some_and(|w| w.broken)
     }
 
+    /// Changes the shape of the wire; an entry that holds nothing is removed.
+    fn shape(&mut self, key: &str, change: impl FnOnce(&mut WireShape)) {
+        let w = self.wires.entry(key.to_owned()).or_insert(WireShape {
+            bend: None,
+            broken: false,
+            x_from: None,
+            x_to: None,
+        });
+        change(w);
+        if w.bend.is_none() && !w.broken && w.x_from.is_none() && w.x_to.is_none() {
+            self.wires.remove(key);
+        }
+    }
+
     /// Turns the wire into a break with references (or back into a line).
     pub fn set_broken(&mut self, key: &str, broken: bool) {
-        if broken {
-            self.wires
-                .entry(key.to_owned())
-                .or_insert(WireShape { bend: None, broken })
-                .broken = true;
-        } else if let Some(w) = self.wires.get_mut(key) {
-            w.broken = false;
-            if w.bend.is_none() {
-                self.wires.remove(key);
+        self.shape(key, |w| w.broken = broken);
+    }
+
+    /// The vertical segments of the wire the user moved sideways.
+    pub fn jogs(&self, key: &str) -> WireJogs {
+        self.wires
+            .get(key)
+            .map_or_else(WireJogs::default, |w| WireJogs {
+                from: w.x_from,
+                to: w.x_to,
+            })
+    }
+
+    /// Moves the vertical segment at the start (`at_start`) or at the end of the wire to `x`,
+    /// snapped to the grid; `None` puts it back.
+    pub fn set_jog(&mut self, key: &str, at_start: bool, x: Option<f32>) {
+        let x = x.map(snap);
+        self.shape(key, |w| {
+            if at_start {
+                w.x_from = x;
+            } else {
+                w.x_to = x;
             }
-        }
+        });
     }
 
     /// Sets the place of the middle segment, snapped to the grid; `None` removes the entry.
     pub fn set_bend(&mut self, key: &str, bend: Option<f32>) {
-        match bend {
-            Some(bend) => {
-                let broken = self.is_broken(key);
-                self.wires.insert(
-                    key.to_owned(),
-                    WireShape {
-                        bend: Some(snap(bend)),
-                        broken,
-                    },
-                );
-            }
-            None => {
-                if let Some(w) = self.wires.get_mut(key).filter(|w| w.broken) {
-                    w.bend = None;
-                } else {
-                    self.wires.remove(key);
-                }
-            }
-        }
+        self.shape(key, |w| w.bend = bend.map(snap));
     }
 
     /// Drops the manual offset of one symbol.
@@ -523,6 +654,41 @@ impl PanelLayout {
         match to {
             Some(to) => self.bus_to.insert(index.to_string(), to),
             None => self.bus_to.remove(&index.to_string()),
+        };
+    }
+
+    /// The document sheet the supply line `k` of the power sheet `index` is carried on to: its own
+    /// setting (key `index:k`), else the one of the whole sheet.
+    pub fn bus_line_to(&self, index: usize, k: usize) -> Option<usize> {
+        self.bus_to
+            .get(&format!("{index}:{k}"))
+            .copied()
+            .or_else(|| self.bus_to(index))
+    }
+
+    /// Carries the single line `k` of the power sheet `index` on to the sheet `to`; `None` takes its
+    /// own setting back (it follows the whole sheet again).
+    pub fn set_bus_line_to(&mut self, index: usize, k: usize, to: Option<usize>) {
+        let key = format!("{index}:{k}");
+        match to {
+            Some(to) => self.bus_to.insert(key, to),
+            None => self.bus_to.remove(&key),
+        };
+    }
+
+    /// The document sheet the rows of the supply line device `id` are carried on to by hand
+    /// (key `line:<id>` of the field `bus_to`).
+    pub fn line_to(&self, id: &str) -> Option<usize> {
+        self.bus_to.get(&format!("line:{id}")).copied()
+    }
+
+    /// Carries the rows of the supply line device `id` on to the document sheet `to`; `None` takes
+    /// the manual setting back.
+    pub fn set_line_to(&mut self, id: &str, to: Option<usize>) {
+        let key = format!("line:{id}");
+        match to {
+            Some(to) => self.bus_to.insert(key, to),
+            None => self.bus_to.remove(&key),
         };
     }
 
@@ -583,6 +749,11 @@ mod tests {
                     id: (*id).into(),
                     kind: DeviceKind::Contactor,
                     via: String::new(),
+                    no_pe: false,
+                    names: Vec::new(),
+                    main: false,
+                    element: String::new(),
+                    data: Default::default(),
                     rating: String::new(),
                     part: String::new(),
                     bind: String::new(),

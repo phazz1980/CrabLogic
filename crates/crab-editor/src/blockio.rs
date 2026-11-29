@@ -243,10 +243,10 @@ pub fn window(app: &mut EditorApp, ctx: &egui::Context) {
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button(crate::i18n::tr("Импортировать")).clicked() {
+            if crate::md::filled(ui, crate::i18n::tr("Импортировать")).clicked() {
                 answer = Some(true);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(false);
@@ -355,13 +355,18 @@ fn pack_window(app: &mut EditorApp, ctx: &egui::Context) {
         ui.add_space(6.0);
         let allowed = !matches!(status, PackImport::NotNewer(_)) || entry.replace;
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(allowed, egui::Button::new(crate::i18n::tr("Установить")))
-                .clicked()
+            if crate::md::button(
+                ui,
+                crate::md::Kind::Filled,
+                None,
+                crate::i18n::tr("Установить"),
+                allowed,
+            )
+            .clicked()
             {
                 answer = Some(true);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(false);

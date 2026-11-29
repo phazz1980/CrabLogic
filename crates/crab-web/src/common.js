@@ -94,6 +94,13 @@ const GLYPHS = {
   net: "⇄", shape: "◆", slider: "⇔", switch: "⏻", tank: "▥", text: "Aa", text_input: "✎", value: "12",
   disp_text: "Aa", disp_value: "12", disp_bar: "▰", disp_led: "●", disp_icon: "★", disp_string: "Abc", item: "≡", submenu: "☰",
 };
+// Inside the editor (`?embed`) the palette and the settings live in the editor's panels: the page
+// tells the editor its palette (`crab-palette`) and gets `crab-designer` messages back.
+const EMBED = new URLSearchParams(location.search).has("embed");
+if (EMBED) document.documentElement.classList.add("embed");
+function toEditor(message) {
+  if (EMBED && window.parent !== window) window.parent.postMessage(message, "*");
+}
 // items: [{ key, name }]; onAdd(key) is called on a click. Rebuilt only when the item list changes.
 function buildPalette(items, onAdd, title) {
   const el = $("palette");
@@ -101,6 +108,7 @@ function buildPalette(items, onAdd, title) {
   const sig = JSON.stringify([title, items]);
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
+  toEditor({ type: "crab-palette", title, items });
   el.textContent = "";
   const h = document.createElement("h2");
   h.textContent = title;
@@ -119,11 +127,27 @@ function buildPalette(items, onAdd, title) {
     el.appendChild(btn);
   }
 }
+// Drop targets, for drops the editor catches over the frame (a drag between two documents does
+// not reach the frame): {type: "crab-designer", drop: {text, x, y}}, x/y in the frame's pixels.
+const dropTargets = [];
+window.addEventListener("message", (ev) => {
+  const drop = ev.data && ev.data.type === "crab-designer" && ev.data.drop;
+  if (ev.source !== window.parent || ev.source === window || !drop || typeof drop.text !== "string") return;
+  const fake = { clientX: drop.x, clientY: drop.y, dataTransfer: { getData: (t) => (t === "text/plain" ? drop.text : "") } };
+  for (const t of dropTargets) {
+    const r = t.el.getBoundingClientRect();
+    if (!r.width || drop.x < r.left || drop.x > r.right || drop.y < r.top || drop.y > r.bottom) continue;
+    if (drop.text.startsWith("type:")) t.onDrop(drop.text.slice(5), fake);
+    else if (t.other) t.other(fake);
+    return;
+  }
+});
 // Makes `el` accept palette drops: onDrop(key, ev). Other drags (by `text/plain`) go to `other(ev)` if given.
 function acceptDrops(el, onDrop, other) {
+  dropTargets.push({ el, onDrop, other });
   const kinds = (ev) => [...(ev.dataTransfer?.types || [])];
   el.addEventListener("dragover", (ev) => {
-    if (kinds(ev).includes(PALETTE_MIME) || (other && kinds(ev).includes("text/plain"))) {
+    if (kinds(ev).includes(PALETTE_MIME) || (EMBED || other) && kinds(ev).includes("text/plain")) {
       ev.preventDefault();
       el.classList.add("drop");
     }
@@ -132,7 +156,9 @@ function acceptDrops(el, onDrop, other) {
   el.addEventListener("drop", (ev) => {
     el.classList.remove("drop");
     dragging = false;
-    const key = ev.dataTransfer.getData(PALETTE_MIME);
+    // The editor's panels drag plain text `type:<key>` (a palette item of another page).
+    const text = ev.dataTransfer.getData("text/plain");
+    const key = ev.dataTransfer.getData(PALETTE_MIME) || (text.startsWith("type:") ? text.slice(5) : "");
     if (key) { ev.preventDefault(); onDrop(key, ev); } else if (other) { ev.preventDefault(); other(ev); }
   });
 }
@@ -187,12 +213,39 @@ function bindingsSection(el, b) {
     const h2 = document.createElement("h2");
     h2.textContent = "Куда идёт сигнал";
     el.appendChild(h2);
+    const links = schema.logic.link || [];
     for (const o of view.outputs) {
-      const to = (schema.logic.link || []).filter((l) => l.from === `${b.id}.${o.name}`).map((l) => l.to);
-      const p = document.createElement("div");
-      p.className = "hint";
-      p.textContent = `${b.id}.${o.name} → ${to.length ? to.join(", ") : "никуда (соедините в схеме)"}`;
-      el.appendChild(p);
+      const from = `${b.id}.${o.name}`;
+      const to = links.filter((l) => l.from === from).map((l) => l.to);
+      const cur = to[0] || "";
+      // An input takes one source: inputs fed by something else are not offered.
+      const sel = document.createElement("select");
+      sel.appendChild(new Option("— никуда —", ""));
+      for (const [id, v] of Object.entries(schema.view || {})) {
+        if (id === b.id) continue;
+        for (const inp of v.inputs || []) {
+          const dst = `${id}.${inp.name}`;
+          if (canFeed(o.type, inp.type) && (dst === cur || !links.some((l) => l.to === dst))) {
+            sel.appendChild(new Option(dst, dst));
+          }
+        }
+      }
+      if (cur && ![...sel.options].some((op) => op.value === cur)) sel.appendChild(new Option(cur, cur));
+      sel.value = cur;
+      sel.onchange = () => act(async () => {
+        if (cur) await api("disconnect", { to: cur });
+        if (sel.value) await api("connect", { from, to: sel.value });
+      });
+      const lab = document.createElement("label");
+      lab.className = "f";
+      lab.textContent = `Выход «${o.label || o.name}» (${o.type})`;
+      el.append(lab, sel);
+      if (to.length > 1) {
+        const p = document.createElement("div");
+        p.className = "hint";
+        p.textContent = `Ещё: ${to.slice(1).join(", ")}`;
+        el.appendChild(p);
+      }
     }
   }
 }
@@ -250,7 +303,8 @@ function set(b, name, value) {
 // The editor may change blocks too: pick up its changes. Never while the user drags or edits a field.
 function startPolling() {
   setInterval(async () => {
-    if (document.hidden || dragging || pointerDown || document.activeElement?.closest?.("#side")) return;
+    // not while a field of the side panel or of a properties window is being edited
+    if (document.hidden || dragging || pointerDown || document.activeElement?.closest?.("#side, .dlg")) return;
     try {
       const seen = epoch;
       const next = await api("get_schema");

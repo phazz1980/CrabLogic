@@ -19,17 +19,18 @@ use crab_core::{
 };
 
 use crate::bus::{self, Elsewhere, TAIL};
-use crate::canvas::{Align, Canvas, DOT, INK, LOW, TEXT, TEXT_S, THIN, WEAK};
+use crate::canvas::{Align, Canvas, DOT, EARTH, INK, LOW, TEXT, TEXT_S, THICK, THIN, WEAK};
 use crate::doc::{Page, Sheet};
 use crate::lang::Lang;
 use crate::nets::{
-    aux_terminals, changeover_nc, terminals_of, Nets, Pin, Wire, WireClass, BOARD, BUS, EXTERNAL,
+    aux_terminals, changeover_nc, mains, terminals_of, Nets, Pin, Wire, WireClass, BOARD, BUS,
+    EXTERNAL, LINE_IN,
 };
 use crate::route;
 use crate::scene::{Dir, End, ItemKind, Port};
 use crate::symbols::{
-    draw_aux_field, draw_channel, draw_device, draw_field_device, draw_table, Field, Notes, AUX_H,
-    CHANNEL_H, FIELD_PITCH, SENSOR_SIGNAL_DX,
+    contacts_x, draw_aux_field, draw_channel, draw_device, draw_field_device, draw_table, Field,
+    Notes, AUX_H, CHANNEL_H, FIELD_PITCH, POLE, SENSOR_SIGNAL_DX,
 };
 use crate::xref::{TerminalXrefs, Xref, Xrefs};
 
@@ -69,20 +70,9 @@ const TABLE_LEFT_ROOM: f32 = 84.0;
 const SERIES_STEP: f32 = 80.0;
 /// A contact in series keeps this far from the channel above it and from the coil below it.
 const SERIES_MARGIN: f32 = 10.0;
-/// A device stays this far inside the left edge of the body, and this far under its top edge.
-const LEFT_MARGIN: f32 = 30.0;
-const TOP_MARGIN: f32 = 20.0;
-/// A device stays this far above the bottom edge of the body: room for the captions of the columns.
-const BOTTOM_ROOM: f32 = 140.0;
 /// Half the height of a device of the control sheet (a sensor, a contact, a coil): its reference
 /// stands at its middle.
 const HALF_FIELD_H: f32 = 25.0;
-/// A device put on the sheet by hand stays inside the body: this far from the left and the top
-/// edge, and this far from the right edge and the bottom edge (room for its references).
-const HAND_LEFT: f32 = 10.0;
-const HAND_TOP: f32 = 30.0;
-const HAND_RIGHT_ROOM: f32 = 80.0;
-const HAND_BOTTOM_ROOM: f32 = 60.0;
 /// The most rows of a contact table under a coil; the last line is `+N` when there are more (the
 /// rows shown are one less).
 const MAX_TABLE_LINES: usize = 8;
@@ -388,10 +378,7 @@ pub(crate) fn draw_hand(
             continue;
         }
         let (dx, dy) = layout.shift(&symbol_key("control", key));
-        let origin = (
-            (at.x + dx).clamp(page.x0() + HAND_LEFT, page.x1() - HAND_RIGHT_ROOM),
-            (at.y + dy).clamp(page.y0() + HAND_TOP, page.y1() - HAND_BOTTOM_ROOM),
-        );
+        let origin = (at.x + dx, at.y + dy);
         draw_placed(c, hand, key, origin, sheet, pins);
         if let Some((name, xref)) = placed_xref(panel, key, origin, page, sheet) {
             found.insert(name, xref);
@@ -405,6 +392,16 @@ pub(crate) fn draw_hand(
 const BREAK_STUB: f32 = 14.0;
 /// The table under a coil put by hand starts this far under the break of its `A2` wire.
 const HAND_TABLE_GAP: f32 = 24.0;
+
+/// The thickness of a hand wire: as the other wires of its sheet, thick on a power sheet (the one
+/// with supply lines), thin elsewhere.
+fn link_width(hand: &Hand) -> f32 {
+    if hand.rails.is_empty() {
+        THIN
+    } else {
+        THICK
+    }
+}
 
 /// Draws the wires drawn by hand between terminals (`panel.links`), each with its number, on the
 /// sheet `sheet`. A wire with both ends in `pins` is drawn to its end. A wire with one end here
@@ -441,18 +438,33 @@ pub(crate) fn draw_links(c: &mut Canvas, hand: &Hand, sheet: usize, pins: &Pins)
             }
             (Some(a), Some(b)) => {
                 c.begin(kind());
+                let width = link_width(hand);
                 let lane = lanes.get(&link.key()).copied().unwrap_or(0.0);
-                let points = link_route(a, b, lane, hand.layout.bend(&link.key()));
-                c.line(&points, THIN, INK);
+                let points = link_route(
+                    a,
+                    b,
+                    lane,
+                    hand.layout.bend(&link.key()),
+                    hand.layout.jogs(&link.key()),
+                );
+                c.line(&points, width, INK);
                 c.dot(a.0 .0, a.0 .1, DOT, INK);
                 c.dot(b.0 .0, b.0 .1, DOT, INK);
-                let mid = ((points[1].0 + points[2].0) / 2.0, points[1].1);
-                c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
+                let at = route::level_index(&points);
+                let mid = ((points[at].0 + points[at + 1].0) / 2.0, points[at].1);
+                if !is_supply_wire(hand.panel, wire) {
+                    c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
+                }
                 c.end();
             }
-            (Some(near), None) => draw_stub(c, hand, sheet, (wire, kind()), near, &link.to, false),
+            // A wire to a supply line goes to the line unless it was turned into a reference.
+            (Some(near), None) => {
+                let broken = hand.layout.is_broken(&link.key());
+                draw_stub(c, hand, sheet, (wire, kind()), near, &link.to, broken)
+            }
             (None, Some(near)) => {
-                draw_stub(c, hand, sheet, (wire, kind()), near, &link.from, false)
+                let broken = hand.layout.is_broken(&link.key());
+                draw_stub(c, hand, sheet, (wire, kind()), near, &link.from, broken)
             }
             (None, None) => {}
         }
@@ -460,6 +472,16 @@ pub(crate) fn draw_links(c: &mut Canvas, hand: &Hand, sheet: usize, pins: &Pins)
     if let Some(drawn) = hand.drawn {
         draw_general(c, hand, sheet, drawn, pins);
     }
+}
+
+/// Whether a wire is a supply line: it starts at the feed or at a supply line. Such wires carry
+/// no number on the sheets.
+fn is_supply_wire(panel: &Panel, wire: &Wire) -> bool {
+    wire.from.device == EXTERNAL
+        || wire.from.device == BUS
+        || panel
+            .device(&wire.from.device)
+            .is_some_and(|d| d.kind == DeviceKind::Feed)
 }
 
 /// The end of an automatic wire as a link end names it: a supply line (`bus:0V`, also the `0V` and
@@ -526,12 +548,15 @@ fn draw_general(c: &mut Canvas, hand: &Hand, sheet: usize, drawn: &DrawnWires, p
             (Some(a), Some(b)) => {
                 c.begin(kind());
                 let lane = lanes.get(&key).copied().unwrap_or(0.0);
-                let points = link_route(a, b, lane, hand.layout.bend(&key));
+                let points = link_route(a, b, lane, hand.layout.bend(&key), hand.layout.jogs(&key));
                 c.line(&points, THIN, INK);
                 c.dot(a.0 .0, a.0 .1, DOT, INK);
                 c.dot(b.0 .0, b.0 .1, DOT, INK);
-                let mid = ((points[1].0 + points[2].0) / 2.0, points[1].1);
-                c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
+                let at = route::level_index(&points);
+                let mid = ((points[at].0 + points[at + 1].0) / 2.0, points[at].1);
+                if !is_supply_wire(hand.panel, wire) {
+                    c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
+                }
                 c.end();
             }
             (Some(near), None) => {
@@ -578,11 +603,48 @@ fn draw_stub(
     {
         if (rail.from..=rail.to).contains(&point.0) {
             c.begin(kind);
-            c.line(&[point, (point.0, rail.y)], THIN, INK);
+            // Straight down to the line, or with its vertical segments moved sideways by hand.
+            let key = wire.key();
+            // Moved sideways the wire lands on the line where it was moved to: only the jog at
+            // the terminal is drawn.
+            let jogs = hand.layout.jogs(&key);
+            let x = jogs
+                .from
+                .or(jogs.to)
+                .filter(|x| (rail.from..=rail.to).contains(x));
+            let jogs = crab_core::WireJogs { from: x, to: None };
+            let to = (x.unwrap_or(point.0), rail.y);
+            let moved = x.is_some_and(|x| (x - point.0).abs() > 0.01);
+            // The line may be above or below the terminal.
+            let route = if moved {
+                let level = hand.layout.bend(&key).unwrap_or((point.1 + rail.y) / 2.0);
+                let down = rail.y > point.1;
+                route::Route {
+                    points: route::with_jogs(
+                        vec![point, (point.0, level), (to.0, level), to],
+                        (down, !down),
+                        jogs,
+                    ),
+                    label_y: (level + rail.y) / 2.0,
+                }
+            } else {
+                route::Route {
+                    points: vec![point, to],
+                    label_y: (point.1 + rail.y) / 2.0,
+                }
+            };
+            c.line(&route.points, link_width(hand), INK);
             c.dot(point.0, point.1, DOT, INK);
-            c.dot(point.0, rail.y, DOT, INK);
-            let mid = (point.0, (point.1 + rail.y) / 2.0);
-            c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
+            let end = route.points.last().copied().unwrap_or((point.0, rail.y));
+            c.dot(end.0, end.1, DOT, INK);
+            let mid = if route.points.len() > 2 {
+                (route.points[1].0, (route.label_y + point.1) / 2.0)
+            } else {
+                (point.0, (point.1 + rail.y) / 2.0)
+            };
+            if !is_supply_wire(hand.panel, wire) {
+                c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
+            }
             c.end();
             return;
         }
@@ -610,7 +672,7 @@ fn draw_stub(
     // A wire turned into a break names the other end when no sheet reference tells where it is.
     .or_else(|| named.then(|| far.to_owned()));
     c.begin(kind);
-    c.line(&[point, tip], THIN, INK);
+    c.line(&[point, tip], link_width(hand), INK);
     c.dot(point.0, point.1, DOT, INK);
     // The break mark: an arrow head at the end of the stub, pointing on to the other end.
     let back = (tip.0 - dx * 6.0, tip.1 - dy * 6.0);
@@ -626,10 +688,13 @@ fn draw_stub(
         } else {
             (tip.0 + 5.0, Align::Left)
         };
-        c.text(x, tip.1 + 4.0, &text, TEXT, align, INK);
+        // The reference is small: the stubs of neighbouring poles stand close together.
+        c.text(x, tip.1 + 4.0, &text, TEXT_S, align, INK);
     }
     let mid = ((point.0 + tip.0) / 2.0, (point.1 + tip.1) / 2.0);
-    c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
+    if !is_supply_wire(hand.panel, wire) {
+        c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
+    }
     c.end();
 }
 
@@ -850,6 +915,18 @@ pub(crate) fn draw_placed(
         None if has_power_symbol(panel, device) => {
             draw_power_symbol(c, hand, device, origin, sheet, pins);
         }
+        None if device.kind == DeviceKind::Feed => draw_feed_pins(c, panel, device, origin, pins),
+        None if device.kind == DeviceKind::Line => draw_line_symbol(c, hand, device, origin, pins),
+        None if device.kind == DeviceKind::Module => {
+            crate::module::draw_module(c, panel, hand.nets, device, origin, pins, true);
+        }
+        None if matches!(
+            device.kind,
+            DeviceKind::Motor | DeviceKind::Load | DeviceKind::Terminal
+        ) =>
+        {
+            draw_conductor_symbol(c, hand, device, origin, sheet, pins);
+        }
         None => {
             let coil_apart = coil_device && layout.placed.contains_key(&part_key(id, COIL));
             let leave_out: &[&str] = if coil_apart { &["A1", "A2"] } else { &[] };
@@ -925,6 +1002,10 @@ fn draw_power_symbol(
         pe_top: false,
         terminals: relay_contact.then(|| pairs[0].clone()),
         nc: changeover_nc(panel, device),
+        first: 0,
+        names: &[],
+        bus_to: 0.0,
+        run: None,
     };
     let item = c.begin(ItemKind::Symbol {
         view: "control",
@@ -947,6 +1028,172 @@ fn draw_power_symbol(
             c.port(item, port(name, (px, py), dir));
             pins.insert((device.id.clone(), name.clone()), ((px, py), dir));
         }
+    }
+}
+
+/// Draws a supply feed put on the sheet by hand: not a box but short pins, one for each conductor
+/// (`L1`, `L2`, `L3`, `N`, `PE`), with their names and the designation, as the palette shows it.
+/// A wire, drawn or worked out, starts at the dot at the top of a pin; all of them are noted in
+/// `pins`.
+fn draw_feed_pins(
+    c: &mut Canvas,
+    panel: &Panel,
+    device: &Device,
+    (x, y): (f32, f32),
+    pins: &mut Pins,
+) {
+    const LEN: f32 = 30.0;
+    let names = terminals_of(panel, device);
+    let item = c.begin(ItemKind::Symbol {
+        view: "control",
+        device: device.id.clone(),
+        origin: (x, y),
+        ports: Vec::new(),
+    });
+    // The pins stand where the poles of a device with the same origin do.
+    let x = contacts_x(x);
+    for (k, name) in names.iter().enumerate() {
+        let px = x + k as f32 * POLE;
+        let rgb = if name == "PE" { EARTH } else { INK };
+        c.circle(px, y, DOT, THIN, rgb);
+        c.line(&[(px, y + DOT), (px, y + LEN)], THIN, rgb);
+        c.text(px + 6.0, y + 8.0, name, TEXT_S, Align::Left, rgb);
+    }
+    c.bold(
+        x - 8.0,
+        y + 12.0,
+        &device.designation(),
+        TEXT,
+        Align::Right,
+        INK,
+    );
+    c.end();
+    for (k, name) in names.iter().enumerate() {
+        let at = (x + k as f32 * POLE, y);
+        c.port(item, port(name, at, Dir::Up));
+        pins.insert((device.id.clone(), name.clone()), (at, Dir::Up));
+    }
+}
+
+/// Draws a supply line put on the sheet by hand with the symbol the power sheet draws it with:
+/// the conductors go down and turn right into their buses. The supply side pin of a conductor is
+/// at the top (`L1_in`), the load side one at the bottom (`L1`); both are noted in `pins`.
+fn draw_line_symbol(
+    c: &mut Canvas,
+    hand: &Hand,
+    device: &Device,
+    (x, y): (f32, f32),
+    pins: &mut Pins,
+) {
+    let panel = hand.panel;
+    // The conductors it carries (those of its device), else all of the supply.
+    let conductors: Vec<String> = hand
+        .nets
+        .conductors
+        .get(&device.id)
+        .cloned()
+        .unwrap_or_else(|| {
+            mains(panel.supply)
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        });
+    if conductors.is_empty() {
+        return;
+    }
+    let names = panel.line_names(device, &conductors);
+    let last = contacts_x(x) + (conductors.len() - 1) as f32 * POLE;
+    let notes = Notes {
+        names: &names,
+        bus_to: last + LINE_BUS_LEN,
+        ..Notes::default()
+    };
+    let item = c.begin(ItemKind::Symbol {
+        view: "control",
+        device: device.id.clone(),
+        origin: (x, y),
+        ports: Vec::new(),
+    });
+    let geo = draw_device(
+        c,
+        device,
+        (x, y),
+        conductors.len(),
+        panel.supply,
+        hand.lang,
+        &notes,
+    );
+    c.end();
+    for (conductor, &px) in conductors.iter().zip(&geo.poles) {
+        for (name, py, dir) in [
+            (format!("{conductor}{LINE_IN}"), geo.in_y, Dir::Up),
+            (conductor.clone(), geo.out_y, Dir::Down),
+        ] {
+            c.port(item, port(&name, (px, py), dir));
+            pins.insert((device.id.clone(), name), ((px, py), dir));
+        }
+    }
+}
+
+/// How far right of its last conductor a supply line put by hand carries its buses.
+const LINE_BUS_LEN: f32 = 120.0;
+
+/// Draws a motor, a load or a terminal block put on the sheet by hand with the symbol the power
+/// sheet draws it with: the conductors at the top, the earth terminal beside them, all noted in
+/// `pins`.
+fn draw_conductor_symbol(
+    c: &mut Canvas,
+    hand: &Hand,
+    device: &Device,
+    (x, y): (f32, f32),
+    sheet: usize,
+    pins: &mut Pins,
+) {
+    let panel = hand.panel;
+    let names: Vec<String> = terminals_of(panel, device)
+        .into_iter()
+        .take_while(|t| t != "PE")
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let notes = Notes {
+        coil_at: None,
+        aux: &[],
+        sensors: &[],
+        sheet,
+        // A motor or a load shows its earth terminal at the top, a terminal block always does.
+        pe_top: device.kind != DeviceKind::Terminal,
+        terminals: None,
+        nc: None,
+        first: panel.terminal_offset(device),
+        names: &[],
+        bus_to: 0.0,
+        run: None,
+    };
+    let item = c.begin(ItemKind::Symbol {
+        view: "control",
+        device: device.id.clone(),
+        origin: (x, y),
+        ports: Vec::new(),
+    });
+    let geo = draw_device(
+        c,
+        device,
+        (x, y),
+        names.len(),
+        panel.supply,
+        hand.lang,
+        &notes,
+    );
+    c.end();
+    for (name, &px) in names.iter().zip(&geo.poles) {
+        c.port(item, port(name, (px, y), Dir::Up));
+        pins.insert((device.id.clone(), name.clone()), ((px, y), Dir::Up));
+    }
+    if let Some(at) = geo.pe_top {
+        c.port(item, port("PE", at, Dir::Up));
+        pins.insert((device.id.clone(), "PE".to_owned()), (at, Dir::Up));
     }
 }
 
@@ -995,6 +1242,7 @@ pub(crate) fn link_route(
     b: ((f32, f32), Dir),
     lane: f32,
     bend: Option<f32>,
+    jogs: crab_core::WireJogs,
 ) -> Vec<(f32, f32)> {
     let (((ax, ay), da), ((bx, by), db)) = (a, b);
     let level = bend.unwrap_or(match (da, db) {
@@ -1005,7 +1253,12 @@ pub(crate) fn link_route(
         (Dir::Down, Dir::Up) if by - ay > 2.0 * LEVEL_ABOVE => by - LEVEL_ABOVE + lane,
         _ => (ay + by) / 2.0 + lane,
     });
-    vec![(ax, ay), (ax, level), (bx, level), (bx, by)]
+    let down = |d: Dir| d == Dir::Down;
+    route::with_jogs(
+        vec![(ax, ay), (ax, level), (bx, level), (bx, by)],
+        (down(da), down(db)),
+        jogs,
+    )
 }
 
 /// The contacts in series with the coil `coil`, in the order of the panel (the order of the
@@ -1058,7 +1311,13 @@ fn draw_wire(
             to: ends.1,
         });
     }
-    let r = route::drop(from, to, wire.and_then(|w| layout.bend(&w.key())), 0.0);
+    let r = route::drop_with(
+        from,
+        to,
+        wire.and_then(|w| layout.bend(&w.key())),
+        0.0,
+        wire.map_or_else(Default::default, |w| layout.jogs(&w.key())),
+    );
     c.line(&r.points, THIN, INK);
     if let Some(w) = wire {
         // Along the wire, left of it (7.1.3.5).
@@ -1179,10 +1438,7 @@ fn caption_lines(tag: &str) -> Vec<String> {
 /// its shift in y.
 fn placed(l: &Ladder, device: &Device, x: f32) -> (f32, f32) {
     let (dx, dy) = l.layout.shift(&symbol_key("control", &device.id));
-    (
-        (x + dx).clamp(l.page.x0() + LEFT_MARGIN, l.page.x1() - PITCH / 2.0),
-        dy,
-    )
+    (x + dx, dy)
 }
 
 /// What the columns of a sheet are drawn with: the rails, the document and the places.
@@ -1334,8 +1590,7 @@ fn draw_output(c: &mut Canvas, l: &Ladder, row: &Row, x: f32, pins: &mut Pins, p
     let (term, dir) = draw_channel(c, terminal, row.tag, (x, chan_top), Dir::Down);
     pins.insert((BOARD.to_owned(), terminal.to_owned()), (term, dir));
 
-    let sy = (l.zero - COIL_FOOT - COIL_H + dy)
-        .clamp(l.page.y0() + TOP_MARGIN, l.page.y1() - BOTTOM_ROOM);
+    let sy = l.zero - COIL_FOOT - COIL_H + dy;
     // A coil put by hand is drawn as its own symbol (`draw_hand`): here the channel and the
     // contacts in series stay, with the wires between them; the coil, its table and its wires
     // into `A1` and from `A2` are left out.
@@ -1351,7 +1606,7 @@ fn draw_output(c: &mut Canvas, l: &Ladder, row: &Row, x: f32, pins: &mut Pins, p
         let (near, far) = aux_terminals(l.panel, contact);
         let nc = changeover_nc(l.panel, contact);
         let (cdx, cdy) = l.layout.shift(&symbol_key("control", &contact.id));
-        let cx = (x + cdx).clamp(l.page.x0() + LEFT_MARGIN, l.page.x1() - PITCH / 2.0);
+        let cx = x + cdx;
         let cy = (sy - (series.len() - j) as f32 * step + cdy).max(chan_bottom + SERIES_MARGIN);
         let citem = c.begin(ItemKind::Symbol {
             view: "control",
@@ -1469,7 +1724,6 @@ fn draw_input(c: &mut Canvas, l: &Ladder, row: &Row, x: f32, pins: &mut Pins, pl
     } else {
         l.plus + INPUT_DY + dy
     };
-    let sy = sy.clamp(l.page.y0() + TOP_MARGIN, l.page.y1() - BOTTOM_ROOM);
     // The channel is part of the board: it stays in its column when the device is moved.
     let chan_x = if sensor { x - SENSOR_SIGNAL_DX } else { x };
     let chan_top = l.zero - IN_CHANNEL_DY;
@@ -1778,6 +2032,7 @@ pub fn control_sheets(
             base
         };
         let caption = layout.caption(id).map_or(default, str::to_owned);
+        crate::texts::draw_texts(&mut c, layout, id);
         sheets.push(Sheet::new(Some(id), caption, c));
     }
     (sheets, places, drawn)
@@ -1881,15 +2136,24 @@ mod lane_tests {
     fn a_set_bend_replaces_the_level() {
         let a = ((0.0, 0.0), Dir::Down);
         let b = ((50.0, 100.0), Dir::Up);
-        assert_eq!(link_route(a, b, -12.0, Some(30.0))[1].1, 30.0);
-        // The turn is right above the terminal it goes to, the bundle offset takes it further up.
-        assert_eq!(link_route(a, b, 0.0, None)[1].1, 100.0 - LEVEL_ABOVE);
         assert_eq!(
-            link_route(a, b, -12.0, None)[1].1,
+            link_route(a, b, -12.0, Some(30.0), Default::default())[1].1,
+            30.0
+        );
+        // The turn is right above the terminal it goes to, the bundle offset takes it further up.
+        assert_eq!(
+            link_route(a, b, 0.0, None, Default::default())[1].1,
+            100.0 - LEVEL_ABOVE
+        );
+        assert_eq!(
+            link_route(a, b, -12.0, None, Default::default())[1].1,
             100.0 - LEVEL_ABOVE - 12.0
         );
         // Too close for that: the turn stands midway.
         let near = ((50.0, 20.0), Dir::Up);
-        assert_eq!(link_route(a, near, 0.0, None)[1].1, 10.0);
+        assert_eq!(
+            link_route(a, near, 0.0, None, Default::default())[1].1,
+            10.0
+        );
     }
 }

@@ -132,7 +132,7 @@ fn row(
         } else {
             egui::RichText::new(caption)
         };
-        let resp = ui.selectable_label(false, text);
+        let resp = crate::md::row(ui, false, text);
         // A UART set up by a block on a sheet is changed in that block, but still from here: the
         // double click opens the block's settings (two places must not set one UART).
         let open = |actions: &mut Vec<UartAction>| match by_block {

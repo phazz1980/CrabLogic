@@ -93,9 +93,16 @@ pub fn drag_source(
         // egui paints the dragged copy under the pointer and sets the payload.
         return ui.dnd_drag_source(id, item, add).response;
     }
+    // A row under the pointer is highlighted; the highlight goes under the row.
+    let slot = ui.painter().add(egui::Shape::Noop);
     let rect = add(ui).rect;
-    ui.interact(rect, id, egui::Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::Grab)
+    let response = ui
+        .interact(rect, id, egui::Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::Grab);
+    if response.hovered() {
+        crate::md::highlight(ui, slot, rect);
+    }
+    response
 }
 
 #[derive(Debug, Clone, Copy)]

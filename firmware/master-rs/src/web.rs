@@ -63,12 +63,16 @@ pub struct Request {
     /// Query arguments, percent-decoded.
     pub query: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// The request carries `X-Crab: 1`, which only the board's own page sends: another site
+    /// cannot add the header without a CORS preflight, which the server does not answer.
+    pub own_page: bool,
 }
 
 impl Request {
-    /// A GET request; handy for the glue and tests.
+    /// A GET request from the board's own page; handy for the glue and tests.
     pub fn get(path: &str, query: &[(&str, &str)]) -> Self {
         Self {
+            own_page: true,
             method: "GET".to_string(),
             path: path.to_string(),
             query: query
@@ -94,6 +98,7 @@ impl Request {
                 })
                 .collect(),
             body,
+            own_page: false,
         }
     }
 
@@ -648,7 +653,7 @@ impl WebState {
     }
 
     /// Answers a request of the page. The page itself is public; everything it reads or writes
-    /// needs the password (argument `k`).
+    /// needs the header of the own page and the password (argument `k`).
     pub fn handle(&mut self, req: &Request, sys: &SystemInfo) -> Response {
         if req.path == "/" {
             return self.page_response();
@@ -661,6 +666,9 @@ impl WebState {
         };
         if !known {
             return Response::new(404, PLAIN, "not found");
+        }
+        if !req.own_page {
+            return Response::new(403, PLAIN, "foreign");
         }
         if !self.allowed(req) {
             return Response::new(403, PLAIN, "auth");
@@ -861,6 +869,20 @@ mod tests {
 
     fn get(w: &mut WebState, path: &str, q: &[(&str, &str)]) -> Response {
         w.handle(&Request::get(path, q), &SystemInfo::default())
+    }
+
+    #[test]
+    fn requests_from_another_site_are_refused() {
+        let mut w = board("", false);
+        let set = Request::from_uri("GET", "/ui/set?i=0&v=1", Vec::new());
+        let r = w.handle(&set, &SystemInfo::default());
+        assert_eq!((r.status, r.text().as_str()), (403, "foreign"));
+        assert_eq!(
+            get(&mut w, "/ui/set", &[("i", "0"), ("v", "1")]).status,
+            200
+        );
+        let page = Request::from_uri("GET", "/", Vec::new());
+        assert_eq!(w.handle(&page, &SystemInfo::default()).status, 200);
     }
 
     #[test]

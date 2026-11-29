@@ -22,13 +22,74 @@ pub fn stagger(k: usize, n: usize, dx: f32) -> f32 {
     (rank as f32 - ((n - 1) / 2) as f32) * GRID
 }
 
+/// Length of the short jog at a terminal when a vertical segment is moved sideways: 3.5 mm.
+pub const JOG: f32 = 14.0;
+
+/// Moves the vertical segments of the four-point route `[a, (ax, l), (bx, l), b]` sideways: the
+/// wire leaves `a` (`down_a`: downwards, else upwards) with a short jog, runs up/down at `x_from`;
+/// at the end the same towards `b` (`down_b`: leaves `b` downwards). Segments in the order
+/// `a, jog, jog, vertical, level, level, vertical, jog, jog, b`, the moved ones only.
+pub fn with_jogs(
+    points: Vec<(f32, f32)>,
+    (down_a, down_b): (bool, bool),
+    jogs: crab_core::WireJogs,
+) -> Vec<(f32, f32)> {
+    let [a, p1, p2, b] = points[..] else {
+        return points;
+    };
+    let level = p1.1;
+    let sign = |down: bool| if down { 1.0 } else { -1.0 };
+    let (ja, jb) = (a.1 + JOG * sign(down_a), b.1 + JOG * sign(down_b));
+    // A jog needs room between the terminal and the level.
+    let fits = |j: f32, end: f32| (level - end).abs() > JOG * 1.5 && (level - j) * (j - end) >= 0.0;
+    let mut out = vec![a];
+    match jogs
+        .from
+        .filter(|&x| (x - a.0).abs() > 0.01 && fits(ja, a.1))
+    {
+        Some(x) => out.extend([(a.0, ja), (x, ja), (x, level)]),
+        None => out.push(p1),
+    }
+    match jogs.to.filter(|&x| (x - b.0).abs() > 0.01 && fits(jb, b.1)) {
+        Some(x) => out.extend([(x, level), (x, jb), (b.0, jb)]),
+        None => out.push(p2),
+    }
+    out.push(b);
+    out
+}
+
+/// The index of the first point of the middle (horizontal) segment of a route made by
+/// [`with_jogs`]: after the jog at the start when there is one, else after the first vertical.
+pub fn level_index(points: &[(f32, f32)]) -> usize {
+    let jog_at_start = points.len() >= 6 && ((points[1].1 - points[0].1).abs() - JOG).abs() < 0.01;
+    if jog_at_start {
+        3
+    } else {
+        1
+    }
+}
+
 /// The route of a wire that leaves `from` downwards and arrives at `to` from above.
 ///
 /// When the two are on one vertical the wire is a straight line; otherwise it runs down from
 /// `from`, across at the height `bend` (midway on the grid, moved by `stagger`, when `None`) and
 /// down again to `to`.
+#[cfg(test)]
 pub fn drop(from: (f32, f32), to: (f32, f32), bend: Option<f32>, stagger: f32) -> Route {
-    if (from.0 - to.0).abs() < 0.01 {
+    drop_with(from, to, bend, stagger, crab_core::WireJogs::default())
+}
+
+/// [`drop`] with the vertical segments the user moved sideways.
+pub fn drop_with(
+    from: (f32, f32),
+    to: (f32, f32),
+    bend: Option<f32>,
+    stagger: f32,
+    jogs: crab_core::WireJogs,
+) -> Route {
+    let moved = jogs.from.is_some_and(|x| (x - from.0).abs() > 0.01)
+        || jogs.to.is_some_and(|x| (x - to.0).abs() > 0.01);
+    if (from.0 - to.0).abs() < 0.01 && !moved {
         return Route {
             points: vec![from, to],
             label_y: (from.1 + to.1) / 2.0,
@@ -36,7 +97,11 @@ pub fn drop(from: (f32, f32), to: (f32, f32), bend: Option<f32>, stagger: f32) -
     }
     let middle = bend.unwrap_or_else(|| ((from.1 + to.1) / 2.0 / GRID).round() * GRID + stagger);
     Route {
-        points: vec![from, (from.0, middle), (to.0, middle), to],
+        points: with_jogs(
+            vec![from, (from.0, middle), (to.0, middle), to],
+            (true, false),
+            jogs,
+        ),
         label_y: (middle + to.1) / 2.0,
     }
 }
@@ -53,6 +118,52 @@ mod tests {
         assert_eq!(left, vec![-5.0, 0.0, 5.0]);
         assert_eq!(stagger(0, 1, 20.0), 0.0);
         assert_eq!(stagger(1, 3, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_vertical_moved_sideways_leaves_its_terminal_with_a_jog() {
+        let jogs = crab_core::WireJogs {
+            from: Some(60.0),
+            to: None,
+        };
+        let r = drop_with((100.0, 10.0), (140.0, 93.0), Some(50.0), 0.0, jogs);
+        assert_eq!(
+            r.points,
+            vec![
+                (100.0, 10.0),
+                (100.0, 10.0 + JOG),
+                (60.0, 10.0 + JOG),
+                (60.0, 50.0),
+                (140.0, 50.0),
+                (140.0, 93.0)
+            ]
+        );
+        assert_eq!(level_index(&r.points), 3);
+        // Both ends moved.
+        let both = crab_core::WireJogs {
+            from: Some(60.0),
+            to: Some(180.0),
+        };
+        let r = drop_with((100.0, 10.0), (140.0, 93.0), Some(50.0), 0.0, both);
+        assert_eq!(r.points.len(), 8);
+        assert_eq!(r.points[4], (180.0, 50.0));
+        // No room for a jog: the route stays as it was.
+        let r = drop_with((100.0, 10.0), (140.0, 30.0), Some(20.0), 0.0, jogs);
+        assert_eq!(r.points.len(), 4);
+        assert_eq!(level_index(&r.points), 1);
+    }
+
+    #[test]
+    fn a_straight_wire_pulled_sideways_gets_a_vertical_of_its_own() {
+        let jogs = crab_core::WireJogs {
+            from: None,
+            to: Some(130.0),
+        };
+        let r = drop_with((100.0, 10.0), (100.0, 110.0), None, 0.0, jogs);
+        assert!(r.points.len() > 2);
+        assert!(r.points.iter().any(|p| (p.0 - 130.0).abs() < 0.01));
+        assert_eq!(r.points.first(), Some(&(100.0, 10.0)));
+        assert_eq!(r.points.last(), Some(&(100.0, 110.0)));
     }
 
     #[test]

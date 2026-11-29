@@ -271,28 +271,7 @@ pub(super) fn block_settings(
 
 /// An on / off switch: a rounded track with a knob that slides to the side of the state.
 pub(crate) fn toggle_switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
-    let size = egui::vec2(34.0, 18.0);
-    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
-    if response.clicked() {
-        *on = !*on;
-        response.mark_changed();
-    }
-    let t = ui.ctx().animate_bool_responsive(response.id, *on);
-    let visuals = ui.style().interact_selectable(&response, *on);
-    let track = if *on {
-        Color32::from_rgb(70, 140, 90)
-    } else {
-        visuals.bg_fill
-    };
-    let radius = rect.height() / 2.0;
-    ui.painter().rect_filled(rect, radius, track);
-    let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
-    ui.painter().circle_filled(
-        egui::pos2(x, rect.center().y),
-        radius - 2.5,
-        Color32::from_gray(235),
-    );
-    response
+    crate::md::switch(ui, on)
 }
 
 /// Drop-down list of the project blocks of type `of_block` for a text parameter that names a
@@ -680,9 +659,8 @@ pub(super) enum DurationUnit {
     Parts,
 }
 
-/// Duration entry: the unit is chosen with a radio button, the value is typed in one
-/// field or in three (min : s : ms). `text` keeps the short form (`2m`, `1500ms`);
-/// returns true when it changed.
+/// Duration entry in one row: the value (one field, or three for min : s : ms) and the unit in
+/// a drop-down list. `text` keeps the short form (`2m`, `1500ms`); returns true when it changed.
 pub(super) fn duration_editor(ui: &mut Ui, salt: &str, text: &mut String) -> bool {
     let id = ui.make_persistent_id(("duration_unit", salt));
     let ms = parse_duration_ms(text).unwrap_or(0);
@@ -695,68 +673,62 @@ pub(super) fn duration_editor(ui: &mut Ui, salt: &str, text: &mut String) -> boo
         });
     let mut new_ms = None;
     let max = u64::from(u32::MAX);
-    ui.vertical(|ui| {
-        let rows = [
-            (DurationUnit::Millis, "Миллисекунды"),
-            (DurationUnit::Seconds, "Секунды"),
-            (DurationUnit::Minutes, "Минуты"),
-            (DurationUnit::Parts, "Минуты : секунды : миллисекунды"),
-        ];
-        for (row, label) in rows {
-            ui.horizontal(|ui| {
-                if ui.radio(unit == row, crate::i18n::tr(label)).clicked() {
-                    unit = row;
+    let units = [
+        (DurationUnit::Millis, "Миллисекунды"),
+        (DurationUnit::Seconds, "Секунды"),
+        (DurationUnit::Minutes, "Минуты"),
+        (DurationUnit::Parts, "мин : сек : мс"),
+    ];
+    ui.horizontal(|ui| {
+        match unit {
+            DurationUnit::Millis => {
+                let mut v = ms;
+                if ui
+                    .add(egui::DragValue::new(&mut v).range(0..=max))
+                    .changed()
+                {
+                    new_ms = Some(v);
                 }
-                if unit != row {
-                    return;
+            }
+            DurationUnit::Seconds | DurationUnit::Minutes => {
+                let seconds = unit == DurationUnit::Seconds;
+                let factor = if seconds { 1_000.0 } else { 60_000.0 };
+                let mut v = ms as f64 / factor;
+                let drag = egui::DragValue::new(&mut v)
+                    .range(0.0..=max as f64 / factor)
+                    .speed(if seconds { 0.1 } else { 0.01 })
+                    .max_decimals(if seconds { 3 } else { 4 });
+                if ui.add(drag).changed() {
+                    new_ms = Some((v * factor).round() as u64);
                 }
-                match row {
-                    DurationUnit::Millis => {
-                        let mut v = ms;
-                        if ui
-                            .add(egui::DragValue::new(&mut v).range(0..=max))
-                            .changed()
-                        {
-                            new_ms = Some(v);
-                        }
-                    }
-                    DurationUnit::Seconds | DurationUnit::Minutes => {
-                        let factor = if row == DurationUnit::Seconds {
-                            1_000.0
-                        } else {
-                            60_000.0
-                        };
-                        let mut v = ms as f64 / factor;
-                        let drag = egui::DragValue::new(&mut v)
-                            .range(0.0..=max as f64 / factor)
-                            .speed(if row == DurationUnit::Seconds {
-                                0.1
-                            } else {
-                                0.01
-                            })
-                            .max_decimals(if row == DurationUnit::Seconds { 3 } else { 4 });
-                        if ui.add(drag).changed() {
-                            new_ms = Some((v * factor).round() as u64);
-                        }
-                    }
-                    DurationUnit::Parts => {
-                        let (mut m, mut s, mut f) = split_min_sec_ms(ms);
-                        let mut changed = ui
-                            .add(egui::DragValue::new(&mut m).range(0..=71_582))
-                            .changed();
-                        ui.label(":");
-                        changed |= ui.add(egui::DragValue::new(&mut s).range(0..=59)).changed();
-                        ui.label(":");
-                        changed |= ui
-                            .add(egui::DragValue::new(&mut f).range(0..=999))
-                            .changed();
-                        if changed {
-                            new_ms = join_min_sec_ms(m, s, f).or(Some(max));
-                        }
-                    }
+            }
+            DurationUnit::Parts => {
+                let (mut m, mut s, mut f) = split_min_sec_ms(ms);
+                let mut changed = ui
+                    .add(egui::DragValue::new(&mut m).range(0..=71_582))
+                    .changed();
+                ui.label(":");
+                changed |= ui.add(egui::DragValue::new(&mut s).range(0..=59)).changed();
+                ui.label(":");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut f).range(0..=999))
+                    .changed();
+                if changed {
+                    new_ms = join_min_sec_ms(m, s, f).or(Some(max));
+                }
+            }
+        }
+        let shown = units
+            .iter()
+            .find(|(u, _)| *u == unit)
+            .map_or("", |(_, label)| crate::i18n::tr(label));
+        egui::ComboBox::from_id_salt(("duration_unit_combo", salt))
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for (u, label) in units {
+                    ui.selectable_value(&mut unit, u, crate::i18n::tr(label));
                 }
             });
-        }
     });
     ui.data_mut(|d| d.insert_temp(id, unit));
     match new_ms {

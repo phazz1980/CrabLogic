@@ -26,8 +26,8 @@ fn keep_min_size(
 /// The Telegram channel and chat of the project, shown in the title bar and the help menu.
 const CHANNEL_URL: &str = "https://t.me/Crablogic";
 const CHAT_URL: &str = "https://t.me/Crablogic_Chat";
-/// Room kept in the title bar for the two links (their width plus spacing).
-const COMMUNITY_WIDTH: f32 = 150.0;
+/// Room kept in the title bar for the button of the channel and the chat.
+const COMMUNITY_WIDTH: f32 = 40.0;
 
 impl EditorApp {
     /// Menu part: the AOT compiler (wamrc) of the modules.
@@ -58,7 +58,7 @@ impl EditorApp {
     }
 
     /// Help page of the selected block, or the start page without one.
-    pub(super) fn help_target(&self) -> String {
+    pub(crate) fn help_target(&self) -> String {
         let kind = match (&self.selection, &self.doc) {
             (Some(Selection::Block(id)), Some(doc)) => doc
                 .project
@@ -108,14 +108,17 @@ impl EditorApp {
         if pressed(shortcut(Modifiers::NONE, Key::F5)) {
             self.upload_modules_now(ctx);
         }
+        // Delete and the arrows work on the logic sheets only: the panel view handles its own keys.
+        let logic_keys = self.mode != crate::panelview::AppMode::Panel;
         // Delete only when no text field or window has focus.
-        if self.dialog.is_none()
+        if logic_keys
+            && self.dialog.is_none()
             && !ctx.egui_wants_keyboard_input()
             && pressed(shortcut(Modifiers::NONE, Key::Delete))
         {
             self.delete_selection();
         }
-        if self.dialog.is_none() && !ctx.egui_wants_keyboard_input() {
+        if logic_keys && self.dialog.is_none() && !ctx.egui_wants_keyboard_input() {
             self.nudge_selection(ctx);
         }
         if self.dialog.is_none() && !ctx.egui_wants_keyboard_input() {
@@ -187,67 +190,33 @@ impl EditorApp {
             ui.add(egui::Image::new(&icon).fit_to_exact_size(egui::vec2(24.0, 24.0)));
             // No `MenuBar` here: it takes the full row width and pushes the rest off screen.
             // The burger is drawn with lines, so it does not depend on font glyphs.
-            let burger = ui
-                .allocate_response(egui::vec2(36.0, 30.0), egui::Sense::click())
-                .on_hover_text(crate::i18n::tr("Меню"));
-            let color = if burger.hovered() || burger.is_pointer_button_down_on() {
-                ui.visuals().strong_text_color()
-            } else {
-                ui.visuals().text_color()
-            };
-            if burger.hovered() {
-                ui.painter().rect_filled(
-                    burger.rect,
-                    3.0,
-                    ui.visuals().widgets.hovered.weak_bg_fill,
-                );
-            }
-            for dy in [-6.0, 0.0, 6.0] {
-                let y = burger.rect.center().y + dy;
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(burger.rect.center().x - 9.0, y),
-                        egui::pos2(burger.rect.center().x + 9.0, y),
-                    ],
-                    egui::Stroke::new(2.0, color),
-                );
-            }
+            let burger = crate::md::icon_button(
+                ui,
+                crate::icons::Icon::Menu,
+                crate::i18n::tr("Меню"),
+                true,
+                false,
+            );
             egui::Popup::menu(&burger).show(|ui| self.menus(ui));
             panels::toolbar(self, ui);
             // The rest of the row drags the window; double click maximizes.
-            // The program name sits at its right end, next to the window buttons.
             let width = (ui.available_width() - 3.0 * 44.0 - 14.0 - COMMUNITY_WIDTH).max(0.0);
-            let (rect, drag) = ui.allocate_exact_size(
+            let (_, drag) = ui.allocate_exact_size(
                 egui::vec2(width, ui.spacing().interact_size.y.max(30.0)),
                 egui::Sense::click_and_drag(),
             );
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let galley = ui.painter().layout_no_wrap(
-                "CrabLogic".to_owned(),
-                font,
-                ui.visuals().weak_text_color(),
+            // The channel and the chat of the project: one button next to the window buttons.
+            let community = crate::md::icon_button(
+                ui,
+                crate::icons::Icon::Chat,
+                crate::i18n::tr("Канал и чат в Telegram"),
+                true,
+                false,
             );
-            if galley.size().x + 12.0 <= rect.width() {
-                ui.painter().galley(
-                    egui::pos2(
-                        rect.right() - 8.0 - galley.size().x,
-                        rect.center().y - galley.size().y / 2.0,
-                    ),
-                    galley,
-                    ui.visuals().weak_text_color(),
-                );
-            }
-            // The channel and the chat of the project: always in sight, next to the window buttons.
-            ui.hyperlink_to(
-                egui::RichText::new(crate::i18n::tr("📣 Канал")).strong(),
-                CHANNEL_URL,
-            )
-            .on_hover_text(CHANNEL_URL);
-            ui.hyperlink_to(
-                egui::RichText::new(crate::i18n::tr("💬 Чат")).strong(),
-                CHAT_URL,
-            )
-            .on_hover_text(CHAT_URL);
+            egui::Popup::menu(&community).show(|ui| {
+                ui.hyperlink_to(crate::i18n::tr("Telegram: канал проекта"), CHANNEL_URL);
+                ui.hyperlink_to(crate::i18n::tr("Telegram: чат пользователей"), CHAT_URL);
+            });
             ui.add_space(8.0);
             if drag.drag_started_by(egui::PointerButton::Primary) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -438,8 +407,7 @@ impl EditorApp {
             {
                 self.save_as();
             }
-            if ui
-                .add_enabled(has_doc, egui::Button::new(crate::i18n::tr("Сохранить PDF...")))
+            if ui.add_enabled(has_doc, egui::Button::new(crate::i18n::tr("Сохранить PDF...")))
                 .on_hover_text(crate::i18n::tr("Схема всех плат и таблицы параметров блоков"))
                 .clicked()
             {
@@ -598,20 +566,12 @@ impl EditorApp {
         ui.menu_button(crate::i18n::tr("Проект"), |ui| {
             let has_doc = self.doc.is_some();
             let idle = !self.job_running();
-            if ui
-                .add_enabled(
-                    has_doc,
-                    egui::Button::new(crate::i18n::tr("Настройки МК...")),
-                )
+            if ui.add_enabled(has_doc, egui::Button::new(crate::i18n::tr("Настройки МК...")))
                 .clicked()
             {
                 self.open_board_settings(ui.ctx());
             }
-            if ui
-                .add_enabled(
-                    has_doc,
-                    egui::Button::new(crate::i18n::tr("Конструктор веб-интерфейса...")),
-                )
+            if ui.add_enabled(has_doc, egui::Button::new(crate::i18n::tr("Конструктор веб-интерфейса...")))
                 .on_hover_text(crate::i18n::tr(
                     "Страница управления на ESP32 (главная страница): откроется в браузере",
                 ))
@@ -644,21 +604,13 @@ impl EditorApp {
             {
                 self.upload_modules_now(ui.ctx());
             }
-            if ui
-                .add_enabled(
-                    has_doc && idle,
-                    egui::Button::new(crate::i18n::tr("Залить мастер-прошивку")),
-                )
+            if ui.add_enabled(has_doc && idle, egui::Button::new(crate::i18n::tr("Залить мастер-прошивку")))
                 .clicked()
             {
                 let port = self.port_choice();
                 self.start_job(JobKind::Upload { port }, ui.ctx());
             }
-            if ui
-                .add_enabled(
-                    has_doc && idle,
-                    egui::Button::new(crate::i18n::tr("Записать ключ для заливки по сети")),
-                )
+            if ui.add_enabled(has_doc && idle, egui::Button::new(crate::i18n::tr("Записать ключ для заливки по сети")))
                 .on_hover_text(crate::i18n::tr(
                     "По USB записывает на плату ключ из пароля проекта: после этого модули можно заливать по сети",
                 ))
@@ -667,11 +619,7 @@ impl EditorApp {
                 self.write_net_key(ui.ctx());
                 ui.close();
             }
-            if ui
-                .add_enabled(
-                    has_doc,
-                    egui::Button::new(crate::i18n::tr("Симуляция схемы на ПК")),
-                )
+            if ui.add_enabled(has_doc, egui::Button::new(crate::i18n::tr("Симуляция схемы на ПК")))
                 .on_hover_text(crate::i18n::tr(
                     "Запустить схему на компьютере без платы: входы задаются руками",
                 ))
@@ -679,11 +627,7 @@ impl EditorApp {
             {
                 self.start_sim();
             }
-            if ui
-                .add_enabled(
-                    has_doc && idle,
-                    egui::Button::new(crate::i18n::tr("Отладка: залить и подключиться")),
-                )
+            if ui.add_enabled(has_doc && idle, egui::Button::new(crate::i18n::tr("Отладка: залить и подключиться")))
                 .on_hover_text(crate::i18n::tr(
                     "Залить прошивку с модулем отладки и подключиться к плате",
                 ))
@@ -1110,13 +1054,13 @@ impl EditorApp {
             ui.label(crate::i18n::tr("Сохранить изменения в проекте?"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(crate::i18n::tr("Сохранить")).clicked() {
+                if crate::md::filled(ui, crate::i18n::tr("Сохранить")).clicked() {
                     decision = Some(Some(true));
                 }
-                if ui.button(crate::i18n::tr("Не сохранять")).clicked() {
+                if crate::md::tonal(ui, crate::i18n::tr("Не сохранять")).clicked() {
                     decision = Some(Some(false));
                 }
-                if ui.button(crate::i18n::tr("Отмена")).clicked() {
+                if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked() {
                     decision = Some(None);
                 }
             });

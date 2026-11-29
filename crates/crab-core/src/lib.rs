@@ -28,6 +28,8 @@ pub mod pack;
 pub mod packed;
 pub mod panel;
 mod panel_edit;
+pub mod panel_element;
+pub mod panel_grid;
 pub mod panel_layout;
 pub mod pins;
 pub mod project;
@@ -68,8 +70,9 @@ pub use panel_edit::{
     rename_devices, rewire, WireEnd,
 };
 pub use panel_layout::{
-    bus_key, part_key, split_part, symbol_key, PanelLayout, Placed, SheetId, SymbolShift,
-    WireShape, COIL, MAX_SHEETS, PANEL_LAYOUT_FILE,
+    bus_key, part_key, split_part, symbol_key, text_key, text_of_key, PanelLayout, Placed, SheetId,
+    SheetText, SymbolShift, WireJogs, WireShape, COIL, MAX_SHEETS, MAX_TEXTS, PANEL_LAYOUT_FILE,
+    TEXT_SIZE,
 };
 pub use pins::PinFunction;
 pub use project::{

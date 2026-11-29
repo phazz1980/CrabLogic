@@ -125,6 +125,13 @@ impl Page {
         self.inner.y + self.inner.h - STAMP_H - M
     }
 
+    /// The cell «Наименование» of the title block: `(x, y, w, h)`; the caption of the sheet is
+    /// written in it.
+    pub fn title_cell(&self) -> (f32, f32, f32, f32) {
+        let (right, bottom) = (self.inner.x + self.inner.w, self.inner.y + self.inner.h);
+        (right - 500.0, bottom - STAMP_H, 220.0, STAMP_H)
+    }
+
     /// Zone of a point of the sheet: the number of its column from the left (`3`). Points outside
     /// the frame are put in the nearest column.
     pub fn zone(&self, x: f32, _y: f32) -> String {
@@ -323,7 +330,8 @@ fn frame(
     // The title block: project, caption, format and number of the sheet.
     let top = bottom - STAMP_H;
     c.line(&[(inner.x, top), (right, top)], THICK, INK);
-    let (split_a, split_b, split_c) = (right - 500.0, right - 280.0, right - 160.0);
+    let (split_a, _, cell_w, _) = page.title_cell();
+    let (split_b, split_c) = (split_a + cell_w, right - 160.0);
     for x in [split_a, split_b, split_c] {
         c.line(&[(x, top), (x, bottom)], THIN, INK);
     }

@@ -22,16 +22,22 @@ pub(super) fn confirm_close(
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(def.is_ok(), egui::Button::new(crate::i18n::tr("Сохранить")))
-                .clicked()
+            if crate::md::button(
+                ui,
+                crate::md::Kind::Filled,
+                None,
+                crate::i18n::tr("Сохранить"),
+                def.is_ok(),
+            )
+            .clicked()
             {
                 answer = Some(1);
             }
-            if ui.button(crate::i18n::tr("Выйти без сохранения")).clicked() {
+            if crate::md::tonal(ui, crate::i18n::tr("Выйти без сохранения")).clicked()
+            {
                 answer = Some(2);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(0);
@@ -81,7 +87,7 @@ pub(super) fn footer(
                     *ed = BlockEditor::copy_of(app, &block);
                 }
             }
-            close = ui.button(crate::i18n::tr("Закрыть")).clicked();
+            close = crate::md::text(ui, crate::i18n::tr("Закрыть")).clicked();
         });
         return close;
     }
@@ -97,16 +103,18 @@ pub(super) fn footer(
         {
             save(app, ed, def);
         }
-        if ui
-            .add_enabled(
-                ed.form != ed.clean,
-                egui::Button::new(crate::i18n::tr("Отменить правки")),
-            )
-            .clicked()
+        if crate::md::button(
+            ui,
+            crate::md::Kind::Tonal,
+            None,
+            crate::i18n::tr("Отменить правки"),
+            ed.form != ed.clean,
+        )
+        .clicked()
         {
             ed.form = ed.clean.clone();
         }
-        if ui.button(crate::i18n::tr("Закрыть")).clicked() {
+        if crate::md::text(ui, crate::i18n::tr("Закрыть")).clicked() {
             if ed.dirty() {
                 ed.confirm_close = true;
             } else {
@@ -278,10 +286,10 @@ pub fn delete_dialog(app: &mut EditorApp, ctx: &egui::Context) {
             );
         }
         ui.horizontal(|ui| {
-            if ui.button(crate::i18n::tr("Удалить")).clicked() {
+            if crate::md::filled(ui, crate::i18n::tr("Удалить")).clicked() {
                 answer = Some(true);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(false);

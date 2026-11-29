@@ -1,0 +1,724 @@
+//! Read-only views for the logic canvas of the front end: the blocks placed on the sheets with
+//! their ports, sizes and links, and the properties of one block.
+//!
+//! Sizes and labels follow `crab-editor/src/canvas/geometry.rs`, so the canvas draws the same
+//! boxes as the egui editor. The front end gets the ports and their sides; it draws the wires.
+
+use crab_core::library::{BlockDef, Choice, ParamDef, ParamKind, PortDef};
+use crab_core::pins::{pin_uses, BoardLayout, PinUse};
+
+use crab_core::vars::{VAR_GET, VAR_SET};
+use crab_core::{Block, BlockPos, Library, Link, ParamValue, PortRef, Project, SignalType};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::state::{pin_text, sheet_items, SheetItem};
+
+/// Height of the head of a box (its caption), world units.
+const HEAD_H: f32 = 20.0;
+/// Height of one port row of a box.
+const ROW_H: f32 = 20.0;
+/// Height of a variable block (`get`, or `set` without an enable input).
+const TAG_H: f32 = 20.0;
+/// Sizes are rounded up to this grid.
+const GRID: f32 = 10.0;
+/// Narrowest box.
+const MIN_BOX_W: f32 = 64.0;
+
+/// Everything the logic canvas draws.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LogicView {
+    pub sheets: Vec<SheetItem>,
+    /// Blocks with a position on a sheet.
+    pub blocks: Vec<ViewBlock>,
+    /// Links between two shown blocks.
+    pub links: Vec<ViewLink>,
+    /// Links between a shown block and a widget of the web page or of a display screen: the
+    /// widgets are not drawn on a sheet, the link is a mark at the port.
+    pub page_refs: Vec<PageRef>,
+}
+
+/// One end of a link to a page widget, seen from the block on the sheet.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PageRef {
+    pub block: String,
+    pub port: String,
+    /// `out` — the block feeds the widget, `in` — the widget (a switch, a slider) feeds the block.
+    pub side: &'static str,
+    pub widget: String,
+    /// `widget.port` at the other end of the link.
+    pub peer: String,
+    /// Caption of the widget, or its id.
+    pub caption: String,
+    /// The view the widget is edited in: `web` or `screens`.
+    pub page: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewBlock {
+    pub id: String,
+    /// Library type of the block (`digital_out`).
+    pub kind: String,
+    /// Symbol of the block (`&`, `TON`), or its name; the variable name for `get`/`set`.
+    pub label: String,
+    /// Library folder of the block.
+    pub group: String,
+    /// `box`, `get` (reads a variable) or `set` (writes a variable).
+    pub shape: &'static str,
+    pub sheet: u32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub inputs: Vec<InputPort>,
+    pub outputs: Vec<OutputPort>,
+    /// Short line under the block (`GPIO5`), or `None`.
+    pub note: Option<String>,
+    /// Id of the tag (board input or output) the block shows: the tag itself or a copy.
+    pub tag: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InputPort {
+    pub name: String,
+    pub label: String,
+    pub ty: SignalType,
+    pub inverted: bool,
+    /// Constant on the input without a link, as text.
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OutputPort {
+    pub name: String,
+    pub label: String,
+    pub ty: SignalType,
+    pub inverted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewLink {
+    /// `block.port` of the output.
+    pub from: String,
+    /// `block.port` of the input.
+    pub to: String,
+    pub ty: SignalType,
+}
+
+/// Properties of one block for the properties dialog.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BlockInfo {
+    pub id: String,
+    pub kind: String,
+    /// Name of the block type.
+    pub name: String,
+    pub description: String,
+    /// Parameters shown for the block (see `active_params`).
+    pub params: Vec<ParamInfo>,
+    /// The block's help `docs.md` (Markdown), if it has one.
+    pub docs: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ParamInfo {
+    pub name: String,
+    pub label: String,
+    pub kind: ParamKind,
+    /// Current value: the explicit one, or the default.
+    pub value: Option<Value>,
+    pub default: Option<Value>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// Values to choose from, with their captions; empty for a free value.
+    pub choices: Vec<Choice>,
+    pub description: String,
+    /// The parameter is an input of the block (see `param_in`).
+    pub as_input: bool,
+    /// For a board pin: the pins of the board that fit it; ones other blocks hold cannot be chosen.
+    /// `None` for other parameters, a block on an expander or a board without a pin table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<PinChoice>>,
+}
+
+/// A pin of the board in the pin list of a parameter.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PinChoice {
+    /// GPIO number; -1 — not used.
+    pub gpio: i64,
+    /// «A1 (GPIO36) · АЦП1, только вход — занят: «pump»».
+    pub text: String,
+    /// False when another block holds the pin: the list still offers it, highlighted with a warning.
+    pub free: bool,
+    /// The block parameter that holds a taken pin: choosing the pin may free it there.
+    /// None for a free pin and for a UART pin (freed in the UART settings).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder: Option<PinHolder>,
+}
+
+/// A pin parameter of a block.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PinHolder {
+    pub block: String,
+    pub param: String,
+}
+
+/// Blocks with a position on a sheet, their ports and sizes, and the links between them.
+/// Blocks without a position and the widgets of the web page and of the screens are left out;
+/// a link to a widget becomes a [`PageRef`].
+pub fn logic_view(p: &Project, lib: &Library) -> LogicView {
+    let page_widget = |id: &str| {
+        p.logic
+            .block(id)
+            .filter(|b| crab_core::project::is_web_kind(&b.kind) && b.kind != "web_ui")
+    };
+    let shown = |id: &str| p.layout.blocks.contains_key(id) && page_widget(id).is_none();
+    let blocks = p
+        .logic
+        .blocks
+        .iter()
+        .filter(|block| shown(&block.id))
+        .filter_map(|block| {
+            let pos = p.layout.blocks.get(&block.id)?;
+            Some(view_block(p, lib, block, pos))
+        })
+        .collect();
+    let mut page_refs = Vec::new();
+    for l in &p.logic.links {
+        let (end, other, side) = if shown(&l.from.block) {
+            (&l.from, &l.to, "out")
+        } else if shown(&l.to.block) {
+            (&l.to, &l.from, "in")
+        } else {
+            continue;
+        };
+        let Some(w) = page_widget(&other.block) else {
+            continue;
+        };
+        let caption = match w.params.get("caption") {
+            Some(crab_core::value::ParamValue::Text(t)) if !t.trim().is_empty() => t.clone(),
+            _ => w.id.clone(),
+        };
+        page_refs.push(PageRef {
+            block: end.block.clone(),
+            port: end.port.clone(),
+            side,
+            widget: w.id.clone(),
+            peer: other.to_string(),
+            caption,
+            page: if crab_core::project::is_screen_kind(&w.kind) {
+                "screens"
+            } else {
+                "web"
+            },
+        });
+    }
+    let links = p
+        .logic
+        .links
+        .iter()
+        .filter(|l| shown(&l.from.block) && shown(&l.to.block))
+        .map(|l| ViewLink {
+            from: l.from.to_string(),
+            to: l.to.to_string(),
+            ty: link_type(p, lib, l),
+        })
+        .collect();
+    LogicView {
+        sheets: sheet_items(p),
+        blocks,
+        links,
+        page_refs,
+    }
+}
+
+/// Properties of the block `id`.
+pub fn block_info(p: &Project, lib: &Library, id: &str) -> Result<BlockInfo, String> {
+    let block = p
+        .logic
+        .block(id)
+        .ok_or_else(|| format!("нет блока «{id}»"))?;
+    let lb = lib
+        .resolve(&p.logic, block)
+        .ok_or_else(|| format!("нет описания типа «{}»", block.kind))?;
+    let def = &lb.def;
+    let layout = BoardLayout::of_board(&p.config.board, lib.boards());
+    let others: Vec<PinUse> = if layout.is_some() {
+        pin_uses(&p.logic, lib)
+            .into_iter()
+            .filter(|u| u.block != block.id && block.tag.as_deref() != Some(u.block.as_str()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let params = def
+        .active_params(&block.params)
+        .map(|param| ParamInfo {
+            pins: layout
+                .as_ref()
+                .filter(|_| param.kind == ParamKind::Pin && block.expander.is_none())
+                .map(|layout| pin_choices(p, block, def, param, layout, &others)),
+            name: param.name.clone(),
+            label: param.title().to_owned(),
+            kind: param.kind,
+            value: block
+                .params
+                .get(&param.name)
+                .or(param.default.as_ref())
+                .map(to_json),
+            default: param.default.as_ref().map(to_json),
+            min: param.min,
+            max: param.max,
+            choices: param.choices.clone(),
+            description: param.description.clone(),
+            as_input: block.param_in.contains(&param.name),
+        })
+        .collect();
+    Ok(BlockInfo {
+        id: block.id.clone(),
+        kind: block.kind.clone(),
+        name: def.info.name.clone(),
+        description: def.info.description.clone(),
+        params,
+        // Help is optional: a file that cannot be read is shown as no help.
+        docs: lb
+            .docs_path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .filter(|text| !text.trim().is_empty()),
+    })
+}
+
+/// The board pins that fit `param`, as the egui editor lists them (`dialogs/pins.rs`): a pin other
+/// blocks, other pins of this block or a UART hold is marked taken, with its holder.
+fn pin_choices(
+    p: &Project,
+    block: &Block,
+    def: &BlockDef,
+    param: &ParamDef,
+    layout: &BoardLayout,
+    others: &[PinUse],
+) -> Vec<PinChoice> {
+    let me = PinUse {
+        block: block.id.clone(),
+        kind: block.kind.clone(),
+        param: param.name.clone(),
+        gpio: 0,
+        mode: param.mode,
+        shared: param.shared,
+        bus: param.bus.clone(),
+    };
+    let own: Vec<(i64, String, Option<PinHolder>)> = def
+        .params
+        .iter()
+        .filter(|q| q.kind == ParamKind::Pin && q.name != param.name)
+        .filter_map(|q| match block.params.get(&q.name).or(q.default.as_ref()) {
+            Some(ParamValue::Int(g)) if *g >= 0 => Some((
+                *g,
+                format!("«{}» этого блока", q.title()),
+                Some(PinHolder {
+                    block: block.id.clone(),
+                    param: q.name.clone(),
+                }),
+            )),
+            _ => None,
+        })
+        .collect();
+    let uart: Vec<(i64, String, Option<PinHolder>)> = p
+        .config
+        .uart
+        .iter()
+        .flat_map(|u| [u.rx, u.tx, u.de].map(|g| (g, format!("UART{}", u.number), None)))
+        .filter(|(g, _, _)| *g >= 0)
+        .collect();
+    let mut list = Vec::new();
+    if param.min.is_some_and(|min| min < 0.0) {
+        list.push(PinChoice {
+            gpio: -1,
+            text: "не используется".into(),
+            free: true,
+            holder: None,
+        });
+    }
+    for pin in layout.pins().iter().filter(|pin| pin.fits(param.mode)) {
+        let mut text = pin.title();
+        let notes = pin.notes();
+        if !notes.is_empty() {
+            text += &format!(" · {notes}");
+        }
+        let taken = others
+            .iter()
+            .find(|u| u.gpio == pin.gpio && !u.can_share(&me))
+            .map(|u| {
+                let holder = PinHolder {
+                    block: u.block.clone(),
+                    param: u.param.clone(),
+                };
+                (format!("«{}»", u.block), Some(holder))
+            })
+            .or_else(|| {
+                own.iter()
+                    .chain(&uart)
+                    .find(|(g, _, _)| *g == pin.gpio)
+                    .map(|(_, who, holder)| (who.clone(), holder.clone()))
+            });
+        if let Some((who, _)) = &taken {
+            text += &format!(" — занят: {who}");
+        } else if let Some(u) = others.iter().find(|u| u.gpio == pin.gpio) {
+            text += &format!(" — общий с «{}»", u.block);
+        }
+        list.push(PinChoice {
+            gpio: pin.gpio,
+            text,
+            free: taken.is_none(),
+            holder: taken.and_then(|(_, holder)| holder),
+        });
+    }
+    list
+}
+
+fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> ViewBlock {
+    let def = lib.resolve(&p.logic, block).map(|lb| &lb.def);
+    let shape = match block.kind.as_str() {
+        VAR_GET => "get",
+        VAR_SET => "set",
+        _ => "box",
+    };
+    let (w, h) = size(block, def);
+    let inputs = def.map_or_else(Vec::new, |d| {
+        d.active_inputs(&block.params)
+            .map(|port| InputPort {
+                name: port.name.clone(),
+                label: port.title().to_owned(),
+                ty: port.ty,
+                inverted: block.inverted_inputs.contains(&port.name),
+                value: block.consts.get(&port.name).map(value_text),
+            })
+            .collect()
+    });
+    let outputs = def.map_or_else(Vec::new, |d| {
+        d.active_outputs(&block.params)
+            .map(|port| OutputPort {
+                name: port.name.clone(),
+                label: port.title().to_owned(),
+                ty: port.ty,
+                inverted: block.inverted.contains(&port.name),
+            })
+            .collect()
+    });
+    ViewBlock {
+        id: block.id.clone(),
+        kind: block.kind.clone(),
+        label: label(block, def),
+        group: def.map_or_else(String::new, |d| d.info.group.clone()),
+        shape,
+        sheet: pos.sheet,
+        x: pos.x,
+        y: pos.y,
+        w,
+        h,
+        inputs,
+        outputs,
+        note: note(block, def),
+        tag: block
+            .tag
+            .clone()
+            .or_else(|| p.is_tag(lib, &block.id).then(|| block.id.clone())),
+    }
+}
+
+/// Symbol of the block drawn on it (see `geometry::label`).
+fn label(block: &Block, def: Option<&BlockDef>) -> String {
+    if let Some(var) = block.var_name() {
+        return var.to_owned();
+    }
+    def.map_or_else(
+        || block.kind.clone(),
+        |d| {
+            chosen_symbol(block, d)
+                .unwrap_or_else(|| d.info.symbol.clone().unwrap_or_else(|| d.info.name.clone()))
+        },
+    )
+}
+
+/// The caption of the chosen value of the parameter named by `symbol_param` (`a > b`).
+fn chosen_symbol(block: &Block, def: &BlockDef) -> Option<String> {
+    let param = def
+        .params
+        .iter()
+        .find(|p| Some(&p.name) == def.info.symbol_param.as_ref())?;
+    let value = block.params.get(&param.name).or(param.default.as_ref())?;
+    param.choice_label(value).map(str::to_owned)
+}
+
+/// Size of the block in world units (see `geometry::size`).
+fn size(block: &Block, def: Option<&BlockDef>) -> (f32, f32) {
+    let text = label(block, def);
+    match block.kind.as_str() {
+        VAR_GET => (tag_width(&text), TAG_H),
+        VAR_SET => {
+            let en = def.is_some_and(|d| d.inputs.len() > 1);
+            (tag_width(&text), if en { TAG_H * 2.0 } else { TAG_H })
+        }
+        _ => {
+            let (ins, outs): (Vec<&PortDef>, Vec<&PortDef>) = def.map_or_else(
+                || (Vec::new(), Vec::new()),
+                |d| {
+                    (
+                        d.active_inputs(&block.params).collect(),
+                        d.active_outputs(&block.params).collect(),
+                    )
+                },
+            );
+            let rows = ins.len().max(outs.len()).max(1);
+            let longest = |ports: &[&PortDef]| {
+                ports
+                    .iter()
+                    .map(|p| text_w(p.title(), 9.5))
+                    .fold(0.0, f32::max)
+            };
+            let ports_w = longest(&ins) + longest(&outs) + 22.0;
+            let w = (text_w(&text, 11.0) + 16.0).max(ports_w).max(MIN_BOX_W);
+            (
+                (w / GRID).ceil() * GRID,
+                HEAD_H + rows as f32 * ROW_H + 10.0,
+            )
+        }
+    }
+}
+
+fn tag_width(text: &str) -> f32 {
+    ((text_w(text, 11.0) + 18.0) / GRID).ceil() * GRID
+}
+
+/// Approximate text width; exact layout is not needed for box sizing.
+fn text_w(text: &str, size: f32) -> f32 {
+    text.chars().count() as f32 * size * 0.58
+}
+
+/// Short line under the block: the wiring of its pin, if it has one.
+fn note(block: &Block, def: Option<&BlockDef>) -> Option<String> {
+    let pin_param = def?.params.iter().find(|p| p.kind == ParamKind::Pin)?;
+    Some(pin_text(block, pin_param))
+}
+
+/// Type of a link: the type of its output, or the input's type when the output is generic
+/// (`any`, `number`, `same`); `any` when neither side tells.
+fn link_type(p: &Project, lib: &Library, link: &Link) -> SignalType {
+    let source = port_type(p, lib, &link.from, true);
+    match source {
+        Some(ty) if !is_generic(ty) => ty,
+        _ => match port_type(p, lib, &link.to, false) {
+            Some(ty) if !is_generic(ty) => ty,
+            _ => SignalType::Any,
+        },
+    }
+}
+
+fn is_generic(ty: SignalType) -> bool {
+    matches!(ty, SignalType::Any | SignalType::Number | SignalType::Same)
+}
+
+fn port_type(p: &Project, lib: &Library, port: &PortRef, output: bool) -> Option<SignalType> {
+    let block = p.logic.block(&port.block)?;
+    let def = &lib.resolve(&p.logic, block)?.def;
+    let found = if output {
+        def.output(&port.port)
+    } else {
+        def.input(&port.port)
+    };
+    found.map(|d| d.ty)
+}
+
+fn value_text(v: &ParamValue) -> String {
+    match v {
+        ParamValue::Bool(b) => b.to_string(),
+        ParamValue::Int(i) => i.to_string(),
+        ParamValue::Float(f) => format!("{f}"),
+        ParamValue::Text(s) => s.clone(),
+    }
+}
+
+fn to_json(v: &ParamValue) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppState;
+    use std::path::{Path, PathBuf};
+
+    fn pump_path() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pump")
+    }
+
+    fn open_pump() -> AppState {
+        let mut state = AppState::new();
+        state.open(&pump_path()).expect("examples/pump opens");
+        state
+    }
+
+    fn pump_project() -> Project {
+        Project::load(pump_path()).expect("examples/pump loads")
+    }
+
+    fn block<'a>(view: &'a LogicView, id: &str) -> &'a ViewBlock {
+        view.blocks
+            .iter()
+            .find(|b| b.id == id)
+            .unwrap_or_else(|| panic!("block {id} is in the view"))
+    }
+
+    #[test]
+    fn every_placed_block_is_in_the_view() {
+        let state = open_pump();
+        let view = state.logic_view().expect("logic view");
+        let project = pump_project();
+        let placed: Vec<&str> = project
+            .logic
+            .blocks
+            .iter()
+            .filter(|b| project.layout.blocks.contains_key(&b.id))
+            .map(|b| b.id.as_str())
+            .collect();
+        assert!(!placed.is_empty());
+        assert_eq!(view.blocks.len(), placed.len());
+        for id in placed {
+            block(&view, id);
+        }
+        assert!(!view.sheets.is_empty());
+    }
+
+    #[test]
+    fn web_widgets_are_marks_not_blocks() {
+        let mut state = open_pump();
+        let add = serde_json::json!({"type": "web_value", "id": "shown", "params": {"caption": "Давление"}});
+        state.run("add_block", &add).expect("widget added");
+        let link = serde_json::json!({"from": "pressure.out", "to": "shown.in"});
+        state.run("connect", &link).expect("widget linked");
+        let view = state.logic_view().expect("logic view");
+        assert!(
+            view.blocks.iter().all(|b| b.id != "shown"),
+            "a widget is not a block of a sheet"
+        );
+        assert!(view.links.iter().all(|l| l.to != "shown.in"));
+        assert_eq!(
+            view.page_refs,
+            vec![PageRef {
+                block: "pressure".into(),
+                port: "out".into(),
+                side: "out",
+                widget: "shown".into(),
+                peer: "shown.in".into(),
+                caption: "Давление".into(),
+                page: "web",
+            }]
+        );
+    }
+
+    #[test]
+    fn box_ports_and_sides() {
+        let state = open_pump();
+        let view = state.logic_view().expect("logic view");
+        let low = block(&view, "low");
+        assert_eq!(low.shape, "box");
+        assert!(low.inputs.iter().any(|p| p.name == "a"));
+        assert!(low.outputs.iter().any(|p| p.name == "out"));
+        assert!(low.inputs.iter().all(|p| !p.label.is_empty()));
+    }
+
+    #[test]
+    fn pin_note_and_link() {
+        let state = open_pump();
+        let view = state.logic_view().expect("logic view");
+        assert_eq!(block(&view, "pump").note.as_deref(), Some("GPIO26"));
+        assert_eq!(block(&view, "low").note, None);
+
+        let link = view
+            .links
+            .iter()
+            .find(|l| l.from == "pressure.out" && l.to == "low.a")
+            .expect("link pressure.out -> low.a");
+        let out = block(&view, "pressure")
+            .outputs
+            .iter()
+            .find(|p| p.name == "out")
+            .expect("pressure.out port");
+        assert_eq!(link.ty, out.ty, "link has the type of its output");
+    }
+
+    #[test]
+    fn sizes_are_on_the_grid() {
+        let state = open_pump();
+        let view = state.logic_view().expect("logic view");
+        for b in &view.blocks {
+            assert_eq!(b.w.rem_euclid(GRID), 0.0, "{} width", b.id);
+            assert_eq!(b.h.rem_euclid(GRID), 0.0, "{} height", b.id);
+            if b.shape == "box" {
+                assert!(b.w >= MIN_BOX_W, "{} is at least 64 wide", b.id);
+                let rows = b.inputs.len().max(b.outputs.len()).max(1);
+                assert_eq!(b.h, HEAD_H + ROW_H * rows as f32 + 10.0, "{} height", b.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pin_lists_the_board_pins_and_marks_taken_ones() {
+        let state = open_pump();
+        let pins = |id: &str| {
+            let info = state.block_info(id).expect("block info");
+            let pin = info
+                .params
+                .into_iter()
+                .find(|p| p.name == "pin")
+                .expect("pin param");
+            pin.pins.expect("the board has a pin table")
+        };
+        let sensor = pins("sensor");
+        let own = sensor
+            .iter()
+            .find(|c| c.gpio == 34)
+            .expect("GPIO34 is an ADC pin");
+        assert!(own.free, "the block's own pin can be chosen");
+        let pump = sensor
+            .iter()
+            .find(|c| c.gpio == 26)
+            .expect("GPIO26 is an ADC pin");
+        assert!(
+            !pump.free && pump.text.contains("занят: «pump»"),
+            "{}",
+            pump.text
+        );
+        assert!(
+            pins("pump").iter().all(|c| c.gpio != 34),
+            "an input-only pin is not offered to an output"
+        );
+        let delay = state.block_info("delay").expect("block info");
+        assert!(delay.params.iter().all(|p| p.pins.is_none()));
+    }
+
+    #[test]
+    fn block_info_lists_params_with_values() {
+        let state = open_pump();
+        let info = state.block_info("delay").expect("block_info delay");
+        assert_eq!(info.kind, "timer_on");
+        let time = info
+            .params
+            .iter()
+            .find(|p| p.name == "time")
+            .expect("timer has the time parameter");
+        assert_eq!(time.kind, ParamKind::Duration);
+        assert_eq!(time.value, Some(Value::String("5s".to_owned())));
+        assert!(!time.as_input);
+        let docs = info.docs.expect("the on-delay timer has docs.md");
+        assert!(!docs.trim().is_empty());
+    }
+
+    #[test]
+    fn unknown_block_is_an_error() {
+        let state = open_pump();
+        assert_eq!(
+            state.block_info("no_such_block").unwrap_err(),
+            "нет блока «no_such_block»"
+        );
+    }
+}

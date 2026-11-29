@@ -60,7 +60,8 @@ pub fn show(ctx: &egui::Context) {
 
     let rect = ctx.content_rect();
     let visuals = ctx.global_style().visuals.clone();
-    let background = visuals.panel_fill.gamma_multiply(alpha);
+    // The panels may be see-through (the gradient of the Material themes): the window fill.
+    let background = visuals.window_fill.gamma_multiply(alpha);
     let text = visuals.strong_text_color().gamma_multiply(alpha);
     let weak = visuals.weak_text_color().gamma_multiply(alpha);
 

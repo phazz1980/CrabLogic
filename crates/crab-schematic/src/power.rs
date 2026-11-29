@@ -25,8 +25,8 @@ use crate::nets::{
 use crate::route;
 use crate::scene::{Dir, End, ItemKind, Port};
 use crate::symbols::{
-    column_width, contacts_x, draw_device, draw_earth, draw_earth_up, AuxNote, Geometry, Notes,
-    HEIGHT,
+    column_width, contacts_x, draw_device, draw_earth, draw_earth_up, draw_run_rows, AuxNote,
+    Geometry, LineCut, LineRun, Notes, HEIGHT, POLE, RUN_STEP,
 };
 use crate::xref::{TerminalXrefs, Xref, Xrefs};
 
@@ -154,10 +154,7 @@ impl Grid {
         } else {
             self.top(slot.row)
         };
-        let (x, y) = (self.left(slot.col) + dx, top + dy);
-        let (min_x, max_x) = (self.page.x0() + 5.0, self.page.x1() - self.col_w);
-        let (min_y, max_y) = (self.page.y0() + 20.0, self.page.y1() - HEIGHT - 10.0);
-        (x.clamp(min_x, max_x.max(min_x)), y.clamp(min_y, max_y))
+        (self.left(slot.col) + dx, top + dy)
     }
 
     /// Zone of the contacts of the device in `slot`.
@@ -240,7 +237,11 @@ pub fn power_sheets(
     };
     for d in &panel.devices {
         if let Some(edge) = edges.get(d.id.as_str()) {
-            if is_branch(d) {
+            // What hangs on a supply line drops from its bus up in the stack: a chain of its own.
+            let on_line = panel
+                .device(edge.parent)
+                .is_some_and(|p| p.kind == DeviceKind::Line);
+            if is_branch(d) || on_line {
                 branches.push(d);
             } else if edge.parent == root {
                 starts.push(d);
@@ -260,27 +261,41 @@ pub fn power_sheets(
     // lines at the entry (a main switch, fuses); the rest of the chain hangs on the buses.
     let mut input: Vec<&Device> = Vec::new();
     if let [only] = chains.as_mut_slice() {
-        let count = only
-            .iter()
-            .take(MAX_INPUT)
-            .take_while(|d| {
-                // A device on chosen phases (a one-pole breaker on `L2`) hangs on the buses: across
-                // the lines its poles stand on the first ones.
-                let first_lines = nets.conductors.get(&d.id).is_none_or(|own| {
-                    own.iter()
-                        .zip(mains(panel.supply))
-                        .all(|(name, line)| name == line)
-                });
-                first_lines
-                    && matches!(
-                        d.kind,
-                        DeviceKind::Breaker
-                            | DeviceKind::Rcd
-                            | DeviceKind::Fuse
-                            | DeviceKind::Switch
-                    )
-            })
-            .count();
+        // The main device marked in its properties is the only one across the lines; without a
+        // mark the first protective devices of the chain stand there.
+        let main = panel.devices.iter().find(|d| d.main);
+        let count = if let Some(main) = main {
+            usize::from(only.first().is_some_and(|d| d.id == main.id))
+        } else {
+            only.iter()
+                .take(MAX_INPUT)
+                .take_while(|d| {
+                    // A device with a supply line on its output hangs on the buses: the line goes on
+                    // from its output by its own rows.
+                    !panel
+                        .devices
+                        .iter()
+                        .any(|l| l.kind == DeviceKind::Line && l.of == d.id)
+                })
+                .take_while(|d| {
+                    // A device on chosen phases (a one-pole breaker on `L2`) hangs on the buses: across
+                    // the lines its poles stand on the first ones.
+                    let first_lines = nets.conductors.get(&d.id).is_none_or(|own| {
+                        own.iter()
+                            .zip(mains(panel.supply))
+                            .all(|(name, line)| name == line)
+                    });
+                    first_lines
+                        && matches!(
+                            d.kind,
+                            DeviceKind::Breaker
+                                | DeviceKind::Rcd
+                                | DeviceKind::Fuse
+                                | DeviceKind::Switch
+                        )
+                })
+                .count()
+        };
         input = only.drain(..count).collect();
     }
     chains.retain(|c| !c.is_empty());
@@ -291,7 +306,15 @@ pub fn power_sheets(
     );
 
     // Rows: as far apart as the rows of a sheet allow; a longer chain is cut.
-    let feed_h = 80.0 + n as f32 * BUS_STEP;
+    // Each pole of a supply line has a row of its own under the lines of the feed.
+    let line_poles: usize = panel
+        .devices
+        .iter()
+        .filter(|d| d.kind == DeviceKind::Line)
+        .filter_map(|d| edges.get(d.id.as_str()))
+        .map(|e| e.wires.len().clamp(1, n))
+        .sum();
+    let feed_h = 80.0 + (n + line_poles) as f32 * BUS_STEP;
     let first_row = page.y0() + feed_h;
     let earth_y = page.y1() - 30.0;
     let room = earth_y - EARTH_ROOM - first_row - HEIGHT;
@@ -440,17 +463,25 @@ pub fn power_sheets(
     // a chain (0 to 2, then 2 to 4) pass the lines along. The references follow the sheet named:
     // the end on the source refers to the target, the start on the target refers back to the
     // source, also when a sheet between has a bus of its own.
-    let mut carried_to: Vec<Option<usize>> = vec![None; total];
+    let mut carried_to: Vec<Vec<Option<usize>>> = vec![vec![None; n]; total];
+    let neutral = mains(panel.supply).iter().position(|m| *m == "N");
     let mut carried_from: Vec<Vec<Option<usize>>> = vec![vec![None; n]; total];
     for index in 0..total {
-        if let Some(to) = layout.bus_to(index) {
+        for k in 0..n {
+            let Some(to) = layout.bus_line_to(index, k) else {
+                continue;
+            };
             let last = to.saturating_sub(first_sheet).min(total.saturating_sub(1));
-            if last > index {
-                carried_to[index] = Some(last);
-                for k in 0..n {
-                    if has_bus[index][k] {
-                        has_bus[last][k] = true;
-                        carried_from[last][k] = Some(index);
+            if last > index && has_bus[index][k] {
+                carried_to[index][k] = Some(last);
+                has_bus[last][k] = true;
+                carried_from[last][k] = Some(index);
+                // A phase goes with the neutral: N comes along unless that sheet has it already.
+                if let Some(nk) = neutral.filter(|&nk| nk != k) {
+                    if has_bus[index][nk] && !has_bus[last][nk] {
+                        has_bus[last][nk] = true;
+                        carried_from[last][nk] = Some(index);
+                        carried_to[index][nk].get_or_insert(last);
                     }
                 }
             }
@@ -523,6 +554,88 @@ pub fn power_sheets(
             INK,
         );
 
+        // The rows of the lines go under the buses above the lines (a bus moved far down by hand
+        // does not push them).
+        let line_top = placed
+            .iter()
+            .filter(|(d, _)| d.kind == DeviceKind::Line)
+            .map(|(d, s)| grid.place(*s, shift_of(&d.id)).1)
+            .fold(f32::MAX, f32::min);
+        let lines_top = (0..n)
+            .map(&bus_y)
+            .filter(|y| *y < line_top)
+            .fold(page.y0() + 40.0 - BUS_STEP, f32::max)
+            + BUS_STEP;
+        let mut runs = line_runs(&LineSheet {
+            panel,
+            edges: &edges,
+            placed: &placed,
+            grid: &grid,
+            shift_of: &shift_of,
+            first_row: lines_top,
+            sheet: first_sheet + index,
+            layout,
+        });
+        // Rows of a supply line carried on by hand: the rows end with a reference to the sheet
+        // named, and there they start again with a reference back.
+        let target_of = |id: &str| {
+            layout
+                .line_to(id)
+                .map(|to| to.saturating_sub(first_sheet).min(total.saturating_sub(1)))
+        };
+        let rows_start = page.x0() + 40.0;
+        let mut next_row: usize = runs.values().map(|r| r.rows.len()).sum();
+        for d in panel.devices.iter().filter(|d| d.kind == DeviceKind::Line) {
+            let (Some(sl), Some(to)) = (slot.get(d.id.as_str()), target_of(&d.id)) else {
+                continue;
+            };
+            if sl.input || to <= sl.page {
+                continue;
+            }
+            let poles = poles_of(&edges, &d.id, n);
+            if sl.page == index {
+                // The start of the carried rows: its zone is the first column of the target sheet.
+                if let Some(run) = runs.get_mut(d.id.as_str()) {
+                    run.onward = Some(
+                        Xref {
+                            sheet: first_sheet + to,
+                            zone: page.zone(rows_start, lines_top),
+                        }
+                        .from_sheet(first_sheet + index),
+                    );
+                }
+            } else if to == index {
+                let dy = layout.shift(&rows_key(&d.id)).1;
+                let rows: Vec<f32> = (0..poles)
+                    .map(|k| lines_top + (next_row + poles - 1 - k) as f32 * BUS_STEP + dy)
+                    .collect();
+                next_row += poles;
+                let names =
+                    panel.line_names(d, nets.conductors.get(&d.id).map_or(&[], Vec::as_slice));
+                let back = at(&d.id)
+                    .map(|x| x.from_sheet(first_sheet + index))
+                    .unwrap_or_default();
+                let run = LineRun {
+                    risers: vec![rows_start; poles],
+                    rows,
+                    end: page.x1() - crate::bus::TAIL,
+                    cut: Some(LineCut {
+                        start: rows_start,
+                        to_rows: String::new(),
+                        to_cut: back,
+                    }),
+                    onward: None,
+                    turn_dy: 0.0,
+                };
+                c.begin(ItemKind::LineRow {
+                    device: d.id.clone(),
+                });
+                draw_run_rows(&mut c, &vec![0.0; poles], 0.0, &names, &run);
+                c.end();
+                runs.insert(d.id.as_str(), run);
+            }
+        }
+
         // The terminals the generator draws (where a hand wire from another sheet may end).
         let mut pins = Pins::new();
         // Devices.
@@ -561,6 +674,12 @@ pub fn power_sheets(
                 .sensors_of(&d.id)
                 .map(|b| (b.id.clone(), coils.get(&b.id).map(ToString::to_string)))
                 .collect();
+            // The names of the conductors of a supply line.
+            let line_names: Vec<String> = if d.kind == DeviceKind::Line {
+                panel.line_names(d, nets.conductors.get(&d.id).map_or(&[], Vec::as_slice))
+            } else {
+                Vec::new()
+            };
             let notes = Notes {
                 coil_at: coil_at.as_deref(),
                 aux: &aux_at,
@@ -569,6 +688,11 @@ pub fn power_sheets(
                 pe_top: earth_terminal(d).is_some(),
                 terminals,
                 nc,
+                first: panel.terminal_offset(d),
+                names: &line_names,
+                // The buses of a line end at the right edge of its column.
+                bus_to: grid.left(s.col) + grid.col_w - 5.0,
+                run: runs.get(d.id.as_str()),
             };
             let pos = grid.place(s, shift_of(&d.id));
             let item = c.begin(ItemKind::Symbol {
@@ -583,7 +707,21 @@ pub fn power_sheets(
                 .map_or(n, |e| e.wires.len().clamp(1, n));
             let geo = draw_device(&mut c, d, pos, poles, panel.supply, lang, &notes);
             c.end();
+            // The rows of a supply line are no part of its symbol: it stays small to click.
+            if let Some(run) = runs.get(d.id.as_str()) {
+                c.begin(ItemKind::LineRow {
+                    device: d.id.clone(),
+                });
+                draw_run_rows(&mut c, &geo.poles, pos.1, &line_names, run);
+                c.end();
+            }
+            let run = runs.get(d.id.as_str());
             for (k, &x) in geo.poles.iter().enumerate() {
+                if let Some(at) = run.and_then(|r| r.load_side(k)) {
+                    c.port(item, port(format!("in:{k}"), x, geo.in_y, Dir::Up));
+                    c.port(item, port(format!("out:{k}"), at.0, at.1, Dir::Right));
+                    continue;
+                }
                 if s.input {
                     // The lines go up through it: they come in at its lower end.
                     c.port(item, port(format!("in:{k}"), x, geo.out_y, Dir::Down));
@@ -609,11 +747,21 @@ pub fn power_sheets(
                 } else {
                     ((geo.in_y, Dir::Up), (geo.out_y, Dir::Down))
                 };
+                // A port named as the terminal too (`1`, `2`): a wire drawn by hand starts or ends
+                // on it.
+                c.port(item, port(inn.terminal.clone(), x, in_side.0, in_side.1));
+                if let Some(at) = run.and_then(|r| r.load_side(k)) {
+                    c.port(item, port(out.terminal.clone(), at.0, at.1, Dir::Right));
+                    pins.insert((inn.device, inn.terminal), ((x, in_side.0), in_side.1));
+                    pins.insert((out.device, out.terminal), (at, Dir::Right));
+                    continue;
+                }
                 let mut place = |pin: Pin, (y, dir): (f32, Dir)| {
                     pins.insert((pin.device, pin.terminal), ((x, y), dir));
                 };
                 place(inn.clone(), in_side);
                 if inn != out && (s.input || geo.out_y != geo.in_y) {
+                    c.port(item, port(out.terminal.clone(), x, out_side.0, out_side.1));
                     place(out, out_side);
                 }
             }
@@ -651,12 +799,15 @@ pub fn power_sheets(
                         to: End::new(&d.id, format!("in:{k}")),
                     });
                     c.line(&[(cx, from_y), (cx, child.out_y)], THICK, INK);
-                    c.wire_number(
-                        &w.label_key(),
-                        (cx, (from_y + child.out_y) / 2.0),
-                        &w.number.to_string(),
-                        INK,
-                    );
+                    // The lines of the supply carry no numbers.
+                    if w.from.device != root {
+                        c.wire_number(
+                            &w.label_key(),
+                            (cx, (from_y + child.out_y) / 2.0),
+                            &w.number.to_string(),
+                            INK,
+                        );
+                    }
                     c.end();
                 }
                 continue;
@@ -669,6 +820,11 @@ pub fn power_sheets(
             let from_bus = parent.is_none_or(|p| p.input);
             let joined = parent.is_some_and(|p| !p.input && p.page == s.page && p.col == s.col);
             let up_geo = geos.get(edge.parent);
+            // Hangs on a supply line of this sheet: drops from its rows.
+            let line_run = parent
+                .filter(|p| !p.input)
+                .and_then(|_| runs.get(edge.parent));
+            let mut from_rows = false;
             for (k, w) in edge.wires.iter().enumerate().take(n) {
                 // A wire to the coil of a relay or a contactor (it is fed from a contact) is drawn
                 // to the coil, not to the poles: the general path of the hand wires does it.
@@ -681,6 +837,29 @@ pub fn power_sheets(
                 let name = pole_name(nets, panel.supply, &d.id, k).unwrap_or_default();
                 let up_pole = pole_of(nets, edge.parent, name, k);
                 let up_x = up_geo.and_then(|g| g.poles.get(up_pole).copied());
+                if let (Some(run), true) = (line_run, w.from.device == edge.parent) {
+                    if let Some(y) = run.row_over(up_pole, cx) {
+                        c.begin(ItemKind::Wire {
+                            key: w.key(),
+                            from: End::new(edge.parent, format!("out:{up_pole}")),
+                            to: End::new(&d.id, format!("in:{k}")),
+                        });
+                        let r = route::drop_with(
+                            (cx, y),
+                            (cx, child.in_y),
+                            layout.bend(&w.key()),
+                            0.0,
+                            layout.jogs(&w.key()),
+                        );
+                        c.line(&r.points, THICK, INK);
+                        c.dot(cx, y, DOT, INK);
+                        // A drop from the row of a supply line carries no number, like the lines
+                        // of the supply.
+                        c.end();
+                        from_rows = true;
+                        continue;
+                    }
+                }
                 // A conductor that passes by the switching device (the neutral) comes from the
                 // bus of its line, like the conductors of a device under the feed.
                 let drop =
@@ -753,7 +932,16 @@ pub fn power_sheets(
                             INK,
                         );
                     } else {
-                        c.line(&[(cx, y), (cx, child.in_y)], THICK, INK);
+                        // A drop from the bus: straight, or with its vertical moved sideways by
+                        // hand.
+                        let r = route::drop_with(
+                            (cx, y),
+                            (cx, child.in_y),
+                            layout.bend(&w.key()),
+                            0.0,
+                            layout.jogs(&w.key()),
+                        );
+                        c.line(&r.points, THICK, INK);
                     }
                     c.dot(by_x, y, DOT, INK);
                     bus_end[line] = bus_end[line].max(by_x);
@@ -764,11 +952,12 @@ pub fn power_sheets(
                 } else if joined {
                     let up = &geos[edge.parent];
                     let px = up_x.unwrap_or(cx);
-                    let r = route::drop(
+                    let r = route::drop_with(
                         (px, up.out_y),
                         (cx, child.in_y),
                         layout.bend(&w.key()),
                         route::stagger(k, n, cx - px),
+                        layout.jogs(&w.key()),
                     );
                     c.line(&r.points, THICK, INK);
                     label_y = Some(r.label_y);
@@ -785,15 +974,17 @@ pub fn power_sheets(
                     child.in_y - STUB
                 };
                 let label = w.number.to_string();
-                c.wire_number(
-                    &w.label_key(),
-                    (label_x, label_y.unwrap_or((from_y + child.in_y) / 2.0)),
-                    &label,
-                    INK,
-                );
+                if w.from.device != root {
+                    c.wire_number(
+                        &w.label_key(),
+                        (label_x, label_y.unwrap_or((from_y + child.in_y) / 2.0)),
+                        &label,
+                        INK,
+                    );
+                }
                 c.end();
             }
-            if !joined && !from_bus && branch.is_none() {
+            if !joined && !from_bus && branch.is_none() && !from_rows {
                 if let (Some(from), Some(up)) = (at(edge.parent), panel.device(edge.parent)) {
                     let text = format!(
                         "{} {} {}",
@@ -881,24 +1072,88 @@ pub fn power_sheets(
                 })
                 .map_or(grid.entry_y, |(_, g)| g.in_y)
         };
+        // Nothing hangs on the buses (only the devices across the lines are there): the lines stop
+        // at the last of them, with no riser and no bus beyond.
+        // A main device marked in its properties always lets the lines go on up and right.
+        let nothing_hangs = index == 0
+            && !input.is_empty()
+            && !input.iter().any(|d| d.main)
+            && bus_end.iter().all(|e| *e == f32::MIN)
+            && has_bus.iter().skip(1).all(|row| row.iter().all(|h| !h));
         for (k, end) in bus_end.iter_mut().enumerate() {
             if index == 0 {
-                *end = end.max(line_x(k) + 40.0);
+                if !nothing_hangs {
+                    *end = end.max(line_x(k) + 40.0);
+                }
             } else if *end == f32::MIN && has_bus[index][k] {
                 // A line carried over by hand has no drops here: a short run to the frame.
                 *end = page.x0() + 140.0;
             }
         }
+        // A hand wire from a module or a coil put on this sheet to a supply line: the line goes on to
+        // the wire, so that the wire is drawn to it and not as a reference.
+        for link in &panel.links {
+            for (own, other) in [(&link.from, &link.to), (&link.to, &link.from)] {
+                let Some(k) = crab_core::link_bus(other)
+                    .and_then(|name| mains(panel.supply).iter().position(|m| *m == name))
+                else {
+                    continue;
+                };
+                let Some((id, pin)) = own.split_once(':') else {
+                    continue;
+                };
+                // A module: the place of the terminal in its box. A coil put on this sheet: both
+                // its terminals stand at the left edge of its symbol.
+                let module = panel
+                    .device(id)
+                    .filter(|d| d.kind == DeviceKind::Module)
+                    .and_then(|d| panel.element(&d.element))
+                    .zip(
+                        layout
+                            .placed
+                            .get(id)
+                            .filter(|a| a.sheet == SheetId::Power(index)),
+                    )
+                    .and_then(|(element, at)| {
+                        let (dx, _) = layout.shift(&symbol_key("control", id));
+                        let boxed = crate::module::box_layout(element);
+                        let t = boxed.terminals.iter().find(|t| t.name == pin)?;
+                        Some(at.x + dx + t.at.0)
+                    });
+                let coil_key = crab_core::part_key(id, crab_core::COIL);
+                let coil = (pin == "A1" || pin == "A2")
+                    .then(|| layout.placed.get(&coil_key))
+                    .flatten()
+                    .filter(|a| a.sheet == SheetId::Power(index))
+                    .map(|at| at.x + layout.shift(&symbol_key("control", &coil_key)).0);
+                if let Some(x) = module.or(coil) {
+                    // The wire moved sideways by hand lands further on: the line goes on to it.
+                    let moved = [
+                        format!("{}>{}", link.from, link.to),
+                        format!("{}>{}", link.to, link.from),
+                    ]
+                    .iter()
+                    .flat_map(|key| {
+                        let j = layout.jogs(key);
+                        [j.from, j.to]
+                    })
+                    .flatten()
+                    .fold(x, f32::max);
+                    bus_end[k] = bus_end[k].max(moved);
+                }
+            }
+        }
         if index == 0 {
             for k in 0..n {
+                // The names hang from one level under the lines: they all start at the same
+                // height whatever their length.
                 let name = bus_label(panel.supply, k);
-                let len = name.chars().count() as f32 * TEXT * 0.7;
                 c.vtext(
                     line_x(k),
-                    grid.entry_y + 8.0 + len,
+                    grid.entry_y + 8.0,
                     &name,
                     TEXT,
-                    Align::Left,
+                    Align::Right,
                     INK,
                 );
             }
@@ -916,7 +1171,7 @@ pub fn power_sheets(
                 let prev = carried_from[index][k]
                     .or_else(|| (0..index).rev().find(|&j| has_bus[j][k]))
                     .map(sheet_of);
-                let next = carried_to[index]
+                let next = carried_to[index][k]
                     .or_else(|| (index + 1..total).find(|&j| has_bus[j][k]))
                     .map(sheet_of);
                 rails.insert(
@@ -1004,11 +1259,12 @@ pub fn power_sheets(
                 from: End::new(term, "pe"),
                 to: End::new(&d.id, "pe"),
             });
-            let r = route::drop(
+            let r = route::drop_with(
                 (from.0, from.1 + DOT),
                 (to.0, to.1 - DOT),
                 layout.bend(&wire.key()),
                 0.0,
+                layout.jogs(&wire.key()),
             );
             c.line(&r.points, THICK, EARTH);
             c.wire_number(
@@ -1058,9 +1314,121 @@ pub fn power_sheets(
         };
         let id = SheetId::Power(index);
         let caption = layout.caption(id).map_or(default, str::to_owned);
+        crate::texts::draw_texts(&mut c, layout, id);
         sheets.push(Sheet::new(Some(id), caption, c));
     }
     Ok((sheets, places, hand, drawn))
+}
+
+/// What the rows of the supply lines of a sheet are worked out from.
+struct LineSheet<'a, 'b> {
+    panel: &'a Panel,
+    edges: &'b HashMap<&'a str, Edge<'a>>,
+    placed: &'b [(&'a Device, Slot)],
+    grid: &'b Grid,
+    shift_of: &'b dyn Fn(&str) -> (f32, f32),
+    /// Y of the first row under the lines of the feed.
+    first_row: f32,
+    sheet: usize,
+    layout: &'b PanelLayout,
+}
+
+/// The layout key of the risers of the supply line device `id`: only its sideways shift is used.
+pub fn run_key(id: &str) -> String {
+    format!("run:{id}")
+}
+
+/// The layout key of the rows of the supply line device `id`: only its shift up or down is used.
+pub fn rows_key(id: &str) -> String {
+    format!("rows:{id}")
+}
+
+/// The layout key of the turn under the supply line device `id`: only its shift up or down is used.
+pub fn turn_key(id: &str) -> String {
+    format!("turn:{id}")
+}
+
+/// The poles of a device on the sheet: as many as the conductors it gets.
+fn poles_of(edges: &HashMap<&str, Edge>, id: &str, n: usize) -> usize {
+    edges.get(id).map_or(n, |e| e.wires.len().clamp(1, n))
+}
+
+/// The rows of the supply lines of a sheet (`specs/power-line`, tasks 10–12). The lines take rows
+/// in the order of their columns, the first line the upper rows, so a riser never crosses the row
+/// of a line to its left. Each line rises right of its device; when a device stands in the way,
+/// the line is cut there with a reference and its rows start right of its column.
+fn line_runs<'a>(sheet: &LineSheet<'a, '_>) -> HashMap<&'a str, LineRun> {
+    let grid = sheet.grid;
+    let n = mains(sheet.panel.supply).len();
+    // Where the poles of the devices of the sheet stand.
+    let boxes: Vec<(&str, f32, f32, f32, f32)> = sheet
+        .placed
+        .iter()
+        .filter(|(d, _)| d.kind != DeviceKind::Line)
+        .map(|(d, s)| {
+            let (x, y) = grid.place(*s, (sheet.shift_of)(&d.id));
+            let first = contacts_x(x);
+            let poles = poles_of(sheet.edges, &d.id, n);
+            (
+                d.id.as_str(),
+                first - RUN_STEP,
+                first + poles.saturating_sub(1) as f32 * POLE + RUN_STEP,
+                y,
+                y + HEIGHT,
+            )
+        })
+        .collect();
+    let mut runs = HashMap::new();
+    let mut row = 0;
+    for &(d, s) in sheet.placed {
+        if d.kind != DeviceKind::Line || s.input {
+            continue;
+        }
+        let poles = poles_of(sheet.edges, &d.id, n);
+        let (left, top) = grid.place(s, (sheet.shift_of)(&d.id));
+        // The first pole takes the lowest row and the outermost riser.
+        // The rows moved up or down by hand (`rows:<line>`).
+        let dy = sheet.layout.shift(&rows_key(&d.id)).1;
+        let rows: Vec<f32> = (0..poles)
+            .map(|k| sheet.first_row + (row + poles - 1 - k) as f32 * BUS_STEP + dy)
+            .collect();
+        row += poles;
+        // The risers moved sideways by hand (`run:<line>`).
+        let outer = left + grid.col_w - 2.0 * RUN_STEP + sheet.layout.shift(&run_key(&d.id)).0;
+        let risers: Vec<f32> = (0..poles).map(|k| outer - k as f32 * RUN_STEP).collect();
+        let lowest = top + poles as f32 * RUN_STEP;
+        let upper = rows.iter().copied().fold(f32::MAX, f32::min);
+        let taken = boxes.iter().any(|&(id, x0, x1, y0, y1)| {
+            id != d.of && risers.iter().any(|&r| r >= x0 && r <= x1) && y1 >= upper && y0 <= lowest
+        });
+        let at = |x: f32, y: f32| {
+            Xref {
+                sheet: sheet.sheet,
+                zone: grid.page.zone(x, y),
+            }
+            .from_sheet(sheet.sheet)
+        };
+        let cut = taken.then(|| {
+            let start = left + grid.col_w;
+            LineCut {
+                start,
+                to_rows: at(start, upper),
+                to_cut: at(contacts_x(left), top),
+            }
+        });
+        runs.insert(
+            d.id.as_str(),
+            LineRun {
+                rows,
+                risers,
+                end: grid.page.x1() - crate::bus::TAIL,
+                cut,
+                onward: None,
+                turn_dy: sheet.layout.shift(&turn_key(&d.id)).1,
+            },
+        );
+    }
+    runs
 }
 
 /// The captions under the columns of a sheet that end in a load (motor, load, power supply): the

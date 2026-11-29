@@ -222,6 +222,9 @@ impl Node {
     }
 
     fn computed(&self) -> Computed {
+        if is_held_control(self) {
+            return Computed::Builtin;
+        }
         if self.module.is_some() {
             Computed::Module
         } else if self.behavior.is_some() && reads_bench(&self.def.info.kind) {
@@ -765,6 +768,13 @@ impl Simulation {
             for &(p, input) in &node.param_inputs {
                 node.params[p] = node.inputs[input];
             }
+            // A linked input holds a web control: the page cannot change it meanwhile.
+            if is_held_control(node) {
+                let v = node.inputs[0];
+                for (k, out) in node.outputs.iter_mut().enumerate() {
+                    *out = node.types.quantize(k, v);
+                }
+            }
             if let Some(var) = &node.var {
                 let text = self.var_texts.contains_key(var);
                 if node.def.info.kind == VAR_GET {
@@ -1280,4 +1290,12 @@ impl Simulation {
         }
         report
     }
+}
+
+/// A web switch, slider or number input whose input `in` is linked: the schema holds it.
+fn is_held_control(node: &Node) -> bool {
+    matches!(
+        node.def.info.kind.as_str(),
+        "web_switch" | "web_slider" | "web_input"
+    ) && matches!(node.sources.first(), Some(Source::Link { .. }))
 }

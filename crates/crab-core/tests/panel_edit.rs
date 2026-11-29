@@ -718,3 +718,85 @@ series = "K3"
     let own = reassign_contact(&mut project, "K_1", "K3").unwrap();
     assert_eq!(project.panel.device(&own).unwrap().series, "");
 }
+
+const LINE_PANEL: &str = r#"
+supply = "ac400"
+[[device]]
+id = "X1"
+kind = "feed"
+load = "Q2"
+[[device]]
+id = "Q2"
+kind = "breaker"
+load = "K1"
+[[device]]
+id = "K1"
+kind = "contactor"
+load = "M1"
+[[device]]
+id = "K2"
+kind = "contactor"
+from = "Q2"
+[[device]]
+id = "M1"
+kind = "motor"
+"#;
+
+/// A supply line on the output of a device takes over what the device fed (spec power-line).
+#[test]
+fn a_line_takes_over_the_load_of_its_device() {
+    let mut p = panel(LINE_PANEL);
+    let id = p.add_line("Q2").unwrap();
+    assert_eq!(id, "W1");
+    assert_eq!(load_of(&p, "Q2"), "W1");
+    assert_eq!(load_of(&p, "W1"), "K1");
+    assert_eq!(p.device("W1").unwrap().of, "Q2");
+    // The device on a branch of Q2 hangs on the line now.
+    assert_eq!(p.device("K2").unwrap().from, "W1");
+    // A second line on the same device, or a line on a motor, is refused.
+    assert!(p.add_line("Q2").unwrap_err().contains("уже стоит"));
+    assert!(p.add_line("M1").is_err());
+    assert_eq!(p, {
+        let mut same = panel(LINE_PANEL);
+        same.add_line("Q2").unwrap();
+        same
+    });
+}
+
+#[test]
+fn removing_a_line_gives_its_load_back_and_removing_its_device_takes_it_along() {
+    let mut p = panel(LINE_PANEL);
+    p.add_line("Q2").unwrap();
+    let mut gone = p.clone();
+    gone.remove("W1");
+    assert_eq!(load_of(&gone, "Q2"), "K1");
+    assert_eq!(gone.device("K2").unwrap().from, "Q2");
+    assert!(gone.device("W1").is_none());
+    p.remove("Q2");
+    assert!(p.device("W1").is_none());
+    assert_eq!(load_of(&p, "X1"), "");
+}
+
+#[test]
+fn a_free_contact_may_take_a_module_and_keeps_its_changeover_form() {
+    let mut project = pump_with(
+        r#"
+[[device]]
+id = "A1"
+kind = "module"
+
+[[device]]
+id = "K_1"
+kind = "aux"
+form = "changeover"
+"#,
+    );
+    let new = reassign_contact(&mut project, "K_1", "A1").unwrap();
+    assert_eq!(new, "A1_1");
+    let contact = project.panel.device("A1_1").unwrap();
+    assert_eq!(
+        (contact.of.as_str(), contact.form),
+        ("A1", ContactForm::Changeover)
+    );
+    assert!(project.panel.is_relay_contact(contact));
+}

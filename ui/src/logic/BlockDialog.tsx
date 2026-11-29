@@ -1,0 +1,82 @@
+import { useEffect, useState } from "react";
+import * as api from "@/api";
+import { Markdown } from "@/components/Markdown";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PropertiesPanel } from "@/logic/PropertiesPanel";
+
+export interface BlockDialogProps {
+  blockId: string;
+  revision: number;
+  onEdited: () => Promise<void>;
+  onError: (e: unknown) => void;
+  onClose: () => void;
+}
+
+/**
+ * Settings window of a block (double click on the canvas, «Свойства…» in the tree): parameters on
+ * the left, the block's help on the right, as in the egui editor; edits apply at once.
+ */
+export function BlockDialog({ blockId, revision, onEdited, onError, onClose }: BlockDialogProps) {
+  const [docs, setDocs] = useState<string | null>(null);
+
+  // The help belongs to the block type, so it is read once per block.
+  useEffect(() => {
+    let cancelled = false;
+    setDocs(null);
+    api.blockInfo(blockId).then(
+      (info) => {
+        if (!cancelled) setDocs(info.docs ?? null);
+      },
+      () => {
+        // The parameters column reports the error; the help just stays empty.
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [blockId]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <Card
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="block-dialog-title"
+        className={`flex max-h-full w-full flex-col ${docs ? "max-w-5xl" : "max-w-lg"}`}
+      >
+        <CardHeader className="px-4 pb-2 pt-3">
+          <CardTitle id="block-dialog-title" className="text-sm">
+            Свойства блока {blockId}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-2 pt-0 md:flex-row">
+          <div className="min-h-0 overflow-y-auto md:w-[24rem] md:shrink-0">
+            <PropertiesPanel blockId={blockId} revision={revision} onEdited={onEdited} onError={onError} />
+          </div>
+          {docs && (
+            <section
+              aria-label="Справка блока"
+              className="min-h-0 min-w-0 flex-1 overflow-y-auto border-t pt-2 text-sm md:border-t-0 md:border-l md:pt-0 md:pl-3"
+            >
+              <Markdown text={docs} />
+            </section>
+          )}
+        </CardContent>
+        <div className="flex justify-end px-4 pb-3">
+          <Button type="button" size="sm" autoFocus onClick={onClose}>
+            Закрыть
+          </Button>
+        </div>
+      </Card>
+    </div>
+  );
+}

@@ -36,6 +36,7 @@ pub fn preview_id(def: &BlockDef) -> String {
 /// harmless and stays.
 pub fn prepare(project: &Project, lib: &Library) -> Project {
     let mut project = project.without_disabled();
+    apply_i2c_bus(&mut project, lib);
     for id in project.unused_tags(lib) {
         let output = project
             .logic
@@ -47,4 +48,34 @@ pub fn prepare(project: &Project, lib: &Library) -> Project {
         }
     }
     project
+}
+
+/// Puts the pins of the shared I2C bus into the blocks and expanders on it: the project's bus
+/// `[i2c]`, else the board's default bus. Without either, the pins stay as they are.
+fn apply_i2c_bus(project: &mut Project, lib: &Library) {
+    let bus = if project.config.i2c.is_set() {
+        Some((project.config.i2c.sda, project.config.i2c.scl))
+    } else {
+        crab_core::pins::BoardLayout::of_board(&project.config.board, lib.boards())
+            .and_then(|layout| layout.default_bus())
+    };
+    let Some((sda, scl)) = bus else {
+        return;
+    };
+    for e in &mut project.logic.expanders {
+        (e.sda, e.scl) = (sda, scl);
+    }
+    for block in project
+        .logic
+        .blocks
+        .iter_mut()
+        .filter(|b| crab_core::project::I2C_BLOCKS.contains(&b.kind.as_str()))
+    {
+        block
+            .params
+            .insert("sda".into(), crab_core::ParamValue::Int(sda));
+        block
+            .params
+            .insert("scl".into(), crab_core::ParamValue::Int(scl));
+    }
 }

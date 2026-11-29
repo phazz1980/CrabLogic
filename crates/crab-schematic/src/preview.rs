@@ -36,6 +36,11 @@ pub fn preview(kind: DeviceKind, part: PalettePart, supply: Supply) -> Preview {
         id: format!("{}?", kind.letter()),
         kind,
         via: String::new(),
+        no_pe: false,
+        names: Vec::new(),
+        main: false,
+        element: String::new(),
+        data: Default::default(),
         rating: String::new(),
         part: String::new(),
         bind: String::new(),
@@ -83,6 +88,30 @@ pub fn preview(kind: DeviceKind, part: PalettePart, supply: Supply) -> Preview {
                 ops
             }
         }
+        (PalettePart::Whole, DeviceKind::Line) => {
+            // Two runs of a line with their names, as the power sheet draws them.
+            let names: Vec<String> = supply
+                .lines()
+                .iter()
+                .take(2)
+                .map(|n| format!("{n}.1"))
+                .collect();
+            let notes = Notes {
+                names: &names,
+                bus_to: 80.0,
+                ..Notes::default()
+            };
+            draw_device(
+                &mut c,
+                &device,
+                (0.0, 0.0),
+                names.len(),
+                supply,
+                Lang::default(),
+                &notes,
+            );
+            c.into_parts().1
+        }
         (PalettePart::Whole, DeviceKind::Feed) => {
             draw_feed(&mut c, &device, supply);
             c.into_parts().1
@@ -110,6 +139,51 @@ pub fn preview(kind: DeviceKind, part: PalettePart, supply: Supply) -> Preview {
         }
         _ => Vec::new(),
     };
+    let (min, max) = bounds(&ops);
+    Preview { ops, min, max }
+}
+
+/// The drawing of an element of the user as the palette shows it: its box with the groups of
+/// terminals and the designation `-A?`, around (0, 0), without the list of the outputs.
+pub fn element_preview(element: &crab_core::panel_element::ElementDef) -> Preview {
+    let device = Device {
+        id: format!("{}?", element.prefix),
+        kind: DeviceKind::Module,
+        element: element.id.clone(),
+        data: Default::default(),
+        rating: String::new(),
+        part: String::new(),
+        bind: String::new(),
+        load: String::new(),
+        poles: None,
+        of: String::new(),
+        form: ContactForm::No,
+        pins: String::new(),
+        from: String::new(),
+        free: false,
+        series: String::new(),
+        conductors: Vec::new(),
+        via: String::new(),
+        no_pe: false,
+        names: Vec::new(),
+        main: false,
+    };
+    let panel = crab_core::Panel {
+        elements: vec![element.clone()],
+        ..Default::default()
+    };
+    let mut c = Canvas::new();
+    let mut pins = crate::control::Pins::new();
+    crate::module::draw_module(
+        &mut c,
+        &panel,
+        &crate::nets::Nets::default(),
+        &device,
+        (0.0, 0.0),
+        &mut pins,
+        false,
+    );
+    let ops = c.into_parts().1;
     let (min, max) = bounds(&ops);
     Preview { ops, min, max }
 }

@@ -1,0 +1,49 @@
+id = "трм"
+name = "ТРМ"
+prefix = "A"
+
+[[terminal_group]]
+caption = "Питание"
+kind = "power"
+side = "top"
+terminals = [
+    "L",
+    "N",
+]
+
+[[terminal_group]]
+caption = "485"
+kind = "bus"
+side = "top"
+terminals = [
+    "1",
+    "2",
+]
+
+[[terminal_group]]
+kind = "plain"
+side = "bottom"
+terminals = [
+    "3",
+    "4",
+    "5",
+]
+
+[grid]
+cols = 5
+rows = 5
+cells = [
+    [
+    0,
+    1,
+],
+    [
+    2,
+    3,
+],
+    [
+    0,
+    1,
+    2,
+],
+]

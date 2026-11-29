@@ -265,6 +265,80 @@ fn check_conductors(panel: &crate::panel::Panel, report: &mut Report) {
     }
 }
 
+/// The group of a terminal of a module: `(module, terminal name, group kind)` for an end of a link
+/// (`A1:A`) whose device is a module with its element; `None` for any other end.
+fn module_end<'a>(
+    panel: &'a crate::panel::Panel,
+    end: &'a str,
+) -> Option<(&'a str, &'a str, Option<crate::panel_element::GroupKind>)> {
+    let (device, terminal) = end.split_once(':')?;
+    let d = panel
+        .device(device)
+        .filter(|d| d.kind == DeviceKind::Module)?;
+    let element = panel.element(&d.element)?;
+    let kind = element
+        .terminals()
+        .find(|(_, t)| *t == terminal)
+        .map(|(g, _)| element.groups[g].kind);
+    Some((device, terminal, kind))
+}
+
+/// Modules made from the elements of the user: the element is there and fine, the wires go to its
+/// terminals, and the terminals of a bus are joined only to the same terminals of another bus
+/// (`A` to `A`, spec panel-elements).
+fn check_modules(panel: &crate::panel::Panel, report: &mut Report) {
+    use crate::panel_element::GroupKind;
+    let mut error = |message: String| {
+        report.push(DiagKind::Panel, Severity::Error, None, None, message);
+    };
+    for device in panel
+        .devices
+        .iter()
+        .filter(|d| d.kind == DeviceKind::Module)
+    {
+        if device.element.is_empty() {
+            error(format!(
+                "{}: не выбран элемент модуля",
+                device.designation()
+            ));
+        } else if let Some(element) = panel.element(&device.element) {
+            if let Err(message) = element.validate() {
+                error(format!("{}: {message}", device.designation()));
+            }
+        } else {
+            error(format!(
+                "{}: элемента «{}» нет в проекте",
+                device.designation(),
+                device.element
+            ));
+        }
+    }
+    for link in &panel.links {
+        let (from, to) = (module_end(panel, &link.from), module_end(panel, &link.to));
+        for end in [from, to].into_iter().flatten() {
+            if end.2.is_none() {
+                error(format!(
+                    "провод {} — {}: у -{} нет вывода «{}»",
+                    link.from, link.to, end.0, end.1
+                ));
+            }
+        }
+        let (Some((_, a, ka)), Some((_, b, kb))) = (from, to) else {
+            // A bus may go to a terminal block or the board: there is nothing to compare.
+            continue;
+        };
+        let (Some(ka), Some(kb)) = (ka, kb) else {
+            continue;
+        };
+        if (ka == GroupKind::Bus || kb == GroupKind::Bus) && (ka != kb || a != b) {
+            error(format!(
+                "провод {} — {}: вывод шины соединяется только с одноимённым выводом шины",
+                link.from, link.to
+            ));
+        }
+    }
+}
+
 /// Checks the panel of `project` against its inputs and outputs.
 pub fn check_panel(project: &Project, lib: &Library) -> Report {
     let mut report = Report::default();
@@ -287,6 +361,7 @@ pub fn check_panel(project: &Project, lib: &Library) -> Report {
         );
     }
     check_conductors(panel, &mut report);
+    check_modules(panel, &mut report);
     let mut error = |message: String| {
         report.push(DiagKind::Panel, Severity::Error, None, None, message);
     };
@@ -490,6 +565,90 @@ pub fn check_panel(project: &Project, lib: &Library) -> Report {
         }
     }
 
+    // The main device: a protection device that stands on the feed, one in the panel; the lines of
+    // the feed end on it, so no supply line stands on its output.
+    let mains: Vec<&Device> = panel.devices.iter().filter(|d| d.main).collect();
+    for device in &mains {
+        let name = format!("{}: вводной аппарат", device.designation());
+        if !matches!(
+            device.kind,
+            DeviceKind::Breaker | DeviceKind::Rcd | DeviceKind::Fuse | DeviceKind::Switch
+        ) {
+            error(format!(
+                "{name}: вводным бывает автомат, УЗО, предохранитель или рубильник"
+            ));
+        }
+        // Fed straight from the feed: no device but the feed feeds it, and it is connected.
+        let from_feed = panel
+            .device(&device.from)
+            .is_none_or(|f| f.kind == DeviceKind::Feed);
+        let on_feed = !device.free
+            && from_feed
+            && !panel
+                .devices
+                .iter()
+                .any(|f| f.kind != DeviceKind::Feed && f.load == device.id);
+        if !on_feed {
+            error(format!("{name} должен питаться прямо от ввода"));
+        }
+        if let Some(line) = panel
+            .devices
+            .iter()
+            .find(|l| l.kind == DeviceKind::Line && l.of == device.id)
+        {
+            error(format!(
+                "{name}: на его выходе стоит линия питания {}; у вводного шины продолжаются сами",
+                line.designation()
+            ));
+        }
+    }
+    if mains.len() > 1 {
+        error(format!(
+            "вводной аппарат один на щит, а помечены: {}",
+            mains
+                .iter()
+                .map(|d| d.designation())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+
+    // Supply lines: each stands on the output of one switching device and has its own names.
+    for line in panel.devices.iter().filter(|d| d.kind == DeviceKind::Line) {
+        let name = format!("линия питания {}", line.id);
+        match panel.device(&line.of) {
+            None if line.of.is_empty() => error(format!("{name}: не задан аппарат, на выходе которого она стоит")),
+            None => error(format!("{name}: нет аппарата «{}»", line.of)),
+            Some(parent) if !has_poles(parent.kind) && !panel.is_relay_contact(parent) => error(format!(
+                "{name}: на выходе {} линии не бывает (автомат, УЗО, предохранитель, рубильник, контактор, реле или контакт реле)",
+                parent.designation()
+            )),
+            Some(parent) => {
+                let twin = panel
+                    .devices
+                    .iter()
+                    .find(|d| d.kind == DeviceKind::Line && d.id != line.id && d.of == parent.id);
+                if let Some(twin) = twin {
+                    error(format!(
+                        "{name}: на выходе {} уже стоит линия {}",
+                        parent.designation(),
+                        twin.designation()
+                    ));
+                }
+            }
+        }
+        // The names of the conductors: all different, none empty, one for each pole.
+        let mut seen: Vec<&str> = Vec::new();
+        for n in &line.names {
+            if n.trim().is_empty() {
+                error(format!("{name}: пустое имя проводника"));
+            } else if seen.contains(&n.as_str()) {
+                error(format!("{name}: имя «{n}» повторяется"));
+            }
+            seen.push(n);
+        }
+    }
+
     // Auxiliary contacts: they belong to a switching device and go to the board or to a coil.
     for device in panel.devices.iter().filter(|d| d.kind == DeviceKind::Aux) {
         let name = format!("доп. контакт {}", device.id);
@@ -507,10 +666,11 @@ pub fn check_panel(project: &Project, lib: &Library) -> Report {
                         | DeviceKind::Rcd
                         | DeviceKind::Contactor
                         | DeviceKind::Relay
+                        | DeviceKind::Module
                 ) =>
             {
                 error(format!(
-                    "{name}: у {} не бывает доп. контактов (автомат, УЗО, контактор или реле)",
+                    "{name}: у {} не бывает доп. контактов (автомат, УЗО, контактор, реле или модуль)",
                     parent.designation()
                 ));
             }
@@ -560,6 +720,25 @@ pub fn check_panel(project: &Project, lib: &Library) -> Report {
                 }
                 Some(_) => {}
             }
+        }
+    }
+
+    // A terminal block that continues another one (`of`): the other must be a terminal block.
+    for device in panel
+        .devices
+        .iter()
+        .filter(|d| d.kind == DeviceKind::Terminal && !d.of.is_empty())
+    {
+        let name = format!("клеммник {}", device.designation());
+        match panel.device(&device.of) {
+            None => error(format!("{name}: нет клеммника «{}»", device.of)),
+            Some(prev) if prev.kind != DeviceKind::Terminal || prev.id == device.id => {
+                error(format!(
+                    "{name}: продолжать можно только другой клеммник, а не {}",
+                    prev.designation()
+                ));
+            }
+            Some(_) => {}
         }
     }
 

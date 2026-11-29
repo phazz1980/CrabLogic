@@ -6,8 +6,6 @@
 id = "inputs"
 type = "pcf8574_in"
 address = 34
-sda = 21
-scl = 22
 inverted = true
 
 # Выходы с реле, включаемыми нулём.
@@ -15,8 +13,6 @@ inverted = true
 id = "relays"
 type = "pcf8574_out"
 address = 36
-sda = 21
-scl = 22
 inverted = true
 
 # Второй модуль выходов на той же шине — Wire.begin() вызывается один раз.
@@ -24,8 +20,6 @@ inverted = true
 id = "leds"
 type = "pcf8574_out"
 address = 32
-sda = 21
-scl = 22
 
 # Первый вход включает первое реле, второй — второе.
 [[link]]

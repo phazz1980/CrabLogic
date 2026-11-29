@@ -1,14 +1,25 @@
-//! Sheet preview, hit-testing, and mouse interaction for the «Щит» mode.
+//! Sheet preview, and mouse interaction for the «Щит» mode. The hit-testing of the sheets is shared
+//! with the web editor (`crab_schematic::hit`); the functions here wrap it for the egui types.
 
-use crab_core::{bus_key, symbol_key, DeviceKind, SheetId};
+use crab_core::{symbol_key, DeviceKind, SheetId, WireEnd};
+use crab_schematic::edit::drop_target;
+use crab_schematic::hit::{self, Bounds, Hit, Mods};
 use crab_schematic::{Align, Document, Format, Item, ItemKind, Lang, Op, Sheet};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Ui, Vec2};
 
 use super::properties::{can_have_contacts, color};
-use super::tree::{apply, drop_new, sheet_name_offer, Action};
-use super::{refresh, Cache, DevicePayload, Drag, LayoutEdit, PalettePayload, PanelView};
+use super::tree::{apply, drop_new, named_by_sheet, sheet_name_offer, Action};
+use super::{
+    refresh, Cache, DevicePayload, Drag, LayoutEdit, PalettePayload, PanelView, TextPayload,
+};
 use crate::app::EditorApp;
 use crate::i18n::tr;
+use crate::icons::Icon;
+
+pub(super) use crab_schematic::edit::drop_refusal;
+pub(super) use crab_schematic::hit::{
+    movable, port_places, power_feed, rewire_targets, PowerEnd, GRAB,
+};
 
 /// Where the page is on the screen: the corner and the scale (points of the screen per unit).
 pub(super) struct View {
@@ -22,86 +33,107 @@ impl View {
     }
 }
 
-/// The rectangle an operation covers, in the units of the page. Text is measured roughly: the
-/// width of a character is half its size.
-fn op_bounds(op: &Op) -> Option<Rect> {
-    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1))
-    };
-    match op {
-        Op::Line { points, .. } => {
-            let pts: Vec<Pos2> = points.iter().map(|&(x, y)| Pos2::new(x, y)).collect();
-            (!pts.is_empty()).then(|| Rect::from_points(&pts))
-        }
-        Op::Rect { x, y, w, h, .. } => Some(rect(*x, *y, x + w, y + h)),
-        Op::Circle { x, y, r, .. } | Op::Dot { x, y, r, .. } => {
-            Some(rect(x - r, y - r, x + r, y + r))
-        }
-        Op::Text {
-            x,
-            y,
-            text,
-            size,
-            align,
-            vertical,
-            ..
-        } => {
-            let w = text.chars().count() as f32 * size * 0.5;
-            let (a, b) = match align {
-                Align::Left => (0.0, w),
-                Align::Center => (-w / 2.0, w / 2.0),
-                Align::Right => (-w, 0.0),
-            };
-            Some(if *vertical {
-                // Turned counter-clockwise: it runs up from `y`.
-                rect(x - size / 2.0, y - b, x + size / 2.0, y - a)
-            } else {
-                rect(x + a, y - size / 2.0, x + b, y + size / 2.0)
-            })
-        }
-    }
+/// A point of the screen as the point of the page the shared hit-testing takes.
+fn at(p: Pos2) -> (f32, f32) {
+    (p.x, p.y)
 }
 
-/// The reference (`/3.C4`) written at the point `p` of the sheet: the sheet it names (`None`: the
-/// one it is on) and the zone.
+/// A box of the page as a rectangle of the screen (in the units of the page).
+fn rect(b: Bounds) -> Rect {
+    Rect::from_min_size(Pos2::new(b.x, b.y), Vec2::new(b.w, b.h))
+}
+
+/// The reference (`/3.C4`) written at the point `p` of the sheet (see [`hit::ref_at`]).
 pub(super) fn ref_at(sheet: &Sheet, p: Pos2) -> Option<(Option<usize>, String)> {
-    sheet.ops.iter().rev().find_map(|op| match op {
-        Op::Text { text, .. } if op_bounds(op).is_some_and(|r| r.contains(p)) => {
-            crab_schematic::find_ref(text)
-        }
-        _ => None,
-    })
+    hit::ref_at(sheet, at(p))
 }
 
 /// The rectangle of all the operations of an item.
 fn item_bounds(sheet: &Sheet, item: &Item) -> Option<Rect> {
-    item.ops
-        .iter()
-        .filter_map(|&i| sheet.ops.get(i).and_then(op_bounds))
-        .reduce(Rect::union)
+    hit::item_bounds(sheet, item).map(rect)
 }
 
 /// The symbol under a point of the page, the topmost one.
 pub(super) fn symbol_at(sheet: &Sheet, p: Pos2) -> Option<&Item> {
-    sheet.items.iter().rev().find(|item| {
-        matches!(item.kind, ItemKind::Symbol { .. })
-            && !is_table(item)
-            && item_bounds(sheet, item).is_some_and(|r| r.expand(4.0).contains(p))
-    })
+    hit::symbol_at(sheet, at(p))
 }
 
-/// Whether the item is the contact table of a coil (`K1/table`): it is moved with Shift held, like
-/// a text, and does not take the clicks of the symbols.
-fn is_table(item: &Item) -> bool {
-    item.device()
-        .is_some_and(|d| crab_core::split_part(d).1 == Some("table"))
+/// The end reference of a supply line under a point (see [`hit::bus_end_at`]).
+fn bus_end_at(sheet: &Sheet, p: Pos2, page_w: f32) -> Option<(usize, usize, usize)> {
+    hit::bus_end_at(sheet, at(p), page_w)
 }
 
-/// The contact table under a point of the page.
-fn table_at(sheet: &Sheet, p: Pos2) -> Option<&Item> {
-    sheet.items.iter().rev().find(|item| {
-        is_table(item) && item_bounds(sheet, item).is_some_and(|r| r.expand(4.0).contains(p))
-    })
+/// The terminal of a control sheet under a point of the page (see [`hit::port_at`]).
+pub(super) fn port_at(
+    sheet: &Sheet,
+    panel: &crab_core::Panel,
+    p: Pos2,
+    tolerance: f32,
+) -> Option<(String, String, (f32, f32))> {
+    hit::port_at(sheet, panel, at(p), tolerance)
+}
+
+/// The end of a wire under a point of the page (see [`hit::wire_end_at`]).
+pub(super) fn wire_end_at(
+    sheet: &Sheet,
+    p: Pos2,
+    tolerance: f32,
+) -> Option<(String, WireEnd, (f32, f32))> {
+    hit::wire_end_at(sheet, at(p), tolerance)
+}
+
+/// The terminal (`DEV:terminal`) of any symbol of the sheet under a point of the page.
+fn terminal_at(sheet: &Sheet, panel: &crab_core::Panel, p: Pos2, tolerance: f32) -> Option<String> {
+    hit::terminal_at(sheet, panel, at(p), tolerance)
+}
+
+/// The wire drawn by hand under a point of the page: its key.
+fn link_at(sheet: &Sheet, panel: &crab_core::Panel, p: Pos2, tolerance: f32) -> Option<String> {
+    hit::link_at(sheet, panel, at(p), tolerance)
+}
+
+/// The wire (any, drawn by hand or worked out) under a point of the page: its key.
+fn wire_any_at(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<String> {
+    hit::wire_any_at(sheet, at(p), tolerance)
+}
+
+/// The supply line whose horizontal part is under a point of the page: the power sheet (from 0)
+/// and the number of the line.
+fn bus_hit(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<(usize, usize)> {
+    hit::bus_hit(sheet, at(p), tolerance)
+}
+
+/// The part of the rows of a supply line device under a point of the page.
+fn line_row_at(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<(String, String)> {
+    hit::line_row_at(sheet, at(p), tolerance)
+}
+
+/// The text that can be moved under a point of the page: its layout key.
+fn label_at(sheet: &Sheet, p: Pos2) -> Option<&str> {
+    hit::label_at(sheet, at(p))
+}
+
+/// The rectangle of the text under a point of the page (the same one `label_at` finds).
+fn label_rect_at(sheet: &Sheet, p: Pos2) -> Option<Rect> {
+    hit::label_rect_at(sheet, at(p)).map(rect)
+}
+
+/// The wire whose middle segment is under a point of the page: its key and the height of the
+/// segment (see [`hit::bend_at`]).
+pub(super) fn bend_at(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<(&str, f32)> {
+    hit::bend_at(sheet, at(p), tolerance)
+}
+
+/// The vertical segment at an end of a wire under a point of the page (see [`hit::jog_at`]).
+fn jog_at(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<(&str, bool, bool)> {
+    hit::jog_at(sheet, at(p), tolerance)
+}
+
+/// What a frame on the sheet picks: the devices whose symbols touch it and the wires with a point
+/// in it (keys).
+fn group_in(sheet: &Sheet, frame: Rect) -> (Vec<String>, Vec<String>) {
+    let b = Bounds::from_min_max(frame.min.x, frame.min.y, frame.max.x, frame.max.y);
+    hit::group_in(sheet, b)
 }
 
 /// The numbers of the first and the last power sheet of the document (from 1).
@@ -119,368 +151,38 @@ fn power_span(document: &Document) -> (usize, usize) {
     )
 }
 
-/// The end reference of a supply line under a point: the power sheet it is on and the sheet it
-/// goes on to (the reference right of the line, not the one at its start).
-fn bus_end_at(sheet: &Sheet, p: Pos2, page_w: f32) -> Option<(usize, usize)> {
-    sheet.items.iter().find_map(|item| {
-        let ItemKind::Bus { index, .. } = &item.kind else {
-            return None;
-        };
-        item.ops.iter().find_map(|&o| {
-            let op = sheet.ops.get(o)?;
-            let Op::Text { text, x, .. } = op else {
-                return None;
-            };
-            let (Some(target), _) = crab_schematic::find_ref(text)? else {
-                return None;
-            };
-            (*x > page_w / 2.0 && op_bounds(op)?.expand(3.0).contains(p))
-                .then_some((*index, target))
-        })
-    })
-}
-
-/// How many times the usual reach of the mouse a terminal is grabbed from and dropped on.
-const GRAB: f32 = 3.0;
-
-/// The terminal of a control sheet under a point of the page: the device, the terminal and where
-/// it is.
-pub(super) fn port_at(
+/// The supply line `index`/`k` drawn thick, where a wire being drawn would end on it.
+fn light_bus(
+    painter: &egui::Painter,
+    view: &View,
     sheet: &Sheet,
-    panel: &crab_core::Panel,
-    p: Pos2,
-    tolerance: f32,
-) -> Option<(String, String, (f32, f32))> {
-    // The nearest terminal within the reach: the reach is wide, so two may be in it.
-    sheet
-        .items
-        .iter()
-        .filter_map(|item| {
-            let ItemKind::Symbol {
-                view,
-                device,
-                ports,
-                ..
-            } = &item.kind
-            else {
-                return None;
-            };
-            if *view != "control" && *view != "board" {
-                return None;
-            }
-            ports
-                .iter()
-                .map(|pt| ((pt.x - p.x).hypot(pt.y - p.y), view, device, pt))
-                .filter(|(d, ..)| *d <= tolerance)
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, view, device, pt)| {
-            let (owner, terminal) = port_terminal(panel, view, device, &pt.name);
-            (owner, terminal, (pt.x, pt.y))
-        })
-}
-
-/// The places of all the terminals a wire can be drawn from or to on the sheet.
-fn port_places(sheet: &Sheet) -> Vec<(f32, f32)> {
-    sheet
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::Symbol { view, ports, .. } if *view == "control" || *view == "board" => {
-                Some(ports.iter().map(|pt| (pt.x, pt.y)))
-            }
-            _ => None,
-        })
-        .flatten()
-        .collect()
-}
-
-/// The device and the terminal a port of a symbol is wired as. A part of a device (`K1/coil`,
-/// the channel `A1/IO5` of the board) is wired as the device: the ends of a wire are `K1:A1`,
-/// `A1:IO5`; a port of a control symbol is named by the terminal of the device.
-fn port_terminal(
-    panel: &crab_core::Panel,
-    view: &str,
-    device: &str,
-    port: &str,
-) -> (String, String) {
-    let owner = crab_core::split_part(device).0;
-    let terminal = match (view, panel.device(owner)) {
-        ("control", Some(d)) => crab_schematic::control::terminal_of_port(panel, d, port),
-        _ => port.to_owned(),
-    };
-    (owner.to_owned(), terminal)
-}
-
-/// The end of a wire under a point of the page, the nearest one: the wire key, which end it is
-/// and where. Which end a point of the wire is comes from the symbol whose port it touches (a
-/// signal wire is drawn from the device to the board, though its key starts at the board); a
-/// point on no port counts by the drawing order: the first point is the `from` end.
-pub(super) fn wire_end_at(
-    sheet: &Sheet,
-    p: Pos2,
-    tolerance: f32,
-) -> Option<(String, crab_core::WireEnd, (f32, f32))> {
-    // A wire ends a dot (2.5) away from its port: the nearest port within a little more.
-    let owner_at = |q: (f32, f32)| {
-        sheet
-            .items
-            .iter()
-            .filter_map(|item| match &item.kind {
-                ItemKind::Symbol { device, ports, .. } => Some((device, ports)),
-                _ => None,
-            })
-            .flat_map(|(device, ports)| {
-                ports
-                    .iter()
-                    .map(move |pt| ((pt.x - q.0).hypot(pt.y - q.1), device))
-            })
-            .filter(|(d, _)| *d <= 3.0)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, device)| crab_core::split_part(device).0)
-    };
-    let mut best: Option<(f32, String, crab_core::WireEnd, (f32, f32))> = None;
+    (index, k): (usize, usize),
+    accent: Color32,
+) {
     for item in &sheet.items {
-        let ItemKind::Wire { key, from, to } = &item.kind else {
-            continue;
-        };
-        let lines: Vec<&Vec<(f32, f32)>> = item
-            .ops
-            .iter()
-            .filter_map(|&o| match sheet.ops.get(o) {
-                Some(Op::Line { points, .. }) => Some(points),
-                _ => None,
-            })
-            .collect();
-        let (Some(&first), Some(&last)) = (
-            lines.first().and_then(|l| l.first()),
-            lines.last().and_then(|l| l.last()),
-        ) else {
-            continue;
-        };
-        for (q, by_order) in [
-            (first, crab_core::WireEnd::From),
-            (last, crab_core::WireEnd::To),
-        ] {
-            let d = (q.0 - p.x).hypot(q.1 - p.y);
-            if d > tolerance || best.as_ref().is_some_and(|b| b.0 <= d) {
-                continue;
-            }
-            let end = match owner_at(q) {
-                Some(owner) if owner == to.device && owner != from.device => crab_core::WireEnd::To,
-                Some(owner) if owner == from.device && owner != to.device => {
-                    crab_core::WireEnd::From
+        if matches!(&item.kind, ItemKind::Bus { index: i, k: j } if (*i, *j) == (index, k)) {
+            for &o in &item.ops {
+                if let Some(Op::Line { points, .. }) = sheet.ops.get(o) {
+                    let pts: Vec<Pos2> = points.iter().map(|&p| view.at(p)).collect();
+                    painter.add(egui::Shape::line(pts, Stroke::new(3.0, accent)));
                 }
-                _ => by_order,
-            };
-            best = Some((d, key.clone(), end, q));
+            }
         }
     }
-    best.map(|(_, key, end, q)| (key, end, q))
 }
 
-/// The terminal (`DEV:terminal`) of any symbol of the sheet under a point of the page.
-fn terminal_at(sheet: &Sheet, panel: &crab_core::Panel, p: Pos2, tolerance: f32) -> Option<String> {
-    sheet.items.iter().find_map(|item| {
-        let ItemKind::Symbol {
-            view,
-            device,
-            ports,
-            ..
-        } = &item.kind
-        else {
-            return None;
-        };
-        ports
-            .iter()
-            .find(|pt| (pt.x - p.x).hypot(pt.y - p.y) <= tolerance)
-            .map(|pt| {
-                let (owner, terminal) = port_terminal(panel, view, device, &pt.name);
-                format!("{owner}:{terminal}")
-            })
-    })
-}
-
-/// Where the end `end` of the wire `key` can be dropped: each terminal of the sheet the panel
-/// accepts it on (`DEV:terminal`), with the place to mark. Each is tried on a copy of the project.
-pub(super) fn rewire_targets(
-    sheet: &Sheet,
-    project: &crab_core::Project,
-    lib: &crab_core::Library,
-    key: &str,
-    end: crab_core::WireEnd,
-) -> Vec<(String, (f32, f32))> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
+/// Draws the wire `key` of the sheet thick, in the accent colour: it can be moved.
+fn light_wire(painter: &egui::Painter, view: &View, sheet: &Sheet, key: &str, accent: Color32) {
     for item in &sheet.items {
-        let ItemKind::Symbol {
-            view,
-            device,
-            ports,
-            ..
-        } = &item.kind
-        else {
-            continue;
-        };
-        for pt in ports {
-            let (owner, terminal) = port_terminal(&project.panel, view, device, &pt.name);
-            let target = format!("{owner}:{terminal}");
-            if !seen.insert(target.clone()) {
-                continue;
-            }
-            let mut copy = project.clone();
-            if crab_core::rewire(&mut copy, lib, key, end, &target).is_ok() {
-                out.push((target, (pt.x, pt.y)));
-            }
-        }
-    }
-    out
-}
-
-/// Why a device (or a part of one, `K1/coil`) dragged from the tree cannot be put on a sheet: the
-/// generator already draws its coil there (the device is bound to an output of the board), unless
-/// the coil was put on a sheet by hand and is drawn as a symbol of its own. `None`: it can.
-pub(super) fn drop_refusal(
-    sheets: &[Sheet],
-    coil_at: &crab_schematic::Xrefs,
-    key: &str,
-) -> Option<&'static str> {
-    let (owner, part) = crab_core::split_part(key);
-    let hand_coil = crab_core::part_key(owner, crab_core::COIL);
-    let coil_by_hand = sheets.iter().any(|s| {
-        s.items
-            .iter()
-            .any(|i| i.device() == Some(hand_coil.as_str()))
-    });
-    // A coil (or any other part) can always be put by hand: what is put by hand wins over the
-    // generator, which then leaves it out. Only the whole device the generator draws is refused.
-    if part.is_some() || !coil_at.contains_key(owner) || coil_by_hand {
-        return None;
-    }
-    Some("Это устройство уже нарисовано на листе управления")
-}
-
-/// The wire drawn by hand under a point of the page: its key.
-fn link_at(sheet: &Sheet, panel: &crab_core::Panel, p: Pos2, tolerance: f32) -> Option<String> {
-    sheet.items.iter().find_map(|item| {
-        let ItemKind::Wire { key, .. } = &item.kind else {
-            return None;
-        };
-        panel.links.iter().find(|l| l.key() == *key)?;
-        let near = item.ops.iter().any(|&o| {
-            let Some(Op::Line { points, .. }) = sheet.ops.get(o) else {
-                return false;
-            };
-            points.windows(2).any(|w| {
-                let ((x0, y0), (x1, y1)) = (w[0], w[1]);
-                p.x >= x0.min(x1) - tolerance
-                    && p.x <= x0.max(x1) + tolerance
-                    && p.y >= y0.min(y1) - tolerance
-                    && p.y <= y0.max(y1) + tolerance
-            })
-        });
-        near.then(|| key.clone())
-    })
-}
-
-/// The wire (any, drawn by hand or worked out) under a point of the page: its key.
-fn wire_any_at(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<String> {
-    let dist = |a: (f32, f32), b: (f32, f32)| {
-        let (ab, ap) = (
-            Vec2::new(b.0 - a.0, b.1 - a.1),
-            Vec2::new(p.x - a.0, p.y - a.1),
-        );
-        let len2 = ab.length_sq();
-        let t = if len2 > 0.0 {
-            (ap.dot(ab) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (ap - ab * t).length()
-    };
-    sheet.items.iter().find_map(|item| {
-        let ItemKind::Wire { key, .. } = &item.kind else {
-            return None;
-        };
-        item.ops
-            .iter()
-            .any(|&o| match sheet.ops.get(o) {
-                Some(Op::Line { points, .. }) => {
-                    points.windows(2).any(|w| dist(w[0], w[1]) <= tolerance)
+        if matches!(&item.kind, ItemKind::Wire { key: k, .. } if k == key) {
+            for &o in &item.ops {
+                if let Some(Op::Line { points, .. }) = sheet.ops.get(o) {
+                    let pts: Vec<Pos2> = points.iter().map(|&p| view.at(p)).collect();
+                    painter.add(egui::Shape::line(pts, Stroke::new(2.5, accent)));
                 }
-                _ => false,
-            })
-            .then(|| key.clone())
-    })
-}
-
-/// The supply line whose horizontal part is under a point of the page: its layout key.
-fn bus_at(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<String> {
-    bus_hit(sheet, p, tolerance).map(|(index, k)| bus_key(index, k))
-}
-
-/// The supply line whose horizontal part is under a point of the page: the power sheet (from 0)
-/// and the number of the line.
-fn bus_hit(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<(usize, usize)> {
-    sheet.items.iter().find_map(|item| {
-        let ItemKind::Bus { index, k } = &item.kind else {
-            return None;
-        };
-        let hit = item.ops.iter().any(|&o| {
-            let Some(Op::Line { points, .. }) = sheet.ops.get(o) else {
-                return false;
-            };
-            points.windows(2).any(|w| {
-                let ((x0, y0), (x1, y1)) = (w[0], w[1]);
-                y0 == y1
-                    && (p.y - y0).abs() <= tolerance
-                    && p.x >= x0.min(x1) - tolerance
-                    && p.x <= x0.max(x1) + tolerance
-            })
-        });
-        hit.then_some((*index, *k))
-    })
-}
-
-/// The text that can be moved under a point of the page: its layout key.
-fn label_at(sheet: &Sheet, p: Pos2) -> Option<&str> {
-    sheet.items.iter().rev().find_map(|item| {
-        let ItemKind::Label { key } = &item.kind else {
-            return None;
-        };
-        item_bounds(sheet, item)
-            .is_some_and(|r| r.expand(3.0).contains(p))
-            .then_some(key.as_str())
-    })
-}
-
-/// The device and the layout key of a symbol that can be moved by hand (not the board).
-pub(super) fn movable(item: &Item) -> Option<(&str, String)> {
-    match &item.kind {
-        ItemKind::Symbol { view, device, .. } if *view != "board" => {
-            Some((device, symbol_key(view, device)))
+            }
         }
-        _ => None,
     }
-}
-
-/// The wire whose middle segment is under a point of the page: its key and the height of the
-/// segment. Only a wire routed in three segments has one.
-pub(super) fn bend_at(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<(&str, f32)> {
-    sheet.items.iter().find_map(|item| {
-        let ItemKind::Wire { key, .. } = &item.kind else {
-            return None;
-        };
-        let points = item.ops.iter().find_map(|&i| match sheet.ops.get(i)? {
-            Op::Line { points, .. } if points.len() == 4 => Some(points),
-            _ => None,
-        })?;
-        let (a, b) = (points[1], points[2]);
-        let (lo, hi) = (a.0.min(b.0), a.0.max(b.0));
-        ((p.y - a.1).abs() <= tolerance && p.x >= lo - tolerance && p.x <= hi + tolerance)
-            .then_some((key.as_str(), a.1))
-    })
 }
 
 /// Draws the operations of a sheet.
@@ -599,8 +301,8 @@ pub fn sheet(app: &mut EditorApp, ui: &mut Ui) {
         });
         return;
     }
-    toolbar(app, ui);
-    ui.separator();
+    poll_pdf(app, ui);
+    rename_offer(app, ui);
 
     // The cache is taken out while the sheet is drawn: the view state changes meanwhile.
     let Some(cache) = app.panel_view.cache.take() else {
@@ -671,76 +373,58 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             area.min + (area.size() - Vec2::new(page_w, page_h) * scale0) / 2.0 + view_state.pan;
         view_state.drag = resp.interact_pointer_pos().and_then(|pos| {
             let p = ((pos - origin0) / scale0).to_pos2();
-            // With Shift held a text is picked before the symbol and the wire it stands on.
-            if let Some(key) = label_at(sheet, p).filter(|_| shift_held) {
+            // What the press takes, in the order the shared hit-testing checks it (a text, the end
+            // of a wire with Ctrl, a terminal, a bend, a jog, the rows or a supply line, a contact
+            // table with Shift, a symbol). Ctrl needs a project open.
+            let panel = app.doc.as_ref().map(|d| &d.project.panel);
+            let mods = Mods {
+                shift: shift_held,
+                ctrl: ctrl_held && app.doc.is_some(),
+            };
+            let Some(hit) = hit::grab_at(sheet, panel, (p.x, p.y), tolerance, mods) else {
+                // Ctrl on empty space draws a frame that picks a group; else the sheet moves. A
+                // symbol that cannot be moved (the board) takes the press without a drag.
+                let on_symbol = symbol_at(sheet, p).is_some();
+                return (ctrl_held && !on_symbol).then_some(Drag::Band { start: (p.x, p.y) });
+            };
+            let symbol = |key: String| {
                 let shift = app
                     .doc
                     .as_ref()
-                    .map_or((0.0, 0.0), |d| d.project.panel_layout.shift(key));
-                return Some(Drag::Symbol {
-                    key: key.to_owned(),
+                    .map_or((0.0, 0.0), |d| d.project.panel_layout.shift(&key));
+                Drag::Symbol {
+                    key,
                     start: (p.x, p.y),
                     shift,
-                });
-            }
-            if let (true, Some(doc)) = (ctrl_held, app.doc.as_ref()) {
-                if let Some((key, end, at)) = wire_end_at(sheet, p, tolerance * 1.5) {
+                }
+            };
+            match hit {
+                Hit::Text { id } => Some(symbol(crab_core::panel_layout::text_key(id))),
+                Hit::Label { key }
+                | Hit::Bus { key, .. }
+                | Hit::LineRow { key, .. }
+                | Hit::Symbol { key, .. } => Some(symbol(key)),
+                Hit::WireEnd { key, end, x, y } => {
+                    let doc = app.doc.as_ref()?;
                     let targets = rewire_targets(sheet, &doc.project, &app.lib, &key, end);
-                    return Some(Drag::Rewire {
+                    Some(Drag::Rewire {
                         key,
                         end,
-                        at,
+                        at: (x, y),
                         targets,
-                    });
+                    })
                 }
+                Hit::Port { device, port, x, y } => Some(Drag::Link {
+                    from: (device, port),
+                    at: (x, y),
+                }),
+                Hit::Bend { key, .. } => Some(Drag::Bend { key }),
+                Hit::Jog {
+                    key, start, both, ..
+                } => Some(Drag::Jog { key, start, both }),
+                // Picks: they do not start a drag.
+                Hit::Wire { .. } | Hit::BusEnd { .. } | Hit::Ref { .. } => None,
             }
-            if let Some((device, terminal, at)) = app
-                .doc
-                .as_ref()
-                .and_then(|d| port_at(sheet, &d.project.panel, p, tolerance * GRAB))
-            {
-                return Some(Drag::Link {
-                    from: (device, terminal),
-                    at,
-                });
-            }
-            if let Some((key, _)) = bend_at(sheet, p, tolerance) {
-                return Some(Drag::Bend {
-                    key: key.to_owned(),
-                });
-            }
-            if let Some(key) = bus_at(sheet, p, tolerance) {
-                let shift = app
-                    .doc
-                    .as_ref()
-                    .map_or((0.0, 0.0), |d| d.project.panel_layout.shift(&key));
-                return Some(Drag::Symbol {
-                    key,
-                    start: (p.x, p.y),
-                    shift,
-                });
-            }
-            if let Some((_, key)) = table_at(sheet, p).and_then(movable).filter(|_| shift_held) {
-                let shift = app
-                    .doc
-                    .as_ref()
-                    .map_or((0.0, 0.0), |d| d.project.panel_layout.shift(&key));
-                return Some(Drag::Symbol {
-                    key,
-                    start: (p.x, p.y),
-                    shift,
-                });
-            }
-            let (_, key) = movable(symbol_at(sheet, p)?)?;
-            let shift = app
-                .doc
-                .as_ref()
-                .map_or((0.0, 0.0), |d| d.project.panel_layout.shift(&key));
-            Some(Drag::Symbol {
-                key,
-                start: (p.x, p.y),
-                shift,
-            })
         });
     }
     if resp.dragged() && view_state.drag.is_none() {
@@ -771,13 +455,21 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
     // The mouse: what is under it, the drag in progress, the selection.
     let page_at = |pos: Pos2| ((pos - origin) / scale).to_pos2();
     let hover = resp.hover_pos().map(page_at);
+    let accent = app.theme.palette.accent;
     let mut layout_edit: Option<LayoutEdit> = None;
     let mut new_link: Option<crab_core::WireLink> = None;
+    // A wire between switching devices or to a supply line: the device is fed from there.
+    let mut feed_edit: Option<(String, Option<String>)> = None;
     let mut rewire: Option<(String, crab_core::WireEnd, String)> = None;
     let mut remove_link: Option<String> = None;
     // The picked wire deleted (worked out wires are cut) or turned into a break / back into a line.
     let mut wire_delete: Option<String> = None;
     let mut wire_break: Option<(String, bool)> = None;
+    let mut wire_unnumber: Option<(String, bool)> = None;
+    let mut delete_group: Option<(Vec<String>, Vec<String>)> = None;
+    // The arrow keys move the picked devices (Shift: ten times as far): the layout keys of their
+    // symbols on this sheet and the step.
+    let mut nudge: Option<(Vec<String>, (f32, f32))> = None;
     let mut unplace: Option<String> = None;
     // A contact asked for in the menu of a device on the sheet.
     let mut add_aux: Option<String> = None;
@@ -788,21 +480,46 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             let p = page_at(pos);
             match &drag {
                 Drag::Symbol { key, start, shift } => {
+                    // A supply line moves up and down only, its riser sideways only (`move_axes`).
+                    let (sideways, up_down) = crab_schematic::edit::move_axes(key);
                     layout_edit = Some(LayoutEdit::Shift {
-                        // A supply line moves up and down only.
-                        dx: if key.starts_with("bus:") {
-                            0.0
-                        } else {
+                        dx: if sideways {
                             shift.0 + p.x - start.0
+                        } else {
+                            shift.0
                         },
                         key: key.clone(),
-                        dy: shift.1 + p.y - start.1,
+                        dy: if up_down {
+                            shift.1 + p.y - start.1
+                        } else {
+                            shift.1
+                        },
                     });
                 }
                 Drag::Bend { key } => {
+                    light_wire(&painter, &view, sheet, key, accent);
                     layout_edit = Some(LayoutEdit::Bend {
                         key: key.clone(),
                         y: p.y,
+                    });
+                }
+                Drag::Band { start } => {
+                    let r = Rect::from_two_pos(view.at((start.0, start.1)), pos);
+                    painter.rect_filled(r, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.4));
+                    painter.rect_stroke(
+                        r,
+                        0.0,
+                        Stroke::new(1.0, ui.visuals().selection.stroke.color),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                Drag::Jog { key, start, both } => {
+                    light_wire(&painter, &view, sheet, key, accent);
+                    layout_edit = Some(LayoutEdit::Jog {
+                        key: key.clone(),
+                        start: *start,
+                        both: *both,
+                        x: Some(p.x),
                     });
                 }
                 // The wire being drawn follows the pointer.
@@ -821,9 +538,25 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                     for q in port_places(sheet) {
                         painter.circle_stroke(view.at(q), 4.0, egui::Stroke::new(1.0, color));
                     }
+                    // Every supply line of the sheet is a place a wire can end on: they are lit
+                    // faintly, the one under the pointer brightly.
+                    for item in &sheet.items {
+                        if let ItemKind::Bus { index, k } = &item.kind {
+                            light_bus(
+                                &painter,
+                                &view,
+                                sheet,
+                                (*index, *k),
+                                color.gamma_multiply(0.4),
+                            );
+                        }
+                    }
                     if let Some((_, _, q)) = target {
                         painter.circle_filled(view.at(q), 6.0, color.gamma_multiply(0.5));
                         painter.circle_stroke(view.at(q), 6.0, egui::Stroke::new(2.0, color));
+                    } else if let Some(hit) = bus_hit(sheet, p, tolerance * GRAB) {
+                        // The supply line under the pointer: the wire ends on it.
+                        light_bus(&painter, &view, sheet, hit, color);
                     }
                 }
                 // The end being moved follows the pointer; the terminals it may go to are marked,
@@ -841,7 +574,14 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
         }
         if resp.drag_stopped() {
             view_state.drag = None;
-            if let Drag::Rewire { key, end, .. } = &drag {
+            if let Drag::Band { start } = &drag {
+                if let Some(p) = resp.interact_pointer_pos().map(page_at) {
+                    let frame = Rect::from_two_pos(Pos2::new(start.0, start.1), p);
+                    view_state.group = group_in(sheet, frame);
+                    view_state.selected = None;
+                    view_state.wire = None;
+                }
+            } else if let Drag::Rewire { key, end, .. } = &drag {
                 // Let go over a terminal: the core decides, a refusal is shown with its reason.
                 let target = resp.interact_pointer_pos().map(page_at).and_then(|p| {
                     app.doc
@@ -858,7 +598,35 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                         .as_ref()
                         .and_then(|d| port_at(sheet, &d.project.panel, p, tolerance * GRAB))
                 });
-                if let Some((device, terminal, _)) = target {
+                let on_bus = resp.interact_pointer_pos().map(page_at).is_some_and(|p| {
+                    target.is_none() && bus_hit(sheet, p, tolerance * GRAB).is_some()
+                });
+                let end = match (&target, on_bus) {
+                    (Some((device, terminal, _)), _) => Some(PowerEnd::Pin(device, terminal)),
+                    (None, true) => Some(PowerEnd::Bus),
+                    (None, false) => None,
+                };
+                if let (Some(end), Some(doc)) = (end, app.doc.as_ref()) {
+                    feed_edit = power_feed(&doc.project.panel, (&from.0, &from.1), end);
+                }
+                // A wire from a terminal that is no pole of a switching device (a module, say) to a
+                // supply line joins that line: `bus:<name>`.
+                if let (true, None, Some(doc)) = (on_bus, &feed_edit, app.doc.as_ref()) {
+                    let line = resp
+                        .interact_pointer_pos()
+                        .map(page_at)
+                        .and_then(|p| bus_hit(sheet, p, tolerance * GRAB))
+                        .and_then(|(_, k)| {
+                            crab_schematic::nets::mains(doc.project.panel.supply).get(k)
+                        });
+                    if let Some(line) = line {
+                        new_link = Some(crab_core::WireLink {
+                            from: format!("{}:{}", from.0, from.1),
+                            to: format!("bus:{line}"),
+                        });
+                    }
+                }
+                if let (Some((device, terminal, _)), None) = (target, &feed_edit) {
                     if (device.as_str(), terminal.as_str()) != (from.0.as_str(), from.1.as_str()) {
                         new_link = Some(crab_core::WireLink {
                             from: format!("{}:{}", from.0, from.1),
@@ -884,14 +652,51 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             painter.circle_filled(view.at(q), 6.0, color.gamma_multiply(0.5));
             painter.circle_stroke(view.at(q), 6.0, egui::Stroke::new(2.0, color));
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        } else if shift_held && label_at(sheet, p).is_some() && ref_at(sheet, p).is_none() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        } else if ref_at(sheet, p).is_none() && label_rect_at(sheet, p).is_some() {
+            // A text can be picked by a click (its window opens) and moved with Shift held: it is
+            // framed.
+            if let Some(r) = label_rect_at(sheet, p) {
+                let r =
+                    Rect::from_min_max(view.at((r.min.x, r.min.y)), view.at((r.max.x, r.max.y)))
+                        .expand(2.0);
+                painter.rect_stroke(r, 2.0, Stroke::new(1.5, accent), egui::StrokeKind::Outside);
+            }
+            ui.ctx().set_cursor_icon(if shift_held {
+                egui::CursorIcon::Grab
+            } else {
+                egui::CursorIcon::PointingHand
+            });
         } else if ref_at(sheet, p).is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        } else if bend_at(sheet, p, tolerance).is_some() || bus_at(sheet, p, tolerance).is_some() {
+        } else if let Some((key, _)) = bend_at(sheet, p, tolerance) {
+            // The wire that can be moved is lit.
+            light_wire(&painter, &view, sheet, key, accent);
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        } else if symbol_at(sheet, p).is_some_and(|i| movable(i).is_some()) {
+        } else if let Some(hit) = bus_hit(sheet, p, tolerance) {
+            // The supply line that can be moved is lit.
+            light_bus(&painter, &view, sheet, hit, accent);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        } else if let Some((key, ..)) = jog_at(sheet, p, tolerance) {
+            light_wire(&painter, &view, sheet, key, accent);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else if let Some(item) = symbol_at(sheet, p).filter(|i| movable(i).is_some()) {
+            // The element that can be moved is framed.
+            if let Some(r) = item_bounds(sheet, item) {
+                let r =
+                    Rect::from_min_max(view.at((r.min.x, r.min.y)), view.at((r.max.x, r.max.y)))
+                        .expand(3.0);
+                painter.rect_stroke(
+                    r,
+                    2.0,
+                    Stroke::new(1.5, accent.gamma_multiply(0.6)),
+                    egui::StrokeKind::Outside,
+                );
+            }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        } else if let Some(key) = wire_any_at(sheet, p, tolerance) {
+            // Any other wire can be picked by a click: it is lit.
+            light_wire(&painter, &view, sheet, &key, accent);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     }
     // A right click on the end reference of a supply line edits where the line is carried on to.
@@ -924,42 +729,99 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                 // The reference at the end of a line that goes on, or any place of the line.
                 bus_end_at(sheet, p, page_w).or_else(|| {
                     let (first_power, _) = power_span(document);
-                    bus_hit(sheet, p, tolerance).map(|(index, _)| (index, index + first_power + 1))
+                    bus_hit(sheet, p, tolerance)
+                        .map(|(index, k)| (index, k, index + first_power + 1))
                 })
             })
-            .map(|(index, shown)| {
+            .map(|(index, k, shown)| {
                 let manual = app
                     .doc
                     .as_ref()
-                    .and_then(|d| d.project.panel_layout.bus_to(index));
-                (index, manual.unwrap_or(shown))
+                    .and_then(|d| d.project.panel_layout.bus_line_to(index, k));
+                (index, k, manual.unwrap_or(shown))
             });
+        // The rows of a supply line device (`L2.1`): carried on to another sheet the same way.
+        view_state.line_edit = if view_state.bus_edit.is_none() {
+            click
+                .and_then(|p| line_row_at(sheet, p, tolerance))
+                .map(|(device, _)| {
+                    let manual = app
+                        .doc
+                        .as_ref()
+                        .and_then(|d| d.project.panel_layout.line_to(&device));
+                    // Sheets are numbered from 1: the next one by default.
+                    let to = manual.unwrap_or(index + 2);
+                    (device, to)
+                })
+        } else {
+            None
+        };
     }
-    if let Some((index, mut to)) = view_state.bus_edit {
+    if let Some((device, mut to)) = view_state.line_edit.clone() {
+        let (_, last_power) = power_span(document);
+        resp.context_menu(|ui| {
+            ui.label(tr("Продлить линию питания до листа"));
+            let changed = ui
+                .add(
+                    egui::DragValue::new(&mut to)
+                        .range(1..=last_power + crab_schematic::power::MAX_EXTRA),
+                )
+                .changed();
+            if changed {
+                view_state.line_edit = Some((device.clone(), to));
+                layout_edit = Some(LayoutEdit::LineTo {
+                    device: device.clone(),
+                    to: Some(to),
+                });
+            }
+            if ui.button(tr("Автоматически")).clicked() {
+                layout_edit = Some(LayoutEdit::LineTo {
+                    device: device.clone(),
+                    to: None,
+                });
+                view_state.line_edit = None;
+                ui.close();
+            }
+        });
+    }
+    if let Some((index, k, mut to)) = view_state.bus_edit {
         let (first_power, last_power) = power_span(document);
         let here = index + first_power;
         resp.context_menu(|ui| {
-            ui.label(tr("Продлить линии питания до листа"));
+            ui.label(tr("Продлить линию питания до листа"));
             let changed = ui
                 .add(egui::DragValue::new(&mut to).range(
                     (here + 1)..=(last_power + crab_schematic::power::MAX_EXTRA).max(here + 1),
                 ))
                 .changed();
             if changed {
-                view_state.bus_edit = Some((index, to));
+                view_state.bus_edit = Some((index, k, to));
                 layout_edit = Some(LayoutEdit::BusTo {
                     index,
+                    k: Some(k),
                     to: Some(to),
                 });
             }
+            if ui.button(tr("Все линии этого листа")).clicked() {
+                layout_edit = Some(LayoutEdit::BusTo {
+                    index,
+                    k: None,
+                    to: Some(to),
+                });
+                ui.close();
+            }
             if ui.button(tr("Автоматически")).clicked() {
-                layout_edit = Some(LayoutEdit::BusTo { index, to: None });
+                layout_edit = Some(LayoutEdit::BusTo {
+                    index,
+                    k: Some(k),
+                    to: None,
+                });
                 view_state.bus_edit = None;
                 ui.close();
             }
         });
     }
-    if view_state.bus_edit.is_none() {
+    if view_state.bus_edit.is_none() && view_state.line_edit.is_none() {
         if let Some(key) = view_state.link_menu.clone() {
             resp.context_menu(|ui| {
                 if ui.button(tr("Удалить соединение")).clicked() {
@@ -1012,39 +874,70 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             let id = payload.0.clone();
             if let Some(why) = drop_refusal(&document.sheets, &document.coil_at, &id) {
                 view_state.problem = Some(tr(why).to_owned());
-            } else if let Some(target) = sheet.id {
-                put = Some((id, target, at.x, at.y, Some(index + 1)));
             } else {
-                // Dropped on a title or a table sheet: the device goes on the first control sheet,
-                // which is shown, so that it can be put in place and wired.
-                let number = document
-                    .sheets
-                    .iter()
-                    .position(|s| s.id == Some(SheetId::Control(0)))
-                    .map(|i| i + 1);
-                put = Some((id, SheetId::Control(0), 80.0, 400.0, number));
-                view_state.goto = Some(SheetId::Control(0));
+                // On a title or a table sheet the device goes on the first control sheet, which is
+                // shown, so that it can be put in place and wired.
+                let (target, number, (x, y)) = drop_target(document, index, (at.x, at.y));
+                if sheet.id.is_none() {
+                    view_state.goto = Some(SheetId::Control(0));
+                }
+                put = Some((id, target, x, y, number));
             }
         }
     }
     // An entry of the palette dropped here: a new device is made where it is dropped.
     let mut made: Option<(PalettePayload, SheetId, Option<usize>, f32, f32)> = None;
+    // A supply line dropped on a switching device: it stands on the output of that device.
+    let mut add_line: Option<String> = None;
     if let Some(payload) = palette_drop {
         if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
             let at = page_at(pos);
-            match sheet.id {
-                Some(target) => made = Some((*payload, target, Some(index + 1), at.x, at.y)),
-                None => {
-                    // On a title or a table sheet: the first control sheet, which is shown. Before
-                    // there is one its number is not known: the coil is named like any device.
-                    let number = document
-                        .sheets
-                        .iter()
-                        .position(|s| s.id == Some(SheetId::Control(0)))
-                        .map(|i| i + 1);
-                    made = Some((*payload, SheetId::Control(0), number, 80.0, 400.0));
+            if payload.kind == DeviceKind::Line {
+                match symbol_at(sheet, at)
+                    .and_then(|item| item.device())
+                    .map(|d| crab_core::split_part(d).0.to_owned())
+                {
+                    Some(on) => add_line = Some(on),
+                    None => {
+                        view_state.problem =
+                            Some(tr("Линию питания бросают на аппарат на листе").to_owned());
+                    }
+                }
+            } else {
+                // On a title or a table sheet: the first control sheet, which is shown. Before there
+                // is one its number is not known: the coil is named like any device.
+                let (target, number, (x, y)) = drop_target(document, index, (at.x, at.y));
+                if sheet.id.is_none() {
                     view_state.goto = Some(SheetId::Control(0));
                 }
+                made = Some((*payload, target, number, x, y));
+            }
+        }
+    }
+    // «Текст» of the palette dropped here: a free text where it is dropped, picked at once.
+    let text_drop = resp
+        .dnd_hover_payload::<TextPayload>()
+        .and_then(|_| resp.dnd_release_payload::<TextPayload>());
+    if text_drop.is_some() {
+        let at = ui.input(|i| i.pointer.interact_pos()).map(page_at);
+        match (sheet.id, at, app.doc.as_mut()) {
+            (Some(target), Some(at), Some(doc)) => {
+                let made =
+                    doc.edit_panel_layout(None, |l| l.add_text(target, at.x, at.y, tr("Текст")));
+                match made {
+                    Some(id) => {
+                        view_state.text = Some(id);
+                        view_state.selected = None;
+                        view_state.label = None;
+                    }
+                    None => view_state.problem = Some(tr("Слишком много надписей").to_owned()),
+                }
+            }
+            _ => {
+                view_state.problem = Some(
+                    tr("Текст ставится на лист схемы, не на титульный лист и не на таблицу")
+                        .to_owned(),
+                );
             }
         }
     }
@@ -1054,8 +947,22 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
         if let Some(p) = resp.interact_pointer_pos().map(page_at) {
             if let Some((target, zone)) = ref_at(sheet, p) {
                 jump = Some((target.map_or(index, |n| n.saturating_sub(1)), zone));
+            } else if let Some(id) = label_at(sheet, p)
+                .and_then(crab_core::text_of_key)
+                .filter(|_| !shift_held)
+            {
+                // A free text: its properties are on the right.
+                view_state.text = Some(id);
+                view_state.selected = None;
+                view_state.label = None;
+                view_state.group = Default::default();
+                view_state.wire = None;
             } else if let Some(key) = label_at(sheet, p).filter(|_| shift_held) {
-                // A text is picked (with Shift held): its properties (turn, size) are shown at the right.
+                // A text is clicked with Shift held: a small window by it has its properties
+                // (turn, size). With Shift held it is dragged to move it.
+                if let Some(r) = label_rect_at(sheet, p) {
+                    view_state.label_anchor = (r.min.x, r.max.y);
+                }
                 let size = sheet
                     .items
                     .iter()
@@ -1069,10 +976,13 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                 view_state.label = Some((key.to_owned(), size));
                 view_state.selected = None;
             } else {
+                view_state.label = None;
+                view_state.text = None;
                 // A part (`K1/coil`) selects its device.
                 select = symbol_at(sheet, p)
                     .and_then(|i| i.device())
                     .map(|d| crab_core::split_part(d).0.to_owned());
+                view_state.group = Default::default();
                 // Else a click on a wire picks it.
                 view_state.wire = if select.is_none() {
                     wire_any_at(sheet, p, tolerance)
@@ -1082,7 +992,64 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             }
         }
     }
-    if resp.double_clicked() {
+    // The cell «Наименование» of the title block: a double click edits the caption of the sheet.
+    let (cx, cy, cw, ch) = document.page.title_cell();
+    let title_cell = Rect::from_min_size(egui::pos2(cx, cy), Vec2::new(cw, ch));
+    let in_title = |pos: Pos2| title_cell.contains(page_at(pos));
+    if let Some(id) = sheet.id {
+        if resp.hover_pos().is_some_and(in_title) {
+            let screen = Rect::from_min_size(
+                origin + title_cell.min.to_vec2() * scale,
+                title_cell.size() * scale,
+            );
+            painter.rect_stroke(
+                screen,
+                2.0,
+                egui::Stroke::new(1.0, accent),
+                egui::StrokeKind::Inside,
+            );
+            resp.clone()
+                .on_hover_text(tr("Двойной щелчок — изменить наименование листа"));
+        }
+        if resp.double_clicked() && resp.interact_pointer_pos().is_some_and(in_title) {
+            let text = app
+                .doc
+                .as_ref()
+                .and_then(|d| d.project.panel_layout.caption(id))
+                .unwrap_or(&sheet.title)
+                .to_owned();
+            view_state.caption_edit = Some((id, text));
+        }
+    }
+    if let Some((id, text)) = view_state
+        .caption_edit
+        .as_mut()
+        .filter(|(e, _)| Some(*e) == sheet.id)
+    {
+        let id = *id;
+        let screen = Rect::from_min_size(
+            origin + title_cell.min.to_vec2() * scale,
+            title_cell.size() * scale,
+        );
+        let field = ui.put(
+            screen.shrink(2.0),
+            egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER),
+        );
+        if !field.has_focus() && !field.lost_focus() {
+            field.request_focus();
+        }
+        let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if field.lost_focus() || cancel {
+            let text = text.trim().to_owned();
+            view_state.caption_edit = None;
+            if let (false, Some(doc)) = (cancel, app.doc.as_mut()) {
+                if doc.project.panel_layout.caption(id).unwrap_or("") != text {
+                    doc.edit_panel_layout(None, |l| l.set_caption(id, &text));
+                }
+            }
+        }
+    }
+    if resp.double_clicked() && !resp.interact_pointer_pos().is_some_and(in_title) {
         if let Some((key, _)) = resp
             .interact_pointer_pos()
             .and_then(|pos| bend_at(sheet, page_at(pos), tolerance))
@@ -1090,10 +1057,129 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             layout_edit = Some(LayoutEdit::ResetBend {
                 key: key.to_owned(),
             });
+        } else if let Some((key, start, _)) = resp
+            .interact_pointer_pos()
+            .and_then(|pos| jog_at(sheet, page_at(pos), tolerance))
+        {
+            // A double click puts the wire back: both of its ends.
+            layout_edit = Some(LayoutEdit::Jog {
+                key: key.to_owned(),
+                start,
+                both: true,
+                x: None,
+            });
+        } else if let Some(device) = resp
+            .interact_pointer_pos()
+            .and_then(|pos| symbol_at(sheet, page_at(pos)))
+            .and_then(|item| item.device())
+        {
+            // A double click on a module opens the element it is made from (the window checks
+            // that the device is a module).
+            view_state.edit_element_of = Some(device.to_owned());
         }
     }
     // The symbols of the selected device are framed.
-    let accent = app.theme.palette.accent;
+    // The group picked by a frame is framed, its wires drawn thick; Delete removes it.
+    let (group_devices, group_wires) = view_state.group.clone();
+    if !group_devices.is_empty() || !group_wires.is_empty() {
+        for item in &sheet.items {
+            match &item.kind {
+                ItemKind::Symbol { device, .. }
+                    if group_devices
+                        .iter()
+                        .any(|d| d == crab_core::split_part(device).0) =>
+                {
+                    if let Some(r) = item_bounds(sheet, item) {
+                        let r = Rect::from_min_max(
+                            view.at((r.min.x, r.min.y)),
+                            view.at((r.max.x, r.max.y)),
+                        )
+                        .expand(3.0);
+                        painter.rect_stroke(
+                            r,
+                            2.0,
+                            Stroke::new(1.5, accent),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                }
+                ItemKind::Wire { key, .. } if group_wires.contains(key) => {
+                    for &o in &item.ops {
+                        if let Some(Op::Line { points, .. }) = sheet.ops.get(o) {
+                            let pts: Vec<Pos2> = points.iter().map(|&p| view.at(p)).collect();
+                            painter.add(egui::Shape::line(pts, Stroke::new(3.0, accent)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !ui.ctx().text_edit_focused() {
+            delete_group = Some((group_devices, group_wires));
+        }
+    } else if let (Some(id), false) = (view_state.text, ui.ctx().text_edit_focused()) {
+        if let Some(r) = sheet
+            .items
+            .iter()
+            .find(|i| matches!(&i.kind, ItemKind::Label { key } if crab_core::text_of_key(key) == Some(id)))
+            .and_then(|i| item_bounds(sheet, i))
+        {
+            let screen = Rect::from_min_max(view.at((r.min.x, r.min.y)), view.at((r.max.x, r.max.y)));
+            painter.rect_stroke(screen.expand(3.0), 2.0, Stroke::new(1.5, accent), egui::StrokeKind::Outside);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+            if let Some(doc) = app.doc.as_mut() {
+                doc.edit_panel_layout(None, |l| l.remove_text(id));
+            }
+            view_state.text = None;
+        }
+    } else if view_state.wire.is_none() && !ui.ctx().text_edit_focused() {
+        // Delete takes away the device that is picked.
+        if let Some(id) = view_state.selected.clone() {
+            if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+                delete_group = Some((vec![id], Vec::new()));
+            }
+        }
+    }
+    if !ui.ctx().text_edit_focused() {
+        let (dx, dy, fast) = ui.input(|i| {
+            let step = |minus: egui::Key, plus: egui::Key| {
+                f32::from(i.key_pressed(plus)) - f32::from(i.key_pressed(minus))
+            };
+            (
+                step(egui::Key::ArrowLeft, egui::Key::ArrowRight),
+                step(egui::Key::ArrowUp, egui::Key::ArrowDown),
+                i.modifiers.shift,
+            )
+        });
+        if dx != 0.0 || dy != 0.0 {
+            let owners: Vec<String> = if view_state.group.0.is_empty() {
+                view_state.selected.iter().cloned().collect()
+            } else {
+                view_state.group.0.clone()
+            };
+            // A coil picked by itself moves alone.
+            let coil_only = view_state.coil && view_state.group.0.is_empty();
+            let mut keys: Vec<String> = sheet
+                .items
+                .iter()
+                .filter_map(|item| {
+                    let (device, key) = movable(item)?;
+                    let (owner, part) = crab_core::split_part(device);
+                    let picked = owners.iter().any(|o| o == owner)
+                        && (!coil_only || part == Some(crab_core::COIL))
+                        && part != Some("table");
+                    picked.then_some(key)
+                })
+                .collect();
+            // A picked free text moves the same way.
+            keys.extend(view_state.text.map(crab_core::text_key));
+            if !keys.is_empty() {
+                let step = if fast { 50.0 } else { 5.0 };
+                nudge = Some((keys, (dx * step, dy * step)));
+            }
+        }
+    }
     // The picked wire is drawn thick, with the buttons «Удалить» and «Превратить в ссылку».
     if let Some(key) = view_state.wire.clone() {
         let mut here = false;
@@ -1113,6 +1199,10 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                 .doc
                 .as_ref()
                 .is_some_and(|d| d.project.panel_layout.is_broken(&key));
+            let unnumbered = app
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.project.panel.wire_numbers.get(&key) == Some(&0));
             egui::Area::new(ui.make_persistent_id("panel_wire_bar"))
                 .fixed_pos(area.left_top() + Vec2::new(8.0, 8.0))
                 .show(ui.ctx(), |ui| {
@@ -1129,6 +1219,14 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                             };
                             if ui.button(title).clicked() {
                                 wire_break = Some((key.clone(), !broken));
+                            }
+                            let number_title = if unnumbered {
+                                tr("Нумеровать")
+                            } else {
+                                tr("Не нумеровать")
+                            };
+                            if ui.button(number_title).clicked() {
+                                wire_unnumber = Some((key.clone(), !unnumbered));
                             }
                         });
                     });
@@ -1196,6 +1294,62 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             view_state.selected = Some(id);
             view_state.coil = false;
             view_state.label = None;
+            view_state.text = None;
+        }
+    }
+    // The window of the picked text: turn by 90° in one click, the size of the font, back to
+    // the drawn place and look.
+    if let (Some((key, drawn)), Some(doc)) = (view_state.label.clone(), app.doc.as_mut()) {
+        let anchor = view.at(view_state.label_anchor) + Vec2::new(0.0, 6.0);
+        let mut close = false;
+        egui::Area::new(ui.make_persistent_id("panel_label_window"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    let (vertical, size) = doc.project.panel_layout.label_style(&key);
+                    let mut size_now = if size > 0.0 { size } else { drawn };
+                    let mut vertical_now = vertical;
+                    let mut changed = false;
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Повернуть на 90°")).clicked() {
+                            vertical_now = !vertical;
+                            changed = true;
+                        }
+                        ui.label(tr("Размер шрифта"));
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut size_now)
+                                    .range(4.0..=80.0)
+                                    .speed(0.5),
+                            )
+                            .changed();
+                        if ui.small_button("×").clicked() {
+                            close = true;
+                        }
+                    });
+                    if changed {
+                        let stored = if (size_now - drawn).abs() < 0.5 {
+                            0.0
+                        } else {
+                            size_now
+                        };
+                        doc.edit_panel_layout(Some(format!("style:{key}")), |l| {
+                            l.set_label_style(&key, vertical_now, stored);
+                        });
+                    }
+                    let (dx, dy) = doc.project.panel_layout.shift(&key);
+                    let moved = dx != 0.0 || dy != 0.0 || vertical_now || size_now != drawn;
+                    if ui
+                        .add_enabled(moved, egui::Button::new(tr("Вернуть положение и вид")))
+                        .clicked()
+                    {
+                        doc.edit_panel_layout(None, |l| l.clear_symbol(&key));
+                    }
+                });
+            });
+        if close {
+            view_state.label = None;
         }
     }
     if let (Some(edit), Some(doc)) = (layout_edit, app.doc.as_mut()) {
@@ -1228,6 +1382,16 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                 Ok(())
             });
         }
+        if let Some((device, parent)) = feed_edit {
+            match doc.edit_panel(None, |p| p.feed_from(&device, parent.as_deref())) {
+                Ok(()) => {
+                    // The device goes under its new place by itself.
+                    doc.edit_panel_layout(None, |l| l.clear_symbol(&symbol_key("power", &device)));
+                    app.panel_view.problem = None;
+                }
+                Err(message) => app.panel_view.problem = Some(message),
+            }
+        }
         if let Some(key) = remove_link {
             let _ = doc.edit_panel::<(), ()>(None, |p| {
                 p.links.retain(|l| l.key() != key);
@@ -1246,15 +1410,61 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             doc.edit_panel_layout(None, |l| l.set_broken(&key, false));
             app.panel_view.wire = None;
         }
+        if let Some((keys, (dx, dy))) = nudge {
+            doc.edit_panel_layout(Some("nudge".to_owned()), |l| {
+                for key in &keys {
+                    let (x, y) = l.shift(key);
+                    l.set_shift(key, x + dx, y + dy);
+                }
+            });
+        }
+        if let Some((devices, wires)) = delete_group {
+            let _ = doc.edit_panel::<(), ()>(None, |p| {
+                for key in &wires {
+                    crab_schematic::edit::delete_wire(p, key);
+                }
+                for id in &devices {
+                    p.remove(id);
+                }
+                Ok(())
+            });
+            app.panel_view.group = Default::default();
+            app.panel_view.selected = None;
+            app.panel_view.wire = None;
+        }
         if let Some((key, broken)) = wire_break {
             doc.edit_panel_layout(None, |l| l.set_broken(&key, broken));
+        }
+        if let Some((key, off)) = wire_unnumber {
+            // `0` keeps the wire out of the numbering; taking it away gives the wire a number.
+            let _ = doc.edit_panel::<_, ()>(None, |p| {
+                if off {
+                    p.wire_numbers.insert(key.clone(), 0);
+                } else {
+                    p.wire_numbers.remove(&key);
+                }
+                Ok(())
+            });
         }
         if let Some(id) = unplace {
             doc.edit_panel_layout(None, |l| l.unplace(&id));
         }
+        if let Some(on) = add_line {
+            match doc.edit_panel(None, |p| p.add_line(&on)) {
+                Ok(id) => {
+                    app.panel_view.selected = Some(id);
+                    app.panel_view.coil = false;
+                    app.panel_view.problem = None;
+                }
+                Err(message) => app.panel_view.problem = Some(message),
+            }
+        }
         if let Some((payload, on, number, x, y)) = made {
+            let elements = app.panel_view.elements.clone();
             let id = doc
-                .edit_panel_project::<_, ()>(None, |p| Ok(drop_new(p, payload, on, number, (x, y))))
+                .edit_panel_project::<_, ()>(None, |p| {
+                    Ok(drop_new(p, &elements, payload, on, number, (x, y)))
+                })
                 .unwrap_or_default();
             app.panel_view.selected = Some(id);
             app.panel_view.coil = payload.part == crab_schematic::PalettePart::Coil;
@@ -1264,10 +1474,19 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             doc.edit_panel_layout(None, |l| l.place(&id, target, x, y));
             // A coil put on another sheet is offered its designation by that sheet.
             let (owner, part) = crab_core::split_part(&id);
-            if part == Some(crab_core::COIL) {
+            let by_sheet = part.is_none()
+                && doc
+                    .project
+                    .panel
+                    .device(owner)
+                    .is_some_and(|d| named_by_sheet(d.kind));
+            if part == Some(crab_core::COIL) || by_sheet {
                 let kind = doc.project.panel.device(owner).map(|d| d.kind);
                 app.panel_view.rename_offer = match (kind, number) {
-                    (Some(kind @ (DeviceKind::Contactor | DeviceKind::Relay)), Some(number)) => {
+                    (Some(kind), Some(number))
+                        if named_by_sheet(kind)
+                            || matches!(kind, DeviceKind::Contactor | DeviceKind::Relay) =>
+                    {
                         sheet_name_offer(owner, kind, &doc.project.panel, number)
                             .map(|new| (owner.to_owned(), new, doc.panel_revision))
                     }
@@ -1292,11 +1511,32 @@ fn apply_layout_edit(doc: &mut crate::doc::Doc, edit: LayoutEdit) {
         LayoutEdit::Bend { key, y } => {
             doc.edit_panel_layout(Some(format!("bend:{key}")), |l| l.set_bend(&key, Some(y)));
         }
+        LayoutEdit::Jog {
+            key,
+            start,
+            both,
+            x,
+        } => {
+            doc.edit_panel_layout(Some(format!("jog:{key}:{start}:{both}")), |l| {
+                l.set_jog(&key, start, x);
+                if both {
+                    l.set_jog(&key, !start, x);
+                }
+            });
+        }
         LayoutEdit::ResetBend { key } => {
             doc.edit_panel_layout(None, |l| l.set_bend(&key, None));
         }
-        LayoutEdit::BusTo { index, to } => {
-            doc.edit_panel_layout(Some(format!("busto:{index}")), |l| l.set_bus_to(index, to));
+        LayoutEdit::BusTo { index, k, to } => {
+            doc.edit_panel_layout(Some(format!("busto:{index}:{k:?}")), |l| match k {
+                Some(k) => l.set_bus_line_to(index, k, to),
+                None => l.set_bus_to(index, to),
+            });
+        }
+        LayoutEdit::LineTo { device, to } => {
+            doc.edit_panel_layout(Some(format!("lineto:{device}")), |l| {
+                l.set_line_to(&device, to);
+            });
         }
         LayoutEdit::End => doc.end_edit(),
     }
@@ -1328,84 +1568,18 @@ fn start_pdf(
     rx
 }
 
-/// The buttons of the shown sheet: its caption, a new free sheet, removing a free sheet.
+/// The buttons of the shown sheet: a new free sheet, removing a free sheet.
 fn sheet_controls(
     view: &mut PanelView,
     doc: &mut Option<crate::doc::Doc>,
     ui: &mut Ui,
     shown: Option<SheetId>,
-    title: Option<&String>,
     free_count: usize,
 ) {
     let Some(doc) = doc else {
         return;
     };
-    // A coil moved to another sheet: the offer to give it that sheet's designation.
-    if let Some((old, new, revision)) = view.rename_offer.clone() {
-        // Any later change of the panel (an undo, another edit, another project) takes it back:
-        // the coil may no longer stand on that sheet, or the name may be taken.
-        if doc.panel_revision != revision || doc.project.panel.device(&old).is_none() {
-            view.rename_offer = None;
-        } else {
-            let sheet = new
-                .get(1..)
-                .and_then(|s| s.split_once('.'))
-                .map_or_else(String::new, |(n, _)| n.to_owned());
-            ui.horizontal(|ui| {
-                ui.label(crate::i18n::fmt(
-                    tr("Катушка перенесена на лист {0}. Переименовать -{1} в -{2}?"),
-                    &[&sheet, &old, &new],
-                ));
-                if ui.button(tr("Переименовать")).clicked() {
-                    match doc.edit_panel_project(None, |p| crab_core::rename_device(p, &old, &new))
-                    {
-                        Ok(()) => {
-                            view.selected = Some(new.clone());
-                            view.problem = None;
-                        }
-                        Err(message) => view.problem = Some(message),
-                    }
-                    view.rename_offer = None;
-                }
-                if ui.button(tr("Оставить")).clicked() {
-                    view.rename_offer = None;
-                }
-            });
-        }
-    }
-    if let Some(id) = shown {
-        let editing = view.caption_edit.as_ref().is_some_and(|(e, _)| *e == id);
-        if !editing {
-            let text = doc
-                .project
-                .panel_layout
-                .caption(id)
-                .unwrap_or("")
-                .to_owned();
-            view.caption_edit = Some((id, text));
-        }
-        if let Some((_, text)) = &mut view.caption_edit {
-            let hint = title.map_or("", |t| t.as_str());
-            let response = ui.add(
-                egui::TextEdit::singleline(text)
-                    .hint_text(hint)
-                    .desired_width(160.0),
-            );
-            response.clone().on_hover_text(tr(
-                "Подпись листа: идёт в основную надпись и в содержание; пусто — подпись по умолчанию",
-            ));
-            if response.lost_focus() {
-                let text = text.clone();
-                if doc.project.panel_layout.caption(id).unwrap_or("") != text.trim() {
-                    doc.edit_panel_layout(None, |l| l.set_caption(id, &text));
-                }
-            }
-        }
-    }
-    if ui
-        .button("+")
-        .on_hover_text(tr("Добавить свободный лист"))
-        .clicked()
+    if crate::md::icon_button(ui, Icon::Add, tr("Добавить свободный лист"), true, false).clicked()
     {
         let id = SheetId::Free(free_count);
         let caption = format!("{} {}", tr("Схема"), free_count + 1);
@@ -1414,8 +1588,7 @@ fn sheet_controls(
         view.caption_edit = None;
     }
     if let Some(SheetId::Free(k)) = shown {
-        if ui
-            .button(tr("Удалить лист"))
+        if crate::md::icon_button(ui, Icon::Delete, tr("Удалить лист"), true, false)
             .on_hover_text(tr(
                 "Удалить этот свободный лист; устройства с него вернутся в дерево, следующие листы сдвинутся",
             ))
@@ -1427,122 +1600,162 @@ fn sheet_controls(
     }
 }
 
-/// Above the sheet: the sheets, the language and the format.
-fn toolbar(app: &mut EditorApp, ui: &mut Ui) {
+/// The titles and ids of the sheets of the cached document.
+fn sheet_list(app: &EditorApp) -> (Vec<String>, Vec<Option<SheetId>>) {
     let Some(cache) = &app.panel_view.cache else {
-        return;
+        return (Vec::new(), Vec::new());
     };
-    let titles: Vec<String> = cache.document.as_ref().map_or_else(
-        |_| Vec::new(),
-        |d| d.sheets.iter().map(|s| s.title.clone()).collect(),
-    );
-    let ids: Vec<Option<SheetId>> = cache
-        .document
-        .as_ref()
-        .map_or_else(|_| Vec::new(), |d| d.sheets.iter().map(|s| s.id).collect());
+    cache.document.as_ref().map_or_else(
+        |_| (Vec::new(), Vec::new()),
+        |d| {
+            (
+                d.sheets.iter().map(|s| s.title.clone()).collect(),
+                d.sheets.iter().map(|s| s.id).collect(),
+            )
+        },
+    )
+}
+
+/// The navigation through the sheets (in the toolbar of the window in the «Щит» mode).
+pub fn sheet_nav(app: &mut EditorApp, ui: &mut Ui) {
+    let (titles, ids) = sheet_list(app);
     let free_count = ids
         .iter()
         .filter(|id| matches!(id, Some(SheetId::Free(_))))
         .count();
-    let errors = cache.report.errors().count();
     let view = &mut app.panel_view;
-    ui.horizontal(|ui| {
-        let count = titles.len();
-        if ui
-            .add_enabled(view.sheet > 0, egui::Button::new("◀"))
-            .clicked()
-        {
-            view.sheet -= 1;
-            view.highlight = None;
-        }
-        let shown = titles.get(view.sheet).map_or_else(String::new, |t| {
-            format!("{} / {count}  {t}", view.sheet + 1)
+    let count = titles.len();
+    if crate::md::icon_button(
+        ui,
+        Icon::ChevronLeft,
+        tr("Предыдущий лист"),
+        view.sheet > 0,
+        false,
+    )
+    .clicked()
+    {
+        view.sheet -= 1;
+        view.highlight = None;
+    }
+    let shown = titles.get(view.sheet).map_or_else(String::new, |t| {
+        format!("{} / {count}  {t}", view.sheet + 1)
+    });
+    egui::ComboBox::from_id_salt("panel_sheet")
+        .selected_text(shown)
+        .width(260.0)
+        .show_ui(ui, |ui| {
+            for (i, title) in titles.iter().enumerate() {
+                if ui
+                    .selectable_value(&mut view.sheet, i, format!("{} {title}", i + 1))
+                    .clicked()
+                {
+                    view.highlight = None;
+                }
+            }
         });
-        egui::ComboBox::from_id_salt("panel_sheet")
-            .selected_text(shown)
-            .width(260.0)
-            .show_ui(ui, |ui| {
-                for (i, title) in titles.iter().enumerate() {
-                    if ui
-                        .selectable_value(&mut view.sheet, i, format!("{} {title}", i + 1))
-                        .clicked()
-                    {
-                        view.highlight = None;
+    if crate::md::icon_button(
+        ui,
+        Icon::ChevronRight,
+        tr("Следующий лист"),
+        view.sheet + 1 < count,
+        false,
+    )
+    .clicked()
+    {
+        view.sheet += 1;
+        view.highlight = None;
+    }
+    // A new free sheet and removing the shown free sheet.
+    let shown = ids.get(view.sheet).copied().flatten();
+    sheet_controls(view, &mut app.doc, ui, shown, free_count);
+}
+
+/// The properties of the schema (nothing selected): the language, the format, the layout and
+/// the PDF.
+pub fn sheet_settings(app: &mut EditorApp, ui: &mut Ui) {
+    let (titles, _) = sheet_list(app);
+    let Some(cache) = &app.panel_view.cache else {
+        return;
+    };
+    let errors = cache.report.errors().count();
+    let count = titles.len();
+    let view = &mut app.panel_view;
+    egui::Grid::new("panel_sheet_settings")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            ui.label(tr("Язык"));
+            ui.horizontal(|ui| {
+                let mut lang = view.language();
+                ui.selectable_value(&mut lang, Lang::Ru, "RU");
+                ui.selectable_value(&mut lang, Lang::En, "EN");
+                if lang != view.language() {
+                    view.lang = Some(lang);
+                }
+            });
+            ui.end_row();
+            ui.label(tr("Формат"));
+            ui.horizontal(|ui| {
+                let before = view.format;
+                ui.selectable_value(&mut view.format, Format::A3, "A3");
+                ui.selectable_value(&mut view.format, Format::A4, "A4");
+                if view.format != before {
+                    // The chosen size is kept with the project.
+                    let code = if view.format == Format::A4 { "a4" } else { "" };
+                    if let Some(doc) = &mut app.doc {
+                        doc.edit_panel_layout(None, |l| l.format = code.to_owned());
                     }
                 }
             });
-        if ui
-            .add_enabled(view.sheet + 1 < count, egui::Button::new("▶"))
-            .clicked()
-        {
-            view.sheet += 1;
-            view.highlight = None;
-        }
-        sheet_controls(view, &mut app.doc, ui, ids.get(view.sheet).copied().flatten(), titles.get(view.sheet), free_count);
-        ui.separator();
-        let mut lang = view.language();
-        ui.selectable_value(&mut lang, Lang::Ru, "RU");
-        ui.selectable_value(&mut lang, Lang::En, "EN");
-        if lang != view.language() {
-            view.lang = Some(lang);
-        }
-        ui.separator();
-        ui.selectable_value(&mut view.format, Format::A3, "A3");
-        ui.selectable_value(&mut view.format, Format::A4, "A4");
-        ui.separator();
-        if let Some(doc) = &mut app.doc {
-            let mine = view
-                .selected
-                .as_ref()
-                .map(|id| (symbol_key("power", id), symbol_key("control", id)));
-            let has_mine = mine.as_ref().is_some_and(|(a, b)| {
-                doc.project.panel_layout.symbols.contains_key(a)
-                    || doc.project.panel_layout.symbols.contains_key(b)
-            });
-            if ui
-                .add_enabled(has_mine, egui::Button::new(tr("Сбросить положение")))
-                .on_hover_text(tr("Вернуть выбранному устройству автоматическое положение"))
-                .clicked()
-            {
-                if let Some((a, b)) = mine {
-                    doc.edit_panel_layout(None, |l| {
-                        l.clear_symbol(&a);
-                        l.clear_symbol(&b);
-                    });
-                }
-            }
-            let layout = &doc.project.panel_layout;
-            let any = !layout.symbols.is_empty()
-                || !layout.wires.is_empty()
-                || !layout.bus_to.is_empty()
-                || !layout.placed.is_empty();
-            if view.confirm_reset {
-                ui.label(tr("Убрать всё, что расставлено вручную?"));
-                if ui.button(tr("Да, разложить")).clicked() {
+            ui.end_row();
+        });
+    ui.add_space(6.0);
+    if let Some(doc) = &mut app.doc {
+        let layout = &doc.project.panel_layout;
+        let any = !layout.symbols.is_empty()
+            || !layout.wires.is_empty()
+            || !layout.bus_to.is_empty()
+            || !layout.placed.is_empty();
+        if view.confirm_reset {
+            ui.label(tr("Убрать всё, что расставлено вручную?"));
+            ui.horizontal(|ui| {
+                if crate::md::filled(ui, tr("Да, разложить")).clicked() {
                     doc.edit_panel_layout(None, |l| {
                         l.clear_all();
                         l.placed.clear();
                     });
                     view.confirm_reset = false;
                 }
-                if ui.button(tr("Отмена")).clicked() {
+                if crate::md::text(ui, tr("Отмена")).clicked() {
                     view.confirm_reset = false;
                 }
-            } else if ui
-                .add_enabled(any, egui::Button::new(tr("Разложить заново всё")))
-                .on_hover_text(tr(
-                    "Вернуть все символы и провода на автоматические места и убрать с листов то, что положено вручную (подписи листов остаются)",
-                ))
-                .clicked()
-            {
-                view.confirm_reset = true;
-            }
-            ui.separator();
+            });
+        } else if crate::md::button(
+            ui,
+            crate::md::Kind::Tonal,
+            None,
+            tr("Разложить заново всё"),
+            any,
+        )
+        .on_hover_text(tr(
+            "Вернуть все символы и провода на автоматические места и убрать с листов то, что положено вручную (подписи листов остаются)",
+        ))
+        .clicked()
+        {
+            view.confirm_reset = true;
         }
-        let busy = view.pdf_job.is_some();
-        if ui
-            .add_enabled(!busy && count > 0, egui::Button::new(tr("Собрать PDF")))
-            .clicked()
+    }
+    ui.add_space(6.0);
+    let busy = view.pdf_job.is_some();
+    ui.horizontal(|ui| {
+        if crate::md::button(
+            ui,
+            crate::md::Kind::Filled,
+            Some(Icon::Download),
+            tr("Собрать PDF"),
+            !busy && count > 0,
+        )
+        .clicked()
         {
             if let Some(doc) = &app.doc {
                 view.pdf_result = None;
@@ -1556,38 +1769,85 @@ fn toolbar(app: &mut EditorApp, ui: &mut Ui) {
         }
         if busy {
             ui.spinner();
-            use std::sync::mpsc::TryRecvError;
-            match view.pdf_job.as_ref().map(|j| j.try_recv()) {
-                Some(Ok(done)) => {
-                    view.pdf_result = Some(done);
-                    view.pdf_job = None;
-                }
-                Some(Err(TryRecvError::Disconnected)) => {
-                    view.pdf_result = Some(Err(tr("PDF не собран").to_owned()));
-                    view.pdf_job = None;
-                }
-                _ => {}
-            }
+        }
+    });
+    match &view.pdf_result {
+        Some(Ok(path)) => {
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            ui.label(crate::i18n::fmt(tr("Готово: {0}"), &[&name]))
+                .on_hover_text(path.display().to_string());
+        }
+        Some(Err(e)) => {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+        }
+        None => {}
+    }
+    if errors > 0 {
+        let message = crate::i18n::fmt(tr("Ошибок в щите: {0}"), &[&errors]);
+        ui.colored_label(ui.visuals().warn_fg_color, message);
+    }
+}
+
+/// Polls the PDF job: it runs whether the properties are shown or not.
+fn poll_pdf(app: &mut EditorApp, ui: &Ui) {
+    use std::sync::mpsc::TryRecvError;
+    let view = &mut app.panel_view;
+    match view.pdf_job.as_ref().map(|j| j.try_recv()) {
+        Some(Ok(done)) => {
+            view.pdf_result = Some(done);
+            view.pdf_job = None;
+        }
+        Some(Err(TryRecvError::Disconnected)) => {
+            view.pdf_result = Some(Err(tr("PDF не собран").to_owned()));
+            view.pdf_job = None;
+        }
+        Some(Err(TryRecvError::Empty)) => {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(200));
         }
-        match &view.pdf_result {
-            Some(Ok(path)) => {
-                let name = path
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                ui.label(crate::i18n::fmt(tr("Готово: {0}"), &[&name]))
-                    .on_hover_text(path.display().to_string());
+        None => {}
+    }
+}
+
+/// The offer to rename a coil moved to another sheet, above the sheet while it stands.
+fn rename_offer(app: &mut EditorApp, ui: &mut Ui) {
+    let Some((old, new, revision)) = app.panel_view.rename_offer.clone() else {
+        return;
+    };
+    let Some(doc) = &mut app.doc else {
+        return;
+    };
+    let view = &mut app.panel_view;
+    // Any later change of the panel (an undo, another edit, another project) takes it back:
+    // the coil may no longer stand on that sheet, or the name may be taken.
+    if doc.panel_revision != revision || doc.project.panel.device(&old).is_none() {
+        view.rename_offer = None;
+        return;
+    }
+    let sheet = new
+        .get(1..)
+        .and_then(|s| s.split_once('.'))
+        .map_or_else(String::new, |(n, _)| n.to_owned());
+    ui.horizontal(|ui| {
+        ui.label(crate::i18n::fmt(
+            tr("Катушка перенесена на лист {0}. Переименовать -{1} в -{2}?"),
+            &[&sheet, &old, &new],
+        ));
+        if crate::md::filled(ui, tr("Переименовать")).clicked() {
+            match doc.edit_panel_project(None, |p| crab_core::rename_device(p, &old, &new)) {
+                Ok(()) => {
+                    view.selected = Some(new.clone());
+                    view.problem = None;
+                }
+                Err(message) => view.problem = Some(message),
             }
-            Some(Err(e)) => {
-                ui.colored_label(ui.visuals().warn_fg_color, e);
-            }
-            None => {}
+            view.rename_offer = None;
         }
-        if errors > 0 {
-            ui.separator();
-            let message = crate::i18n::fmt(tr("Ошибок в щите: {0}"), &[&errors]);
-            ui.colored_label(ui.visuals().warn_fg_color, message);
+        if crate::md::text(ui, tr("Оставить")).clicked() {
+            view.rename_offer = None;
         }
     });
+    ui.separator();
 }

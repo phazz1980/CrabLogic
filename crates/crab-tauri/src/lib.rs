@@ -1,0 +1,474 @@
+//! Tauri shell of CrabLogic: commands for the front end over the shared project model and the
+//! AI command set. The front end is in `ui/`.
+
+mod buses;
+mod jobs;
+mod libview;
+mod network;
+mod newproject;
+mod panel;
+mod preview;
+mod recent;
+mod scheme;
+mod sim;
+mod state;
+mod view;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use serde_json::{json, Value};
+use tauri::{AppHandle, State};
+
+use crate::jobs::{Jobs, Kind, PortItem};
+use crate::newproject::{CreateArgs, NewProjectOptions};
+use crate::panel::{HitJson, PaletteGroupJson, PanelSheet, PanelSheets};
+use crate::sim::{Action as SimAction, SimFrame, SimHandle};
+use crate::state::{AppState, PanelEdit, SheetEdit, Status, Tree};
+use crate::view::{BlockInfo, LogicView};
+
+type Shared<'a> = State<'a, Mutex<AppState>>;
+
+/// Locks the state; a poisoned lock means an earlier command panicked, so the user is told to
+/// reopen the project.
+fn lock(state: &Mutex<AppState>) -> Result<MutexGuard<'_, AppState>, String> {
+    state
+        .lock()
+        .map_err(|_| "Внутренняя ошибка: перезапустите программу".to_owned())
+}
+
+/// Opens the web page of the project in the system browser, for viewing only; the address.
+#[tauri::command]
+fn open_web_preview(app: tauri::AppHandle) -> Result<String, String> {
+    let url = preview::url(&app)?;
+    preview::open(&url)?;
+    Ok(url)
+}
+
+#[tauri::command]
+fn open_project(state: Shared<'_>, path: String) -> Result<Status, String> {
+    let mut app = lock(&state)?;
+    app.open(&PathBuf::from(path))?;
+    remember(&app);
+    Ok(app.status())
+}
+
+/// Asks for a project with the system dialog; `None` when cancelled. An old-format project is
+/// chosen by its `project.toml` and opened by its folder.
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn pick_project_file() -> Option<String> {
+    use crab_core::project::{is_project_file, LEGACY_PROJECT_EXT, PROJECT_EXT};
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Открыть проект")
+        .add_filter("Проект CrabLogic", &[PROJECT_EXT, LEGACY_PROJECT_EXT])
+        .add_filter("Проект старого формата (project.toml)", &["toml"])
+        .pick_file()
+        .await?;
+    let path = file.path().to_path_buf();
+    let path = match path.parent() {
+        Some(dir) if !is_project_file(&path) => dir.to_path_buf(),
+        _ => path,
+    };
+    Some(path.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn pick_project_file() -> Option<String> {
+    None
+}
+
+#[tauri::command]
+fn save_project(state: Shared<'_>) -> Result<Status, String> {
+    let mut app = lock(&state)?;
+    app.save()?;
+    Ok(app.status())
+}
+
+#[tauri::command]
+fn save_project_as(state: Shared<'_>, path: String) -> Result<Status, String> {
+    let mut app = lock(&state)?;
+    app.save_as(&PathBuf::from(path))?;
+    remember(&app);
+    Ok(app.status())
+}
+
+#[tauri::command]
+fn undo(state: Shared<'_>) -> Result<Status, String> {
+    let mut app = lock(&state)?;
+    app.undo();
+    Ok(app.status())
+}
+
+#[tauri::command]
+fn redo(state: Shared<'_>) -> Result<Status, String> {
+    let mut app = lock(&state)?;
+    app.redo();
+    Ok(app.status())
+}
+
+#[tauri::command]
+fn status(state: Shared<'_>) -> Result<Status, String> {
+    Ok(lock(&state)?.status())
+}
+
+#[tauri::command]
+fn project_tree(state: Shared<'_>) -> Result<Tree, String> {
+    lock(&state)?.tree()
+}
+
+#[tauri::command]
+fn run_command(state: Shared<'_>, name: String, args: Value) -> Result<Value, String> {
+    lock(&state)?.run(&name, &args)
+}
+
+/// Changes an array or a structure (specs/tauri-ui/left-panel.md, stage 2).
+#[tauri::command]
+fn data_edit(state: Shared<'_>, edit: state::DataEdit) -> Result<Option<String>, String> {
+    lock(&state)?.data_edit(&edit)
+}
+
+/// Turns a network service on or off, or adds an MQTT topic (left panel, «Сеть»).
+#[tauri::command]
+fn service_edit(state: Shared<'_>, edit: network::ServiceEdit) -> Result<(), String> {
+    lock(&state)?.service_edit(&edit)
+}
+
+/// Changes UARTs, Modbus and radio blocks (left panel, stages 4 and 5).
+#[tauri::command]
+fn bus_edit(state: Shared<'_>, edit: buses::BusEdit) -> Result<(), String> {
+    lock(&state)?.bus_edit(&edit)
+}
+
+/// Saves a block of «Блоки проекта» into the user library.
+#[tauri::command]
+fn project_block_save(state: Shared<'_>, kind: String) -> Result<(), String> {
+    lock(&state)?.save_project_block(&kind)
+}
+
+#[tauri::command]
+fn logic_view(state: Shared<'_>) -> Result<LogicView, String> {
+    lock(&state)?.logic_view()
+}
+
+#[tauri::command]
+fn block_info(state: Shared<'_>, id: String) -> Result<BlockInfo, String> {
+    lock(&state)?.block_info(&id)
+}
+
+/// The sheets of the electrical panel: the list with the title sheet first, see `panel.rs`.
+#[tauri::command]
+fn panel_sheets(state: Shared<'_>) -> Result<PanelSheets, String> {
+    lock(&state)?.panel_sheets()
+}
+
+/// One sheet of the electrical panel with its drawing; `index` counts from 0.
+#[tauri::command]
+fn panel_sheet(state: Shared<'_>, index: usize) -> Result<PanelSheet, String> {
+    lock(&state)?.panel_sheet(index)
+}
+
+/// What a mouse press on the sheet `index` grabs at (`x`, `y`) in units of the page, within `tol`
+/// (see `specs/tauri-ui/panel-api.md`). `null` on empty paper.
+#[tauri::command]
+fn panel_hit(
+    state: Shared<'_>,
+    index: usize,
+    x: f32,
+    y: f32,
+    tol: f32,
+) -> Result<Option<HitJson>, String> {
+    lock(&state)?.panel_hit(index, x, y, tol)
+}
+
+/// The palette of the panel: the groups with their entries and pictures.
+#[tauri::command]
+fn panel_palette(state: Shared<'_>) -> Result<Vec<PaletteGroupJson>, String> {
+    lock(&state)?.panel_palette()
+}
+
+/// Drops the palette entry `palette_id` on the sheet `index` at `(x, y)`; returns the new device.
+#[tauri::command]
+fn panel_drop(
+    state: Shared<'_>,
+    palette_id: String,
+    index: usize,
+    x: f32,
+    y: f32,
+) -> Result<Value, String> {
+    let id = lock(&state)?.panel_drop(&palette_id, index, x, y)?;
+    Ok(json!({ "id": id }))
+}
+
+/// A change of the manual layout: `{edit: {kind: "move" | "bend" | "jog" | "reset", key, …}}`.
+#[tauri::command]
+fn panel_layout_edit(state: Shared<'_>, edit: PanelEdit) -> Result<(), String> {
+    lock(&state)?.panel_layout_edit(edit)
+}
+
+/// Deletes the wire `key` of the panel (a hand-drawn one is removed, an automatic one is cut).
+#[tauri::command]
+fn panel_delete_wire(state: Shared<'_>, key: String) -> Result<(), String> {
+    lock(&state)?.panel_delete_wire(&key)
+}
+
+/// Checks the project: the `check` command of the shared set (errors, warnings, order).
+#[tauri::command]
+fn check_project(state: Shared<'_>) -> Result<Value, String> {
+    lock(&state)?.run("check", &json!({}))
+}
+
+/// Builds the modules of the sheets: the `build` command of the shared set.
+#[tauri::command]
+fn build_modules(state: Shared<'_>) -> Result<Value, String> {
+    lock(&state)?.run("build", &json!({}))
+}
+
+/// Choices of the «Новый проект» window: folder, default name, controllers, boards, examples.
+#[tauri::command]
+fn new_project_options(state: Shared<'_>) -> Result<NewProjectOptions, String> {
+    let app = lock(&state)?;
+    Ok(newproject::options(app.library_data(), newproject::now()))
+}
+
+/// Creates a project and opens it. The answer is the state of the open project, or
+/// `{"exists": true, "path", "suggested"}` when the file exists and no answer was given.
+#[tauri::command]
+fn create_project(state: Shared<'_>, args: CreateArgs) -> Result<Value, String> {
+    let mut app = lock(&state)?;
+    // The library is copied: the project is written while the state is borrowed mutably.
+    let lib = app.library_data().clone();
+    let created = newproject::create(&mut app, &lib, args)?.to_json();
+    remember(&app);
+    Ok(created)
+}
+
+#[tauri::command]
+fn list_ports() -> Result<Vec<PortItem>, String> {
+    jobs::list_ports()
+}
+
+/// Uploads the modules in the background; `port` null means the project's port or address, else
+/// the only USB port. Progress comes as `job` events.
+#[tauri::command]
+fn upload(
+    app: AppHandle,
+    state: Shared<'_>,
+    running: State<'_, Jobs>,
+    port: Option<String>,
+    debug: bool,
+) -> Result<Value, String> {
+    let guard = running.begin()?;
+    let project = {
+        let mut s = lock(&state)?;
+        // The upload takes the project file from disk: unsaved edits go there first.
+        if s.status().dirty {
+            s.save()?;
+        }
+        s.project_copy()?
+    };
+    jobs::spawn(app, Kind::Upload, guard, move |_progress| {
+        crab_ai::upload_project(&project, port, debug)
+    });
+    Ok(json!({}))
+}
+
+/// Flashes the Rust master in the background; progress comes as `job` events.
+#[tauri::command]
+fn flash_master(
+    app: AppHandle,
+    state: Shared<'_>,
+    running: State<'_, Jobs>,
+    port: Option<String>,
+) -> Result<Value, String> {
+    let guard = running.begin()?;
+    let project = lock(&state)?.project_copy()?;
+    jobs::spawn(app, Kind::Flash, guard, move |progress| {
+        jobs::flash_master(&project, port.as_deref(), progress)
+    });
+    Ok(json!({}))
+}
+
+/// A change of the logic sheets: name and flags, swap, delete with the blocks.
+#[tauri::command]
+fn sheet_edit(state: Shared<'_>, edit: SheetEdit) -> Result<Status, String> {
+    let mut app = lock(&state)?;
+    app.sheet_edit(&edit)?;
+    Ok(app.status())
+}
+
+/// The block library of the right panel, as in the egui editor.
+#[tauri::command]
+fn library_view(state: Shared<'_>) -> Result<libview::LibraryView, String> {
+    Ok(lock(&state)?.library_view())
+}
+
+/// A change of `user_library/` (folders, blocks); the library is read again after it.
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum UserLibEdit {
+    CreateFolder { parent: String, name: String },
+    RenameFolder { path: String, name: String },
+    DeleteFolder { path: String },
+    DeleteBlock { kind: String },
+    MoveBlock { kind: String, folder: String },
+}
+
+#[tauri::command]
+fn user_library_edit(state: Shared<'_>, edit: UserLibEdit) -> Result<libview::LibraryView, String> {
+    let mut app = lock(&state)?;
+    let dir = app.user_library_dir();
+    let lib = app.library_data();
+    let result = match &edit {
+        UserLibEdit::CreateFolder { parent, name } => libview::create_folder(&dir, parent, name),
+        UserLibEdit::RenameFolder { path, name } => libview::rename_folder(&dir, path, name),
+        UserLibEdit::DeleteFolder { path } => libview::delete_folder(&dir, path),
+        UserLibEdit::DeleteBlock { kind } => libview::delete_block(lib, &dir, kind),
+        UserLibEdit::MoveBlock { kind, folder } => libview::move_block(lib, &dir, kind, folder),
+    };
+    // Read again even after an error: a part of the change may be on disk.
+    app.reload_library();
+    result.map(|()| app.library_view())
+}
+
+/// The running simulation, if any (contract `specs/tauri-ui/sim-api.md`). Its commands are async:
+/// a synchronous Tauri command runs on the window thread, and waiting there for the simulation
+/// thread made the window stutter.
+#[derive(Default)]
+struct SimSlot(Mutex<Option<SimHandle>>);
+
+fn sim_lock(slot: &SimSlot) -> Result<MutexGuard<'_, Option<SimHandle>>, String> {
+    slot.0
+        .lock()
+        .map_err(|_| "Внутренняя ошибка: перезапустите программу".to_owned())
+}
+
+/// Runs `f` on the simulation; an error when it is not started.
+fn with_sim<T>(
+    slot: &SimSlot,
+    f: impl FnOnce(&SimHandle) -> Result<T, String>,
+) -> Result<T, String> {
+    match sim_lock(slot)?.as_ref() {
+        Some(sim) => f(sim),
+        None => Err("симуляция не запущена".to_owned()),
+    }
+}
+
+/// Starts (or restarts) the simulation of the open project; values come as `sim` events.
+#[tauri::command]
+async fn sim_start(
+    app: AppHandle,
+    state: Shared<'_>,
+    slot: State<'_, SimSlot>,
+) -> Result<SimFrame, String> {
+    let (project, lib) = {
+        let s = lock(&state)?;
+        (s.project_copy()?, s.library_data().clone())
+    };
+    // The old thread stops when its handle is dropped.
+    sim_lock(&slot)?.take();
+    let (handle, frame) = SimHandle::start(app, project, lib)?;
+    *sim_lock(&slot)? = Some(handle);
+    Ok(frame)
+}
+
+#[tauri::command]
+async fn sim_stop(slot: State<'_, SimSlot>) -> Result<(), String> {
+    sim_lock(&slot)?.take();
+    Ok(())
+}
+
+#[tauri::command]
+async fn sim_control(
+    slot: State<'_, SimSlot>,
+    action: SimAction,
+    step_ms: Option<u32>,
+) -> Result<(), String> {
+    with_sim(&slot, |sim| sim.control(action, step_ms))
+}
+
+#[tauri::command]
+async fn sim_speed(slot: State<'_, SimSlot>, speed: f64) -> Result<(), String> {
+    with_sim(&slot, |sim| sim.speed(speed))
+}
+
+#[tauri::command]
+async fn sim_set(slot: State<'_, SimSlot>, port: String, value: Value) -> Result<(), String> {
+    with_sim(&slot, |sim| sim.set(port, value))
+}
+
+/// After an edit: the simulation follows the schema when it changed; nothing when it is off.
+#[tauri::command]
+async fn sim_sync(state: Shared<'_>, slot: State<'_, SimSlot>) -> Result<(), String> {
+    let guard = sim_lock(&slot)?;
+    let Some(sim) = guard.as_ref() else {
+        return Ok(());
+    };
+    let project = lock(&state)?.project_copy()?;
+    sim.sync(project)
+}
+
+/// Remembers the open project, to open it again at the next start.
+fn remember(app: &AppState) {
+    if let Some(path) = app.status().path {
+        recent::save_last_project(Path::new(&path));
+    }
+}
+
+/// Starts the application window with the project that was open at closing.
+pub fn run() {
+    let mut state = AppState::new();
+    if let Some(path) = recent::last_project() {
+        // A project that no longer opens: start empty, the user picks another.
+        let _ = state.open(&path);
+    }
+    tauri::Builder::default()
+        .manage(Mutex::new(state))
+        .manage(Jobs::default())
+        .manage(SimSlot::default())
+        .register_uri_scheme_protocol(scheme::SCHEME, scheme::handle)
+        .invoke_handler(tauri::generate_handler![
+            open_web_preview,
+            open_project,
+            pick_project_file,
+            save_project,
+            save_project_as,
+            undo,
+            redo,
+            status,
+            project_tree,
+            run_command,
+            logic_view,
+            project_block_save,
+            data_edit,
+            service_edit,
+            bus_edit,
+            block_info,
+            check_project,
+            panel_sheets,
+            panel_sheet,
+            panel_hit,
+            panel_palette,
+            panel_drop,
+            panel_layout_edit,
+            panel_delete_wire,
+            build_modules,
+            list_ports,
+            upload,
+            flash_master,
+            new_project_options,
+            create_project,
+            sheet_edit,
+            library_view,
+            user_library_edit,
+            sim_start,
+            sim_stop,
+            sim_control,
+            sim_speed,
+            sim_set,
+            sim_sync,
+        ])
+        .run(tauri::generate_context!())
+        .expect("ошибка запуска CrabLogic");
+}

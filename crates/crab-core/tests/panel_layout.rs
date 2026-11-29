@@ -18,6 +18,11 @@ fn panel() -> Panel {
         id: id.into(),
         kind,
         via: String::new(),
+        no_pe: false,
+        names: Vec::new(),
+        main: false,
+        element: String::new(),
+        data: Default::default(),
         rating: String::new(),
         part: String::new(),
         bind: String::new(),
@@ -272,4 +277,38 @@ fn empty_layout_writes_no_file_and_a_layout_of_removed_devices_is_pruned() {
     assert_eq!(again.panel_layout.shift("main:K1"), (5.0, 5.0));
     assert_eq!(again.panel_layout.shift("main:G9"), (0.0, 0.0));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_free_text_is_kept_in_the_layout_and_read_back() {
+    let mut layout = PanelLayout::default();
+    let id = layout
+        .add_text(crab_core::SheetId::Free(0), 101.0, 52.0, "Шкаф 1\nВвод")
+        .unwrap();
+    layout.set_text(id, "Шкаф 1\nВвод", 20.0, true);
+    let text = toml::to_string(&layout).unwrap();
+    let back: PanelLayout = toml::from_str(&text).unwrap();
+    let t = back.text(id).unwrap();
+    assert_eq!((t.x, t.y), (100.0, 50.0));
+    assert_eq!(t.text, "Шкаф 1\nВвод");
+    assert_eq!((t.size, t.bold), (20.0, true));
+    // A layout without texts reads as before.
+    let old: PanelLayout = toml::from_str("format = \"a4\"\n").unwrap();
+    assert!(old.texts.is_empty());
+}
+
+#[test]
+fn removing_a_free_sheet_takes_its_texts_and_moves_the_next_ones() {
+    use crab_core::SheetId::Free;
+    let mut layout = PanelLayout::default();
+    let a = layout.add_text(Free(0), 0.0, 0.0, "a").unwrap();
+    let b = layout.add_text(Free(1), 0.0, 0.0, "b").unwrap();
+    layout.set_shift(&crab_core::text_key(a), 10.0, 10.0);
+    layout.remove_free_sheet(0);
+    assert!(layout.text(a).is_none());
+    assert!(!layout.symbols.contains_key(&crab_core::text_key(a)));
+    assert_eq!(layout.text(b).unwrap().sheet, Free(0));
+    // New texts get a fresh id.
+    let c = layout.add_text(Free(0), 0.0, 0.0, "c").unwrap();
+    assert_ne!(c, b);
 }

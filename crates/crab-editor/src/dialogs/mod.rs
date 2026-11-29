@@ -293,18 +293,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             .fixed_pos(screen.min + egui::vec2(4.0, 4.0))
             .fixed_size(screen.size() - egui::vec2(24.0, 56.0));
     }
-    window.show(ctx, |ui| {
-        if is_block {
-            let label = if full {
-                "Свернуть окно"
-            } else {
-                "На весь экран"
-            };
-            if ui.button(crate::i18n::tr(label)).clicked() {
-                full = !full;
-                ui.ctx().data_mut(|d| d.insert_temp(full_id, full));
-            }
-        }
+    let shown = window.show(ctx, |ui| {
         outcome = buttons(
             ui,
             match &dialog {
@@ -339,6 +328,29 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             Dialog::Expander(d) => expander_body(app, ui, d),
         }
     });
+    // «На весь экран» sits in the title bar, next to the close button.
+    if let Some(rect) = shown.filter(|_| is_block).map(|r| r.response.rect) {
+        let label = if full {
+            "Свернуть окно"
+        } else {
+            "На весь экран"
+        };
+        egui::Area::new(egui::Id::unique("block_dialog_full_button"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(rect.right() - 62.0, rect.top() + 6.0))
+            .show(ctx, |ui| {
+                let button = crate::md::icon_button_small(
+                    ui,
+                    crate::icons::Icon::FitScreen,
+                    crate::i18n::tr(label),
+                    full,
+                );
+                if button.clicked() {
+                    full = !full;
+                    ctx.data_mut(|d| d.insert_temp(full_id, full));
+                }
+            });
+    }
     if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         outcome = Outcome::Cancel;
     }
@@ -427,19 +439,18 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 fn buttons(ui: &mut Ui, deletable: bool) -> Outcome {
     let mut outcome = Outcome::Open;
     ui.horizontal(|ui| {
-        let ok = egui::Button::new(
-            RichText::new(crate::i18n::tr("✔ Применить")).color(Color32::from_rgb(72, 136, 88)),
-        );
-        if ui.add(ok).clicked() {
+        use crate::icons::Icon;
+        use crate::md::{button, Kind};
+        let apply = crate::i18n::tr("Применить");
+        if button(ui, Kind::Filled, Some(Icon::Check), apply, true).clicked() {
             outcome = Outcome::Apply;
         }
-        let cancel = egui::Button::new(
-            RichText::new(crate::i18n::tr("✕ Отмена")).color(Color32::from_rgb(186, 74, 66)),
-        );
-        if ui.add(cancel).clicked() {
+        let cancel = crate::i18n::tr("Отмена");
+        if button(ui, Kind::Tonal, Some(Icon::Close), cancel, true).clicked() {
             outcome = Outcome::Cancel;
         }
-        if deletable && ui.button(crate::i18n::tr("Удалить")).clicked() {
+        let delete = crate::i18n::tr("Удалить");
+        if deletable && button(ui, Kind::Text, Some(Icon::Delete), delete, true).clicked() {
             outcome = Outcome::Delete;
         }
     });

@@ -100,10 +100,10 @@ impl EditorApp {
                 crate::netfind_ui::section(ui, &mut self.netfind, text);
                 ui.horizontal(|ui| {
                     let ok = !text.trim().is_empty();
-                    if ui.add_enabled(ok, egui::Button::new("OK")).clicked() || (enter && ok) {
+                    if crate::md::button(ui, crate::md::Kind::Filled, None, "OK", ok).clicked() || (enter && ok) {
                         apply = true;
                     }
-                    if ui.button(crate::i18n::tr("Отмена")).clicked() {
+                    if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked() {
                         close = true;
                     }
                 });

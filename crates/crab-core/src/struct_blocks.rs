@@ -87,7 +87,7 @@ fn base(kind: &str) -> LibraryBlock {
                 symbol: None,
                 symbol_param: None,
                 name: name.to_owned(),
-                group: "Массивы".to_owned(),
+                group: "Структуры".to_owned(),
                 shared: String::new(),
                 description: description.to_owned(),
                 // Reading gives the value of the previous scan, so loops through a structure are

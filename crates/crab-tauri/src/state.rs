@@ -1,0 +1,1474 @@
+//! Editor state of the Tauri shell: the open project, its undo history and the block library.
+//!
+//! The AI command set of `crab-ai` works on this state through [`crab_ai::Context`]: every
+//! edit made by a command is one undo step.
+
+use std::path::{Path, PathBuf};
+
+use crab_core::library::{ParamDef, ParamKind};
+use crab_core::panel_element::ElementDef;
+use crab_core::{Block, Library, Project};
+use crab_schematic::edit;
+use crab_schematic::hit::hit_at;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::panel::{self, HitJson, PaletteGroupJson, PanelSheet, PanelSheets};
+use crate::view::{BlockInfo, LogicView};
+
+/// Most undo steps kept in memory.
+const UNDO_LIMIT: usize = 100;
+
+const NO_PROJECT: &str = "Проект не открыт";
+
+/// State of the open project for the front end.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Status {
+    /// Full path of the project file; `null` when no project is open.
+    pub path: Option<String>,
+    /// Name the user sees (file name without the extension).
+    pub name: Option<String>,
+    /// There are changes that are not saved yet.
+    pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+/// Structure of the project for the project tree of the front end.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Tree {
+    pub name: String,
+    /// Board: `fqbn` of the chosen board.
+    pub board: String,
+    /// Name of the board people read (`ESP32 DevKit`), for «Контроллер: имя (плата)».
+    pub board_name: String,
+    pub sheets: Vec<SheetItem>,
+    /// Blocks with a board pin that take a signal from the pin.
+    pub inputs: Vec<PinItem>,
+    /// Blocks with a board pin that drive the pin.
+    pub outputs: Vec<PinItem>,
+    pub variables: Vec<VariableItem>,
+    /// Devices of the electrical panel.
+    pub panel_devices: Vec<DeviceItem>,
+    /// I²C port expanders of the board.
+    pub expanders: Vec<ExpanderItem>,
+    /// User blocks that came with the project and are not in the user library («Блоки проекта»).
+    pub project_blocks: Vec<ProjectBlockItem>,
+    /// Arrays of the project («Массивы»).
+    pub arrays: Vec<ArrayItem>,
+    /// Structures of the project («Структуры»).
+    pub structs: Vec<StructItem>,
+    /// Network services, MQTT topics and web pages («Сеть»).
+    pub network: crate::network::NetworkTree,
+    /// UARTs of the chip and the blocks of exchange («UART»).
+    pub uart: crate::buses::UartTree,
+    /// The shared I2C bus («Шина I2C»).
+    pub i2c: crate::buses::I2cTree,
+    /// Modbus roles with their devices and tags («Сеть → Modbus»).
+    pub modbus: Vec<crate::buses::RoleGroup>,
+    /// LoRa blocks («Радио»).
+    pub radio: Vec<crate::buses::RoleGroup>,
+    /// OLED and LCD displays («Дисплеи»).
+    pub displays: Vec<crate::buses::DisplayGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ArrayItem {
+    #[serde(flatten)]
+    pub array: crab_core::arrays::ArrayVar,
+    /// A block works on the array (or copies into it); the row shows `[✕]` otherwise.
+    pub used: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StructItem {
+    #[serde(flatten)]
+    pub structure: crab_core::arrays::StructVar,
+    /// A block of the structure stands on a sheet; the row shows `[✕]` otherwise.
+    pub placed: bool,
+}
+
+/// A change of the arrays and structures (`data_edit`); every change is one undo step.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum DataEdit {
+    /// Makes an array (`old` absent) or changes the array `old` (a new name renames its blocks).
+    SetArray {
+        old: Option<String>,
+        array: crab_core::arrays::ArrayVar,
+    },
+    RemoveArray {
+        name: String,
+    },
+    SetStruct {
+        old: Option<String>,
+        structure: crab_core::arrays::StructVar,
+    },
+    RemoveStruct {
+        name: String,
+    },
+    /// Puts a block of the structure on a sheet: `struct_pack` (запись) or `struct_unpack` (чтение).
+    AddStructBlock {
+        kind: String,
+        name: String,
+        sheet: u32,
+        x: f32,
+        y: f32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExpanderItem {
+    pub id: String,
+    /// Chip as the `set_expander` command takes it (`pcf8574`) and as people read it (`PCF8574`).
+    pub chip: String,
+    pub chip_name: String,
+    pub address: u8,
+    /// Bus pins; `-1` — the default bus of the board.
+    pub sda: i64,
+    pub scl: i64,
+    pub period: String,
+    /// Pins taken by blocks, of all the pins of the chip.
+    pub taken: usize,
+    pub pins: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectBlockItem {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub description: String,
+    pub group: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SheetItem {
+    pub number: u32,
+    /// Name of the sheet, or `Лист N` when it has none.
+    pub title: String,
+    /// The sheet's own name and comment (may be empty), as in the sheet header of egui.
+    pub name: String,
+    pub comment: String,
+    /// The blocks of the sheet run in a background task (core 0).
+    pub background: bool,
+    /// The sheet is left out of the check and the build.
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PinItem {
+    /// Id of the block.
+    pub id: String,
+    /// Library type of the block (`digital_in`).
+    pub kind: String,
+    /// Where the block is wired: `GPIO4`, `expander.P3` for a pin of an expander, or
+    /// [`NOT_WIRED`].
+    pub pin: String,
+    /// The pin is set (not -1, e.g. after it was given to another block).
+    pub wired: bool,
+    /// The block or one of its copies stands on a sheet.
+    pub placed: bool,
+    /// Type of the main port (`bool`, `int`, `float`, `string`, `any`).
+    pub ty: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct VariableItem {
+    pub name: String,
+    /// Type of the variable as written in the project (`bool`, `float`).
+    pub ty: String,
+    pub description: String,
+    /// Some block reads or writes the variable, or binds to it.
+    pub used: bool,
+    /// Initial value, `null` when none is written.
+    pub init: Value,
+    /// Kept after power-off.
+    pub retain: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DeviceItem {
+    pub id: String,
+    /// Kind of the device as written in the project (`breaker`).
+    pub kind: String,
+}
+
+/// Open project, undo history and block library.
+pub struct AppState {
+    project: Option<Project>,
+    library: Library,
+    library_dir: PathBuf,
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    dirty: bool,
+    /// Counts the edits of the project (AI commands that change it); the front end is told when it moves.
+    revision: u64,
+    /// Session folder of the user blocks the open project brought (`packed::add_project_blocks`).
+    session_blocks: Option<PathBuf>,
+}
+
+impl AppState {
+    /// Empty state with the library found next to the program (see [`find_library`]).
+    pub fn new() -> Self {
+        let library_dir = find_library().unwrap_or_else(|| PathBuf::from("library"));
+        let mut state = Self {
+            project: None,
+            library: Library::default(),
+            library_dir,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            dirty: false,
+            revision: 0,
+            session_blocks: None,
+        };
+        state.reload_library_blocks();
+        state
+    }
+
+    /// Opens a project file (`.crab`) or a project folder. Unsaved changes of the previous project
+    /// are dropped.
+    pub fn open(&mut self, path: &Path) -> Result<(), String> {
+        let project = Project::load(path).map_err(|e| format!("Не удалось открыть проект: {e}"))?;
+        self.attach_project_blocks(path);
+        self.project = Some(project);
+        self.undo.clear();
+        self.redo.clear();
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Writes the open project to its file.
+    pub fn save(&mut self) -> Result<(), String> {
+        let project = self.project.as_ref().ok_or(NO_PROJECT)?;
+        project
+            .save()
+            .map_err(|e| format!("Не удалось сохранить проект: {e}"))?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Writes the open project to `path` and makes that file the project file.
+    pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
+        let project = self.project.as_mut().ok_or(NO_PROJECT)?;
+        let previous = std::mem::replace(&mut project.path, path.to_owned());
+        if let Err(e) = project.save() {
+            project.path = previous;
+            return Err(format!("Не удалось сохранить проект: {e}"));
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Steps back one edit. Returns `false` when there is nothing to undo.
+    pub fn undo(&mut self) -> bool {
+        let Some(previous) = self.undo.pop() else {
+            return false;
+        };
+        if let Some(current) = self.project.replace(previous) {
+            self.redo.push(current);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Steps forward one undone edit. Returns `false` when there is nothing to redo.
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        if let Some(current) = self.project.replace(next) {
+            self.push_undo(current);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Number of edits made to the open project so far (undo and redo are not counted).
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The block library (built-in and user blocks and boards), for the new-project window.
+    pub fn library_data(&self) -> &Library {
+        &self.library
+    }
+
+    /// A change of the sheets (`specs/tauri-ui/sheets.md`), undoable like any edit.
+    /// Changes an array or a structure; returns the id of a new block, if one was put on a sheet.
+    pub fn data_edit(&mut self, edit: &DataEdit) -> Result<Option<String>, String> {
+        use crab_ai::Context;
+        self.open_project()?;
+        let mut added = None;
+        self.edit(&mut |p| {
+            let done = match edit {
+                DataEdit::SetArray {
+                    old: Some(old),
+                    array,
+                } => p.update_array(old, array.clone()),
+                DataEdit::SetArray { old: None, array } => p.add_array(array.clone()),
+                DataEdit::RemoveArray { name } => p.remove_array(name),
+                DataEdit::SetStruct {
+                    old: Some(old),
+                    structure,
+                } => p.update_struct(old, structure.clone()),
+                DataEdit::SetStruct {
+                    old: None,
+                    structure,
+                } => p.add_struct(structure.clone()),
+                DataEdit::RemoveStruct { name } => p.remove_struct(name),
+                DataEdit::AddStructBlock {
+                    kind,
+                    name,
+                    sheet,
+                    x,
+                    y,
+                } => p
+                    .add_struct_block(
+                        kind,
+                        name,
+                        crab_core::BlockPos {
+                            sheet: *sheet,
+                            x: *x,
+                            y: *y,
+                        },
+                    )
+                    .map(|id| added = Some(id)),
+            };
+            done.map_err(|e| e.to_string())
+        })?;
+        Ok(added)
+    }
+
+    /// Turns a network service on or off, or adds an MQTT topic; one undo step.
+    pub fn service_edit(&mut self, edit: &crate::network::ServiceEdit) -> Result<(), String> {
+        use crab_ai::Context;
+        self.open_project()?;
+        let lib = self.library.clone();
+        self.edit(&mut |p| crate::network::apply(p, &lib, edit))
+    }
+
+    /// Changes UARTs, Modbus and radio blocks of the tree; one undo step.
+    pub fn bus_edit(&mut self, edit: &crate::buses::BusEdit) -> Result<(), String> {
+        use crab_ai::Context;
+        self.open_project()?;
+        let lib = self.library.clone();
+        self.edit(&mut |p| crate::buses::apply(p, &lib, edit))
+    }
+
+    pub fn sheet_edit(&mut self, edit: &SheetEdit) -> Result<(), String> {
+        use crab_ai::Context;
+        self.open_project()?;
+        self.edit(&mut |p| {
+            match edit {
+                SheetEdit::SetInfo {
+                    number,
+                    name,
+                    comment,
+                    background,
+                    disabled,
+                } => {
+                    // The period of a background sheet is kept: the window does not show it.
+                    let period = p.layout.sheet(*number).map_or(0, |s| s.period);
+                    p.set_sheet_info(crab_core::SheetInfo {
+                        number: *number,
+                        name: name.trim().to_owned(),
+                        comment: comment.trim().to_owned(),
+                        background: *background,
+                        period,
+                        disabled: *disabled,
+                    });
+                }
+                SheetEdit::Swap { a, b } => p.swap_sheets(*a, *b),
+                SheetEdit::Delete { number } => {
+                    p.delete_sheet(*number).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The library panel as in the egui editor (`libview`), for the board of the open project.
+    pub fn library_view(&self) -> crate::libview::LibraryView {
+        let model = self
+            .project
+            .as_ref()
+            .and_then(|p| p.config.board.model.as_deref());
+        crate::libview::view(&self.library, model, &self.user_library_dir())
+    }
+
+    /// Folder of the user blocks: `user_library/` next to the built-in library.
+    pub fn user_library_dir(&self) -> PathBuf {
+        crab_core::user_library_dir(&self.library_dir)
+    }
+
+    /// Reads the library again after a change of `user_library/`.
+    pub fn reload_library(&mut self) {
+        self.library = match Library::load_with_user(&self.library_dir) {
+            Ok((library, _errors)) => library,
+            Err(_) => Library::default(),
+        };
+    }
+
+    /// A copy of the open project, so a long job (upload, flashing) runs without the state lock.
+    pub fn project_copy(&self) -> Result<Project, String> {
+        self.open_project().cloned()
+    }
+
+    /// The sheets of the open panel, see [`crate::panel::sheets`].
+    pub fn panel_sheets(&self) -> Result<PanelSheets, String> {
+        panel::sheets(self.open_project()?, &self.library)
+    }
+
+    /// One sheet of the open panel, see [`crate::panel::sheet`].
+    pub fn panel_sheet(&self, index: usize) -> Result<PanelSheet, String> {
+        panel::sheet(self.open_project()?, &self.library, index)
+    }
+
+    pub fn status(&self) -> Status {
+        Status {
+            path: self.project.as_ref().map(|p| p.path.display().to_string()),
+            name: self.project.as_ref().map(Project::display_name),
+            dirty: self.dirty,
+            can_undo: !self.undo.is_empty(),
+            can_redo: !self.redo.is_empty(),
+        }
+    }
+
+    /// Blocks of the logic sheets with their ports and sizes, for the logic canvas.
+    pub fn logic_view(&self) -> Result<LogicView, String> {
+        Ok(crate::view::logic_view(self.open_project()?, &self.library))
+    }
+
+    /// Properties of one block, for the properties dialog.
+    pub fn block_info(&self, id: &str) -> Result<BlockInfo, String> {
+        crate::view::block_info(self.open_project()?, &self.library, id)
+    }
+
+    pub fn tree(&self) -> Result<Tree, String> {
+        let project = self.open_project()?;
+        let lib = &self.library;
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        // Copies of a tag share its row, so they are skipped; device blocks have no board pin.
+        for block in project
+            .logic
+            .blocks
+            .iter()
+            .filter(|b| b.tag.is_none() && !crab_core::project::is_device_kind(&b.kind))
+        {
+            let Some(def) = lib.resolve(&project.logic, block) else {
+                continue;
+            };
+            let Some(pin_param) = def.def.params.iter().find(|p| p.kind == ParamKind::Pin) else {
+                continue;
+            };
+            // The main port: the first output of an input block, the first input of an output block.
+            let is_output = def.def.outputs.is_empty();
+            let main_port = if is_output {
+                def.def.inputs.first()
+            } else {
+                def.def.outputs.first()
+            };
+            let item = PinItem {
+                id: block.id.clone(),
+                kind: block.kind.clone(),
+                pin: pin_text(block, pin_param),
+                wired: pin_wired(block, pin_param),
+                placed: std::iter::once(block.id.as_str())
+                    .chain(project.logic.tag_copies(&block.id))
+                    .any(|id| project.layout.blocks.contains_key(id)),
+                ty: main_port.map_or_else(|| "any".to_owned(), |port| enum_text(&port.ty)),
+            };
+            if is_output {
+                outputs.push(item);
+            } else {
+                inputs.push(item);
+            }
+        }
+
+        let uses = crab_core::expander::expander_uses(&project.logic, lib);
+        let expanders = project
+            .logic
+            .expanders
+            .iter()
+            .map(|e| ExpanderItem {
+                id: e.id.clone(),
+                chip: enum_text(&e.chip),
+                chip_name: e.chip.name().to_owned(),
+                address: e.address,
+                sda: e.sda,
+                scl: e.scl,
+                period: e.period.clone(),
+                taken: uses.iter().filter(|u| u.expander == e.id).count(),
+                pins: e.chip.pins(),
+            })
+            .collect();
+        let mut project_blocks: Vec<ProjectBlockItem> = lib
+            .project_blocks()
+            .map(|b| ProjectBlockItem {
+                kind: b.def.info.kind.clone(),
+                name: b.def.info.name.clone(),
+                description: b.def.info.description.clone(),
+                group: b.def.info.group.clone(),
+            })
+            .collect();
+        project_blocks.sort_by(|a, b| a.name.cmp(&b.name));
+        let arrays = project
+            .logic
+            .arrays
+            .iter()
+            .map(|a| ArrayItem {
+                array: a.clone(),
+                used: array_used(&project.logic, &a.name),
+            })
+            .collect();
+        let structs = project
+            .logic
+            .structs
+            .iter()
+            .map(|st| StructItem {
+                structure: st.clone(),
+                placed: project.logic.blocks.iter().any(|b| {
+                    crab_core::struct_blocks::struct_name(b) == Some(st.name.as_str())
+                        && project.layout.blocks.contains_key(&b.id)
+                }),
+            })
+            .collect();
+
+        Ok(Tree {
+            name: project.display_name(),
+            board: project.config.board.fqbn.clone(),
+            board_name: board_name(project, lib),
+            expanders,
+            project_blocks,
+            arrays,
+            structs,
+            network: crate::network::tree(project, lib),
+            uart: crate::buses::uart_tree(project, lib),
+            i2c: crate::buses::i2c_tree(project, lib),
+            modbus: crate::buses::modbus_tree(project, lib),
+            radio: crate::buses::radio_tree(project),
+            displays: crate::buses::displays_tree(project, lib),
+            sheets: sheet_items(project),
+            inputs,
+            outputs,
+            variables: project
+                .logic
+                .vars
+                .iter()
+                .map(|v| VariableItem {
+                    name: v.name.clone(),
+                    ty: enum_text(&v.ty),
+                    description: v.description.clone(),
+                    used: variable_used(&project.logic, &v.name),
+                    init: v.init.as_ref().map_or(Value::Null, |init| {
+                        serde_json::to_value(init).unwrap_or(Value::Null)
+                    }),
+                    retain: v.retain,
+                })
+                .collect(),
+            panel_devices: project
+                .panel
+                .devices
+                .iter()
+                .map(|d| DeviceItem {
+                    id: d.id.clone(),
+                    kind: enum_text(&d.kind),
+                })
+                .collect(),
+        })
+    }
+
+    /// Runs one AI command (the same set the chat and the MCP server use).
+    pub fn run(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        self.open_project()?;
+        crab_ai::call(self, name, args)
+    }
+
+    fn open_project(&self) -> Result<&Project, String> {
+        self.project.as_ref().ok_or_else(|| NO_PROJECT.to_owned())
+    }
+
+    fn push_undo(&mut self, project: Project) {
+        self.undo.push(project);
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+    }
+
+    fn reload_library_blocks(&mut self) {
+        // Problems of single blocks do not stop the editor; they are skipped as in the editor.
+        self.library = match Library::load_with_user(&self.library_dir) {
+            Ok((library, _errors)) => library,
+            Err(_) => Library::default(),
+        };
+        if let Some(session) = &self.session_blocks {
+            let _ = self.library.add_project_dir(session);
+        }
+    }
+
+    /// Loads the user blocks the project brings and the library lacks into a session folder, as
+    /// the egui editor does: they work while the project is open and show in «Блоки проекта».
+    fn attach_project_blocks(&mut self, path: &Path) {
+        if let Some(old) = self.session_blocks.take() {
+            let _ = std::fs::remove_dir_all(old);
+            self.reload_library_blocks();
+        }
+        let session = std::env::temp_dir()
+            .join("crablogic_tauri_project_blocks")
+            .join(std::process::id().to_string());
+        let (written, _errors) =
+            crab_core::packed::add_project_blocks(path, &session, &mut self.library);
+        if !written.is_empty() {
+            self.session_blocks = Some(session);
+        }
+    }
+
+    /// Saves a block of «Блоки проекта» into the user library; it stays after the project closes.
+    pub fn save_project_block(&mut self, kind: &str) -> Result<(), String> {
+        let block = self
+            .library
+            .get(kind)
+            .filter(|_| self.library.is_project(kind))
+            .ok_or_else(|| format!("«{kind}» — не блок проекта"))?;
+        let (from, group) = (block.dir.clone(), block.def.info.group.clone());
+        crab_core::packed::save_block_to_library(&from, &self.user_library_dir(), &group)
+            .map_err(|e| format!("Блок «{kind}» не сохранён в библиотеку: {e}"))?;
+        let _ = std::fs::remove_dir_all(&from);
+        self.reload_library_blocks();
+        Ok(())
+    }
+}
+
+/// A change of the logic sheets (`sheet_edit`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum SheetEdit {
+    SetInfo {
+        number: u32,
+        name: String,
+        comment: String,
+        background: bool,
+        disabled: bool,
+    },
+    Swap {
+        a: u32,
+        b: u32,
+    },
+    Delete {
+        number: u32,
+    },
+}
+
+/// A change of the manual layout of the panel made on a sheet (`panel_layout_edit`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PanelEdit {
+    /// The symbol, the text, the rows or the supply line `key` moved by `(dx, dy)`, along the axes
+    /// it can move (`edit::move_axes`).
+    Move { key: String, dx: f32, dy: f32 },
+    /// The middle segment of the wire `key` put at the height `y`.
+    Bend { key: String, y: f32 },
+    /// The vertical segment at the start (`start`) or the end of the wire `key` put at `x`; `both`:
+    /// the other end too.
+    Jog {
+        key: String,
+        start: bool,
+        #[serde(default)]
+        both: bool,
+        x: f32,
+    },
+    /// The automatic place of `key` is back: its offset, its bend and its jogs.
+    Reset { key: String },
+}
+
+impl AppState {
+    /// The elements the modules of the palette are made from, as the editor finds them: the copies
+    /// kept in the project first, then the user's library and the built-in one (the first one with
+    /// an id wins).
+    pub fn panel_elements(&self) -> Vec<ElementDef> {
+        let mut found: Vec<ElementDef> = self
+            .project
+            .as_ref()
+            .map_or_else(Vec::new, |p| p.panel.elements.clone());
+        let roots = [
+            crab_core::user_library_dir(&self.library_dir),
+            self.library_dir.clone(),
+        ];
+        for root in roots {
+            for element in crab_core::panel_element::load_elements(&root).0 {
+                if !found.iter().any(|e| e.id == element.id) {
+                    found.push(element);
+                }
+            }
+        }
+        found
+    }
+
+    /// What a press on the sheet `index` grabs, see [`hit_at`].
+    pub fn panel_hit(
+        &self,
+        index: usize,
+        x: f32,
+        y: f32,
+        tol: f32,
+    ) -> Result<Option<HitJson>, String> {
+        let project = self.open_project()?;
+        let doc = panel::build(project, &self.library)?;
+        if index >= doc.sheets.len() {
+            return Err(format!("Нет листа {index}"));
+        }
+        Ok(hit_at(&doc, index, &project.panel, x, y, tol).map(panel::hit_json))
+    }
+
+    /// The palette of the panel, see [`panel::palette`].
+    pub fn panel_palette(&self) -> Result<Vec<PaletteGroupJson>, String> {
+        let project = self.open_project()?;
+        Ok(panel::palette(project, &self.panel_elements()))
+    }
+
+    /// Drops the palette entry `palette_id` on the sheet `index` at `(x, y)`, as the editor drops it
+    /// (`edit::drop_palette`). One undo step. Returns the designation of the new device.
+    pub fn panel_drop(
+        &mut self,
+        palette_id: &str,
+        index: usize,
+        x: f32,
+        y: f32,
+    ) -> Result<String, String> {
+        let (doc, elements, entry) = {
+            let project = self.open_project()?;
+            let doc = panel::build(project, &self.library)?;
+            if index >= doc.sheets.len() {
+                return Err(format!("Нет листа {index}"));
+            }
+            let elements = self.panel_elements();
+            let entry = edit::palette(&elements)
+                .into_iter()
+                .flat_map(|(_, entries)| entries)
+                .find(|e| e.id == palette_id)
+                .ok_or_else(|| format!("Нет элемента «{palette_id}» в палитре"))?;
+            (doc, elements, entry)
+        };
+        let mut id = String::new();
+        self.edit_project(|project| {
+            id = edit::drop_palette(project, &elements, &entry, &doc, index, (x, y))?;
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    /// Moves, bends, jogs or resets a part of the manual layout. One undo step.
+    pub fn panel_layout_edit(&mut self, change: PanelEdit) -> Result<(), String> {
+        self.open_project()?;
+        self.edit_project(|project| {
+            let layout = &mut project.panel_layout;
+            match &change {
+                PanelEdit::Move { key, dx, dy } => {
+                    let (x, y) = edit::moved_shift(layout, key, *dx, *dy);
+                    layout.set_shift(key, x, y);
+                }
+                PanelEdit::Bend { key, y } => layout.set_bend(key, Some(*y)),
+                PanelEdit::Jog {
+                    key,
+                    start,
+                    both,
+                    x,
+                } => {
+                    layout.set_jog(key, *start, Some(*x));
+                    if *both {
+                        layout.set_jog(key, !*start, Some(*x));
+                    }
+                }
+                PanelEdit::Reset { key } => edit::reset_layout(layout, key),
+            }
+            Ok(())
+        })
+    }
+
+    /// Deletes the wire `key`: a wire drawn by hand is removed, an automatic one is cut. One undo
+    /// step.
+    pub fn panel_delete_wire(&mut self, key: &str) -> Result<(), String> {
+        self.open_project()?;
+        self.edit_project(|project| {
+            edit::delete_wire(&mut project.panel, key);
+            Ok(())
+        })
+    }
+
+    /// Edits the open project through the shared edit path (one undo step).
+    fn edit_project(
+        &mut self,
+        mut change: impl FnMut(&mut Project) -> Result<(), String>,
+    ) -> Result<(), String> {
+        crab_ai::Context::edit(self, &mut change)
+    }
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crab_ai::Context for AppState {
+    fn project(&self) -> &Project {
+        // `run` checks that a project is open before any command reaches this trait.
+        self.project
+            .as_ref()
+            .expect("команды ИИ запускаются только при открытом проекте")
+    }
+
+    fn library(&self) -> &Library {
+        &self.library
+    }
+
+    fn library_dir(&self) -> PathBuf {
+        crab_core::user_library_dir(&self.library_dir)
+    }
+
+    fn edit(
+        &mut self,
+        edit: &mut dyn FnMut(&mut Project) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let current = self.project.as_ref().ok_or(NO_PROJECT)?;
+        let mut next = current.clone();
+        edit(&mut next)?;
+        // The old project goes to the undo stack; the edit is final, so redo is cleared.
+        let previous = self.project.replace(next).ok_or(NO_PROJECT)?;
+        self.push_undo(previous);
+        self.redo.clear();
+        self.dirty = true;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn upload_modules(&mut self, port: Option<String>, debug: bool) -> Result<String, String> {
+        // Uploads the project file as saved on disk, like the command line does: unsaved
+        // edits are saved first.
+        if self.status().dirty {
+            self.save()?;
+        }
+        crab_ai::upload_project(self.open_project()?, port, debug)
+    }
+
+    fn live_values(&mut self) -> Result<Vec<(String, String, bool)>, String> {
+        crab_ai::read_live_values(self.open_project()?, &self.library)
+    }
+
+    fn reload_library(&mut self) -> Result<(), String> {
+        self.reload_library_blocks();
+        Ok(())
+    }
+}
+
+/// Sheets of the project: the ones with a name from the layout, plus every sheet a block stands
+/// on. A sheet without a name is called `Лист N`.
+pub(crate) fn sheet_items(project: &Project) -> Vec<SheetItem> {
+    let mut numbers: Vec<u32> = project
+        .layout
+        .sheets
+        .iter()
+        .map(|s| s.number)
+        .chain(project.layout.blocks.values().map(|b| b.sheet))
+        .collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    numbers
+        .into_iter()
+        .map(|number| {
+            let info = project.layout.sheet(number);
+            let name = info.map(|s| s.name.clone()).unwrap_or_default();
+            let title = if name.is_empty() {
+                format!("Лист {number}")
+            } else {
+                name.clone()
+            };
+            SheetItem {
+                number,
+                title,
+                name,
+                comment: info.map(|s| s.comment.clone()).unwrap_or_default(),
+                background: info.is_some_and(|s| s.background),
+                disabled: info.is_some_and(|s| s.disabled),
+            }
+        })
+        .collect()
+}
+
+/// Name of the board people read: its model (built-in or the user's), else the last part of the
+/// FQBN (the egui editor also knows a few common boards by FQBN: `boardcfg::board_name`).
+fn board_name(project: &Project, lib: &Library) -> String {
+    let board = &project.config.board;
+    let fqbn = board.fqbn.as_str();
+    if let Some(m) = board
+        .model
+        .as_deref()
+        .and_then(crab_core::pins::BoardModel::find)
+    {
+        if m.fqbn == fqbn {
+            return m.name.to_owned();
+        }
+    }
+    if let Some(b) = board
+        .model
+        .as_deref()
+        .and_then(|id| lib.boards().get(id))
+        .filter(|b| b.def.info.fqbn == fqbn)
+    {
+        return b.def.info.name.clone();
+    }
+    fqbn.rsplit(':').next().unwrap_or(fqbn).to_owned()
+}
+
+/// The text of a pin that is not set.
+pub(crate) const NOT_WIRED: &str = "не подключён";
+
+/// Whether the pin parameter holds a pin (-1 is "not used").
+fn pin_wired(block: &Block, pin_param: &ParamDef) -> bool {
+    !matches!(block.params.get(&pin_param.name), Some(crab_core::ParamValue::Int(n)) if *n < 0)
+}
+
+/// Where a block with a pin parameter is wired: `GPIO4`, `expander.P3` for a pin of an
+/// expander, or [`NOT_WIRED`].
+pub(crate) fn pin_text(block: &Block, pin_param: &ParamDef) -> String {
+    if !pin_wired(block, pin_param) {
+        return NOT_WIRED.to_owned();
+    }
+    let number = block
+        .params
+        .get(&pin_param.name)
+        .map_or_else(|| "?".to_owned(), ToString::to_string);
+    match &block.expander {
+        Some(expander) => format!("{expander}.P{number}"),
+        None => format!("GPIO{number}"),
+    }
+}
+
+/// Whether a block reads or writes the variable `name`, or binds to it (same rule as the check).
+/// Whether a block names the array: as its array, or as the destination of a copy.
+fn array_used(logic: &crab_core::Logic, array: &str) -> bool {
+    use crab_core::array_blocks::{array_name, ArrayOp, DEST_PARAM};
+    logic.blocks.iter().any(|b| {
+        array_name(b) == Some(array)
+            || (ArrayOp::from_kind(&b.kind) == Some(ArrayOp::Copy)
+                && matches!(b.params.get(DEST_PARAM), Some(crab_core::ParamValue::Text(d)) if d == array))
+    })
+}
+
+fn variable_used(logic: &crab_core::Logic, name: &str) -> bool {
+    logic
+        .blocks
+        .iter()
+        .any(|b| b.var_name() == Some(name) || b.bound.values().any(|v| v == name))
+}
+
+/// Text of a value that serializes as a string (enum variants in snake_case).
+fn enum_text<T: Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(Value::String(text)) => text,
+        Ok(other) => other.to_string(),
+        Err(_) => String::new(),
+    }
+}
+
+/// Finds the `library` folder: the `CRAB_LIBRARY` variable first, then the folders above the
+/// current directory and above the program, nearest first. Project folders with their own blocks
+/// are skipped.
+pub fn find_library() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("CRAB_LIBRARY") {
+        return Some(PathBuf::from(dir));
+    }
+    let starts = [
+        std::env::current_dir().ok(),
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf)),
+    ];
+    starts
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s.ancestors().map(|a| a.join("library")).collect::<Vec<_>>())
+        .find(|d| d.is_dir() && crab_core::library::holds_blocks(d))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pump_path() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pump")
+    }
+
+    fn open_pump() -> AppState {
+        let mut state = AppState::new();
+        state.open(&pump_path()).expect("examples/pump opens");
+        state
+    }
+
+    /// Copy of the open project; the tests compare projects, not the state.
+    fn current(state: &AppState) -> Project {
+        state.project.clone().expect("a project is open")
+    }
+
+    #[test]
+    fn sheets_are_named_swapped_deleted_and_undone() {
+        let mut state = open_pump();
+        let before = current(&state);
+        let info = |name: &str| SheetEdit::SetInfo {
+            number: 1,
+            name: name.to_owned(),
+            comment: "ввод".to_owned(),
+            background: true,
+            disabled: false,
+        };
+        state.sheet_edit(&info("Главная")).expect("set info");
+        let sheet = sheet_items(&current(&state))
+            .into_iter()
+            .find(|s| s.number == 1)
+            .expect("sheet 1");
+        assert_eq!(
+            (
+                sheet.name.as_str(),
+                sheet.comment.as_str(),
+                sheet.background
+            ),
+            ("Главная", "ввод", true)
+        );
+        let on_first = |p: &Project| p.layout.blocks.values().filter(|b| b.sheet == 1).count();
+        let first = on_first(&current(&state));
+        state
+            .sheet_edit(&SheetEdit::Swap { a: 1, b: 2 })
+            .expect("swap");
+        assert_eq!(
+            current(&state).layout.sheet(2).map(|s| s.name.as_str()),
+            Some("Главная")
+        );
+        state
+            .sheet_edit(&SheetEdit::Delete { number: 2 })
+            .expect("delete");
+        assert!(current(&state).layout.blocks.values().all(|b| b.sheet != 2));
+        assert!(first > 0);
+        for _ in 0..3 {
+            assert!(state.undo());
+        }
+        assert_eq!(current(&state), before);
+    }
+
+    fn temp_file(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("crab-tauri-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir.join("saved.crab")
+    }
+
+    #[test]
+    fn tree_lists_pins_and_sheets() {
+        let state = open_pump();
+        let tree = state.tree().expect("tree");
+        assert!(!tree.inputs.is_empty(), "pump has input blocks");
+        assert!(!tree.outputs.is_empty(), "pump has output blocks");
+        assert!(!tree.sheets.is_empty(), "pump has sheets");
+        assert!(tree.sheets.iter().all(|s| !s.title.is_empty()));
+        assert!(
+            !tree.board_name.is_empty() && !tree.board_name.contains(':'),
+            "{}",
+            tree.board_name
+        );
+        assert!(
+            tree.project_blocks.is_empty(),
+            "pump brings no blocks of its own"
+        );
+        let low = tree.inputs.iter().find(|p| p.id == "sensor").unwrap();
+        assert!(low.wired && low.pin == "GPIO34", "{}", low.pin);
+    }
+
+    #[test]
+    fn a_tag_without_a_pin_is_not_wired() {
+        let mut state = open_pump();
+        state
+            .run(
+                "set_params",
+                &json!({"id": "sensor", "params": {"pin": -1}}),
+            )
+            .expect("free the pin");
+        let tree = state.tree().expect("tree");
+        let low = tree.inputs.iter().find(|p| p.id == "sensor").unwrap();
+        assert!(!low.wired && low.pin == NOT_WIRED, "{}", low.pin);
+    }
+
+    #[test]
+    fn the_shared_i2c_bus_is_set_and_cleared_from_the_tree() {
+        let mut state = open_pump();
+        assert!(
+            !state.tree().expect("tree").i2c.set,
+            "the board default until set"
+        );
+        // The pump's pin (GPIO26) is taken; the input-only GPIO34 cannot carry the bus.
+        let pins = state.tree().expect("tree").i2c.pins;
+        assert!(pins.iter().any(|p| p.gpio == 26 && !p.free), "{pins:?}");
+        assert!(pins.iter().all(|p| p.gpio != 34));
+        state
+            .bus_edit(&crate::buses::BusEdit::I2cSet { sda: 21, scl: 22 })
+            .expect("set");
+        let i2c = state.tree().expect("tree").i2c;
+        assert_eq!((i2c.set, i2c.sda, i2c.scl), (true, 21, 22));
+        assert!(state
+            .bus_edit(&crate::buses::BusEdit::I2cSet { sda: 21, scl: 21 })
+            .is_err());
+        state
+            .bus_edit(&crate::buses::BusEdit::I2cClear)
+            .expect("clear");
+        assert!(!state.tree().expect("tree").i2c.set);
+    }
+
+    #[test]
+    fn arrays_and_structs_are_made_changed_placed_and_undone() {
+        let mut state = open_pump();
+        let before = current(&state);
+        let edit = |json: Value| serde_json::from_value::<DataEdit>(json).expect("edit");
+        state
+            .data_edit(&edit(json!({"action": "set_array", "old": null,
+                "array": {"name": "temps", "type": "float", "len": 4, "items": [1.5, 2.0]}})))
+            .expect("add array");
+        state
+            .data_edit(&edit(json!({"action": "set_array", "old": "temps",
+                "array": {"name": "levels", "type": "int", "len": 8}})))
+            .expect("change array");
+        state
+            .data_edit(&edit(json!({"action": "set_struct", "old": null,
+                "structure": {"name": "recipe", "field": [{"name": "temp", "type": "float"}]}})))
+            .expect("add struct");
+        let id = state
+            .data_edit(&edit(
+                json!({"action": "add_struct_block", "kind": "struct_unpack",
+                "name": "recipe", "sheet": 1, "x": 0.0, "y": 0.0}),
+            ))
+            .expect("add block")
+            .expect("block id");
+        let tree = state.tree().expect("tree");
+        assert_eq!(tree.arrays[0].array.name, "levels");
+        assert!(!tree.arrays[0].used);
+        assert!(tree.structs[0].placed, "{id} stands on sheet 1");
+        assert!(state
+            .data_edit(&edit(json!({"action": "remove_array", "name": "missing"})))
+            .is_err());
+        for _ in 0..4 {
+            assert!(state.undo());
+        }
+        assert_eq!(current(&state), before);
+    }
+
+    #[test]
+    fn network_services_turn_on_off_and_hold_topics() {
+        use crate::network::ServiceEdit;
+        let mut state = open_pump();
+        let before = current(&state);
+        let toggle = |kind: &str, on: bool| ServiceEdit::Toggle {
+            kind: kind.to_owned(),
+            on,
+        };
+        let net = state.tree().expect("tree").network;
+        assert_eq!(net.services.len(), 2, "web and MQTT come with a network");
+        assert!(net.services.iter().all(|s| !s.on && s.id.is_none()));
+
+        state.service_edit(&toggle("wifi", true)).expect("wifi on");
+        state.service_edit(&toggle("mqtt", true)).expect("mqtt on");
+        state
+            .service_edit(&ServiceEdit::AddTopic {
+                kind: "mqtt_publish".to_owned(),
+            })
+            .expect("topic");
+        state.service_edit(&toggle("web_ui", true)).expect("web on");
+        state
+            .service_edit(&toggle("web_ui", false))
+            .expect("web off");
+        let net = state.tree().expect("tree").network;
+        let service = |kind: &str| net.services.iter().find(|s| s.kind == kind).expect(kind);
+        assert!(service("wifi").on && !service("wifi").placed);
+        assert!(
+            service("web_ui").id.is_some() && !service("web_ui").on,
+            "the page stays, switched off"
+        );
+        assert_eq!(net.topics.len(), 1);
+        assert_eq!(net.pages.len(), 1, "the web interface has its first page");
+        assert!(state.service_edit(&toggle("pump", true)).is_err());
+        for _ in 0..5 {
+            assert!(state.undo());
+        }
+        assert_eq!(current(&state), before);
+    }
+
+    #[test]
+    fn uart_modbus_and_radio_are_built_from_the_tree() {
+        use crate::buses::BusEdit;
+        let mut state = open_pump();
+        let before = current(&state);
+        let add = |kind: &str| BusEdit::Add {
+            kind: kind.to_owned(),
+        };
+        state
+            .bus_edit(&BusEdit::UartToggle {
+                number: 2,
+                on: true,
+            })
+            .expect("uart on");
+        let mut config = state
+            .tree()
+            .expect("tree")
+            .uart
+            .ports
+            .iter()
+            .find(|u| u.number == 2)
+            .and_then(|u| u.config.clone())
+            .expect("config");
+        config.speed = 19200;
+        state
+            .bus_edit(&BusEdit::UartSet { config })
+            .expect("uart set");
+        state.bus_edit(&add("uart_send")).expect("send");
+        state.bus_edit(&add("modbus_rtu_master")).expect("master");
+        let master = state.tree().expect("tree").modbus[0].blocks[0]
+            .row
+            .id
+            .clone();
+        state
+            .bus_edit(&BusEdit::AddDevice {
+                master: master.clone(),
+            })
+            .expect("device");
+        let device = state.tree().expect("tree").modbus[0].blocks[0]
+            .devices
+            .as_ref()
+            .expect("devices")[0]
+            .id
+            .clone();
+        state
+            .bus_edit(&BusEdit::AddTag {
+                owner: device.clone(),
+            })
+            .expect("tag");
+        state.bus_edit(&add("lora_e220")).expect("modem");
+        state.bus_edit(&add("oled")).expect("oled");
+        let oled = state.tree().expect("tree").displays[0].displays[0]
+            .row
+            .id
+            .clone();
+        state
+            .bus_edit(&BusEdit::DisplayMenu {
+                display: oled.clone(),
+                on: true,
+            })
+            .expect("menu");
+        assert!(state.tree().expect("tree").displays[0].displays[0].menu);
+        state
+            .bus_edit(&BusEdit::Remove { id: oled })
+            .expect("remove display");
+        assert!(
+            current(&state)
+                .logic
+                .blocks
+                .iter()
+                .all(|b| b.kind != "menu"),
+            "the menu goes with it"
+        );
+        assert!(state.bus_edit(&add("pump")).is_err());
+
+        let tree = state.tree().expect("tree");
+        let uart2 = tree
+            .uart
+            .ports
+            .iter()
+            .find(|u| u.number == 2)
+            .expect("uart2");
+        assert_eq!(uart2.config.as_ref().map(|c| c.speed), Some(19200));
+        assert_eq!(tree.uart.sends.len(), 1);
+        let device_item = &tree.modbus[0].blocks[0].devices.as_ref().expect("devices")[0];
+        assert!(
+            device_item.caption.contains("Unit 1"),
+            "{}",
+            device_item.caption
+        );
+        assert_eq!(device_item.tags.len(), 1);
+        assert!(
+            device_item.tags[0]
+                .row
+                .caption
+                .starts_with("reg_0 · Holding int 0"),
+            "{}",
+            device_item.tags[0].row.caption
+        );
+        assert!(!tree.radio[0].can_add, "one modem per board");
+
+        // The master goes with its device and the device's tag.
+        state
+            .bus_edit(&BusEdit::Remove { id: master })
+            .expect("remove");
+        let tree = state.tree().expect("tree");
+        assert!(tree.modbus[0].blocks.is_empty());
+        assert!(current(&state).logic.block(&device).is_none());
+
+        // Eleven edits: the refused one is not a step.
+        for _ in 0..11 {
+            assert!(state.undo());
+        }
+        assert_eq!(current(&state), before);
+    }
+
+    #[test]
+    fn tree_lists_expanders_with_taken_pins() {
+        let mut state = open_pump();
+        state
+            .run("set_expander", &json!({"id": "relays", "chip": "pcf8575"}))
+            .expect("set_expander");
+        let tree = state.tree().expect("tree");
+        let e = &tree.expanders[0];
+        assert_eq!(
+            (e.id.as_str(), e.chip.as_str(), e.chip_name.as_str()),
+            ("relays", "pcf8575", "PCF8575")
+        );
+        assert_eq!((e.taken, e.pins, e.sda), (0, 16, -1));
+    }
+
+    #[test]
+    fn pins_say_placed_and_main_port_type() {
+        let mut state = open_pump();
+        let tree = state.tree().expect("tree");
+        let types = ["bool", "int", "float", "string", "any"];
+        for item in tree.inputs.iter().chain(&tree.outputs) {
+            assert!(types.contains(&item.ty.as_str()), "{item:?}");
+        }
+        // Every pump pin stands on a sheet in the example.
+        assert!(tree.inputs.iter().chain(&tree.outputs).all(|p| p.placed));
+        // Taking a tag off the sheet clears `placed` (pump has no copies of tags).
+        let id = tree.inputs[0].id.clone();
+        state
+            .run("delete_from_sheet", &json!({"id": id}))
+            .expect("delete_from_sheet");
+        let tree = state.tree().expect("tree");
+        let item = tree
+            .inputs
+            .iter()
+            .find(|p| p.id == id)
+            .expect("still in the tree");
+        assert!(!item.placed);
+    }
+
+    #[test]
+    fn variables_say_used_init_and_retain() {
+        let mut state = open_pump();
+        state
+            .run(
+                "set_variable",
+                &json!({"name": "limit", "type": "float", "init": 22.5, "description": "уставка"}),
+            )
+            .expect("set_variable");
+        // Retain is a project setting of the variable; set it directly.
+        state.project.as_mut().expect("open").logic.vars[0].retain = true;
+        let tree = state.tree().expect("tree");
+        let var = &tree.variables[0];
+        assert_eq!(var.name, "limit");
+        assert!(!var.used);
+        assert_eq!(var.init, json!(22.5));
+        assert!(var.retain);
+
+        state
+            .run(
+                "add_variable_block",
+                &json!({"var": "limit", "write": false}),
+            )
+            .expect("add_variable_block");
+        let tree = state.tree().expect("tree");
+        assert!(tree.variables[0].used);
+
+        // A variable without an initial value has null.
+        state
+            .run("set_variable", &json!({"name": "flag", "type": "bool"}))
+            .expect("set_variable");
+        let tree = state.tree().expect("tree");
+        let flag = tree
+            .variables
+            .iter()
+            .find(|v| v.name == "flag")
+            .expect("flag");
+        assert_eq!(flag.init, Value::Null);
+        assert!(!flag.used && !flag.retain);
+    }
+
+    #[test]
+    fn status_after_open() {
+        let state = open_pump();
+        let status = state.status();
+        assert!(status.path.is_some());
+        assert!(!status.dirty);
+        assert!(!status.can_undo);
+        assert!(!status.can_redo);
+    }
+
+    #[test]
+    fn no_project_gives_russian_error() {
+        let mut state = AppState::new();
+        assert_eq!(state.tree().unwrap_err(), NO_PROJECT);
+        assert_eq!(state.run("get_schema", &json!({})).unwrap_err(), NO_PROJECT);
+        assert!(state.status().path.is_none());
+    }
+
+    #[test]
+    fn run_read_command() {
+        let mut state = open_pump();
+        let schema = state.run("get_schema", &json!({})).expect("get_schema");
+        assert!(schema.get("logic").is_some());
+    }
+
+    #[test]
+    fn edit_undo_redo() {
+        let mut state = open_pump();
+        let before = current(&state);
+        let blocks_before = before.logic.blocks.len();
+
+        state
+            .run("add_block", &json!({"type": "add", "id": "test_add"}))
+            .expect("add_block");
+        let after = current(&state);
+        assert_eq!(after.logic.blocks.len(), blocks_before + 1);
+        assert!(state.status().dirty);
+        assert!(state.status().can_undo);
+
+        assert!(state.undo());
+        assert_eq!(current(&state), before, "undo restores the project");
+        assert!(state.status().can_redo);
+
+        assert!(state.redo());
+        assert_eq!(current(&state), after, "redo reapplies the edit");
+        assert!(!state.status().can_redo);
+    }
+
+    #[test]
+    fn failed_edit_changes_nothing() {
+        let mut state = open_pump();
+        let before = current(&state);
+        let result = state.run("add_block", &json!({"type": "no_such_block_type"}));
+        assert!(result.is_err());
+        assert_eq!(current(&state), before);
+        assert!(!state.status().can_undo);
+        assert!(!state.status().dirty);
+    }
+
+    #[test]
+    fn save_as_then_reopen_equals() {
+        let mut state = open_pump();
+        let path = temp_file("save-as");
+        state.save_as(&path).expect("save_as");
+        assert!(!state.status().dirty);
+
+        let mut reopened = AppState::new();
+        reopened.open(&path).expect("reopen");
+        assert_eq!(
+            current(&reopened),
+            current(&state),
+            "reopened project equals the saved one"
+        );
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+}

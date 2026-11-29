@@ -59,6 +59,9 @@ pub enum ItemKind {
     /// A supply line of the power sheet number `index` (from 0), the `k`-th conductor: its end
     /// reference can be edited to carry the line on to another sheet.
     Bus { index: usize, k: usize },
+    /// The rows of a supply line device (`W1`) and the risers up to them: they can be moved
+    /// sideways and carried on to another sheet.
+    LineRow { device: String },
 }
 
 /// A symbol or a wire and the operations it is drawn with.
@@ -74,7 +77,10 @@ impl Item {
     pub fn device(&self) -> Option<&str> {
         match &self.kind {
             ItemKind::Symbol { device, .. } => Some(device),
-            ItemKind::Wire { .. } | ItemKind::Label { .. } | ItemKind::Bus { .. } => None,
+            ItemKind::Wire { .. }
+            | ItemKind::Label { .. }
+            | ItemKind::Bus { .. }
+            | ItemKind::LineRow { .. } => None,
         }
     }
 }

@@ -1,0 +1,22 @@
+id = "block_56"
+name = "56"
+prefix = "A"
+
+[[fields]]
+name = "12"
+caption = "98"
+
+[[terminal_group]]
+caption = "Питание"
+kind = "power"
+side = "top"
+terminals = [
+    "1",
+    "2",
+]
+
+[[terminal_group]]
+caption = "Выходы"
+kind = "outputs"
+side = "right"
+terminals = ["45"]

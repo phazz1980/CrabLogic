@@ -20,7 +20,7 @@ use crate::scene::{Dir, ItemKind, Port};
 /// Distance between the conductors of a device: two modules, so that text fits between the wires.
 pub const POLE: f32 = 20.0;
 /// Room to the left of the first pole for the designation and the rating.
-const LABEL_W: f32 = 70.0;
+const LABEL_W: f32 = 55.0;
 /// Room to the right of the last pole for a coil or a caption.
 const TAIL_W: f32 = 70.0;
 /// The tallest symbol; the rows of a sheet are at least this far apart.
@@ -29,6 +29,9 @@ pub const HEIGHT: f32 = 90.0;
 const CONTACT_H: f32 = 50.0;
 /// Y of the first line of text of a device (the designation), from its top terminals.
 const TEXT_Y: f32 = 12.0;
+/// A supply line: the first bus is this far under its top, the buses are this far apart.
+const LINE_FIRST: f32 = 24.0;
+const LINE_STEP: f32 = 20.0;
 /// Pitch of the lines of a rating.
 const LINE_H: f32 = 15.0;
 
@@ -112,6 +115,136 @@ pub struct Notes<'a> {
     pub terminals: Option<(String, String)>,
     /// The normally closed terminal of a changeover contact of a relay (labelled, not wired).
     pub nc: Option<String>,
+    /// For a terminal block that continues another one: how many terminals come before its own.
+    pub first: usize,
+    /// For a supply line: the names of its conductors, one for each pole.
+    pub names: &'a [String],
+    /// For a supply line: where its buses end on the right.
+    pub bus_to: f32,
+    /// For a supply line on the power sheet: its buses up in the stack of the sheet.
+    pub run: Option<&'a LineRun>,
+}
+
+/// The buses of a supply line in the stack under the lines of the feed (`specs/power-line`,
+/// tasks 10–12): each conductor goes down from the device, right to its riser, up to its row and
+/// right along it. The first pole takes the lowest row and the outermost riser, so that the
+/// conductors of the line never cross.
+pub struct LineRun {
+    /// Y of the row of each pole.
+    pub rows: Vec<f32>,
+    /// X of the riser of each pole.
+    pub risers: Vec<f32>,
+    /// Where the rows end on the right.
+    pub end: f32,
+    /// The way up is taken: the conductors are cut at the device with a reference to their rows,
+    /// which start here with a reference back.
+    pub cut: Option<LineCut>,
+    /// The rows go on to another sheet by hand: the reference written at their end.
+    pub onward: Option<String>,
+    /// The turn under the device moved up or down by hand.
+    pub turn_dy: f32,
+}
+
+impl LineRun {
+    /// Where the load side of pole `k` is: the top of its riser, or the start of its row when the
+    /// line is cut.
+    pub fn load_side(&self, k: usize) -> Option<(f32, f32)> {
+        let y = *self.rows.get(k)?;
+        Some(match &self.cut {
+            Some(cut) => (cut.start, y),
+            None => (*self.risers.get(k)?, y),
+        })
+    }
+
+    /// Y of the row of pole `k` when a device at `x` can drop from it (right of where it starts).
+    pub fn row_over(&self, k: usize, x: f32) -> Option<f32> {
+        let (start, y) = self.load_side(k)?;
+        (x > start).then_some(y)
+    }
+}
+
+/// A supply line cut at its device: where its rows start and the references of both sides.
+pub struct LineCut {
+    pub start: f32,
+    /// Written under the cut conductors: where their rows are.
+    pub to_rows: String,
+    /// Written at the start of the rows: where the conductors are cut.
+    pub to_cut: String,
+}
+
+/// Step between the turns and the risers of the conductors of a supply line.
+pub const RUN_STEP: f32 = 10.0;
+/// Length of a conductor of a supply line cut at its device.
+const RUN_STUB: f32 = 30.0;
+/// The name of a row stands this far above it (as the names of the other buses).
+const RUN_NAME_DY: f32 = 9.0;
+
+/// Y where pole `k` of a supply line with `n` poles turns away from its device.
+fn run_turn(top: f32, k: usize, n: usize, cut: bool) -> f32 {
+    if cut {
+        top + RUN_STUB
+    } else {
+        top + RUN_STEP + (n - 1 - k) as f32 * RUN_STEP
+    }
+}
+
+/// Draws the part of a supply line that is its symbol: the conductors down from the device to
+/// where they turn away. The rows and the risers are no part of the symbol (see
+/// [`draw_run_rows`]), so the symbol does not cover what stands on the sheet around them. Returns
+/// the lowest y it reaches.
+fn draw_run(c: &mut Canvas, poles: &[f32], top: f32, names: &[String], run: &LineRun) -> f32 {
+    let n = poles.len();
+    let mut bottom = top;
+    for (k, (&x, name)) in poles.iter().zip(names).enumerate() {
+        let b = run_turn(top, k, n, run.cut.is_some()) + run.turn_dy;
+        c.line(&[(x, top), (x, b)], THICK, INK);
+        if let Some(cut) = &run.cut {
+            c.vtext(
+                x,
+                b + 4.0,
+                &format!("{name} {}", cut.to_rows),
+                TEXT_S,
+                Align::Right,
+                INK,
+            );
+        }
+        bottom = bottom.max(b);
+    }
+    bottom
+}
+
+/// Draws the rows of a supply line and their risers, outside the symbol: from where each
+/// conductor turns away right to its riser, up to its row and along it to `run.end`, with the name
+/// above the end (the size of the names of the other buses). A cut line starts its rows right of
+/// its column with the reference back.
+pub fn draw_run_rows(c: &mut Canvas, poles: &[f32], top: f32, names: &[String], run: &LineRun) {
+    let n = poles.len();
+    for (k, (&x, name)) in poles.iter().zip(names).enumerate() {
+        let (Some(&y), Some(&r)) = (run.rows.get(k), run.risers.get(k)) else {
+            break;
+        };
+        match &run.cut {
+            None => {
+                let b = run_turn(top, k, n, false) + run.turn_dy;
+                c.line(&[(x, b), (r, b), (r, y), (run.end, y)], THICK, INK);
+            }
+            Some(cut) => {
+                c.line(&[(cut.start, y), (run.end, y)], THICK, INK);
+                c.text(
+                    cut.start,
+                    y - RUN_NAME_DY,
+                    &format!("{} {name}", cut.to_cut),
+                    TEXT,
+                    Align::Left,
+                    INK,
+                );
+            }
+        }
+        c.text(run.end, y - RUN_NAME_DY, name, TEXT, Align::Right, INK);
+        if let Some(to) = &run.onward {
+            c.text(run.end + 4.0, y + 4.0, to, TEXT, Align::Left, INK);
+        }
+    }
 }
 
 /// Draws `device` with its column starting at `left` and its top terminals at `top`.
@@ -129,18 +262,29 @@ pub fn draw_device(
     let last = poles[n - 1];
     let centre = (first + last) / 2.0;
 
-    let text_x = first - 8.0;
+    // A breaker's release arrow reaches further left than the blades of the other devices.
+    let text_x = first
+        - if device.kind == DeviceKind::Breaker {
+            16.0
+        } else {
+            8.0
+        };
     // A contact of a relay is named by its relay (`-K2`), the coil of which is drawn under it.
     let name = match device.kind {
         DeviceKind::Aux => format!("-{}", device.of),
+        // A terminal block that continues another one is named by it.
+        DeviceKind::Terminal if !device.of.is_empty() => format!("-{}", device.of),
         // The main contacts of another coil carry its designation too.
         DeviceKind::Contactor if !device.of.is_empty() => format!("-{}", device.of),
         _ => device.designation(),
     };
     // The designation is left of the symbol, the technical data under it (7.1.6.1, 7.1.2.4).
-    c.begin_label(&label_key(&device.id, "name"));
-    c.bold(text_x, top + TEXT_Y, &name, TEXT, Align::Right, INK);
-    c.end_label();
+    // A supply line is not a device of the panel: it shows no designation (`W1`).
+    if device.kind != DeviceKind::Line {
+        c.begin_label(&label_key(&device.id, "name"));
+        c.bold(text_x, top + TEXT_Y, &name, TEXT, Align::Right, INK);
+        c.end_label();
+    }
     // Under the designation of a contactor or a relay: where its coil is drawn (`/17.2`).
     let coil_line = matches!(
         device.kind,
@@ -189,8 +333,13 @@ pub fn draw_device(
                 c.circle(x, top + CONTACT_H, DOT, THIN, INK);
                 let (upper, lower) = (top + CONTACT_H * 0.3, top + CONTACT_H * 0.7);
                 c.line(&[(x, top + DOT), (x, upper)], THIN, INK);
-                // The blade, open: it moves to the right to close (7.4.4.4).
-                c.line(&[(x, upper), (x - 5.0, lower)], THIN, INK);
+                // The blade, open: it moves to the right to close (7.4.4.4). A breaker's blade
+                // starts left of the upper lead and ends on the lower one.
+                if device.kind == DeviceKind::Breaker {
+                    c.line(&[(x - 4.0, upper), (x, lower)], THIN, INK);
+                } else {
+                    c.line(&[(x, upper), (x - 5.0, lower)], THIN, INK);
+                }
                 c.line(&[(x, lower), (x, top + CONTACT_H - DOT)], THIN, INK);
                 match device.kind {
                     DeviceKind::Contactor | DeviceKind::Relay => {
@@ -200,8 +349,27 @@ pub fn draw_device(
                         // The bar across the blade of a disconnector.
                         c.line(&[(x - 5.0, lower - 3.0), (x + 1.0, lower - 3.0)], THIN, INK);
                     }
+                    DeviceKind::Breaker => {
+                        // The release of the breaker: an arrow off the blade.
+                        let tip = (x - 12.0, mid + 5.0);
+                        c.line(
+                            &[(x - 2.0, mid + 3.0), (tip.0 + 3.0, tip.1 - 0.6)],
+                            THIN,
+                            INK,
+                        );
+                        c.line(
+                            &[
+                                (tip.0 + 4.0, tip.1 - 3.0),
+                                tip,
+                                (tip.0 + 4.0, tip.1 + 3.0),
+                                (tip.0 + 4.0, tip.1 - 3.0),
+                            ],
+                            THIN,
+                            INK,
+                        );
+                    }
                     _ => {
-                        // The cross of the breaker.
+                        // The cross of the residual-current device.
                         c.line(&[(x - 4.0, upper - 8.0), (x + 4.0, upper)], THIN, INK);
                         c.line(&[(x - 4.0, upper), (x + 4.0, upper - 8.0)], THIN, INK);
                     }
@@ -229,7 +397,12 @@ pub fn draw_device(
             }
             // Mechanical link of the poles.
             if n > 1 {
-                c.dashed(&[(first - 5.0, mid), (last - 5.0, mid)], THIN, INK);
+                let shift = if device.kind == DeviceKind::Breaker {
+                    2.0
+                } else {
+                    5.0
+                };
+                c.dashed(&[(first - shift, mid), (last - shift, mid)], THIN, INK);
             }
             if device.kind == DeviceKind::Rcd {
                 // The toroid of the residual-current device around the conductors.
@@ -394,23 +567,25 @@ pub fn draw_device(
                 c.vtext(
                     x - 8.0,
                     top - 22.0,
-                    &format!("{}.{}", notes.sheet, k + 1),
+                    &format!("{}.{}", notes.sheet, notes.first + k + 1),
                     TEXT,
                     Align::Center,
                     INK,
                 );
             }
-            let x = last + POLE;
-            c.circle(x, top, DOT, THIN, INK);
-            geo.pe_top = Some((x, top));
-            c.vtext(
-                x - 8.0,
-                top + 28.0,
-                &format!("{}.{}PE", notes.sheet, n + 1),
-                TEXT,
-                Align::Center,
-                EARTH,
-            );
+            if !device.no_pe {
+                let x = last + POLE;
+                c.circle(x, top, DOT, THIN, INK);
+                geo.pe_top = Some((x, top));
+                c.vtext(
+                    x - 8.0,
+                    top + 28.0,
+                    &format!("{}.{}PE", notes.sheet, notes.first + n + 1),
+                    TEXT,
+                    Align::Center,
+                    EARTH,
+                );
+            }
         }
         // A contact of a relay on the power sheet, when it is in a chain.
         DeviceKind::Aux => {
@@ -426,9 +601,30 @@ pub fn draw_device(
                 );
             }
         }
-        // Not drawn on the power sheet: the feed is the bus of the sheet, the rest belongs to
-        // the control circuits.
-        DeviceKind::Feed | DeviceKind::Sensor | DeviceKind::Button => {}
+        // Not drawn as a device on the power sheet: the feed is the bus of the sheet, a supply line
+        // is a bus of its own, the rest belongs to the control circuits.
+        // A module is drawn as a box on its own (spec panel-elements, task 4).
+        DeviceKind::Feed | DeviceKind::Sensor | DeviceKind::Button | DeviceKind::Module => {}
+        // A supply line on the output of a device: each conductor goes down through the line and
+        // turns right into a bus of its own at a dot, with its name above the end; the devices
+        // below hang on the conductors. A crossing without a dot is no connection.
+        DeviceKind::Line if notes.run.is_some() => {
+            if let Some(run) = notes.run {
+                geo.out_y = draw_run(c, &poles, top, notes.names, run);
+            }
+        }
+        DeviceKind::Line => {
+            geo.out_y = top + LINE_FIRST + n as f32 * LINE_STEP;
+            for (k, (&x, name)) in poles.iter().zip(notes.names).enumerate() {
+                let y = top + LINE_FIRST + k as f32 * LINE_STEP;
+                c.line(&[(x, top), (x, geo.out_y)], THICK, INK);
+                if notes.bus_to > x {
+                    c.line(&[(x, y), (notes.bus_to, y)], THICK, INK);
+                    c.dot(x, y, DOT, INK);
+                    c.text(notes.bus_to, y - 3.0, name, TEXT_S, Align::Right, INK);
+                }
+            }
+        }
     }
     if notes.pe_top
         && matches!(

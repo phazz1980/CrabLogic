@@ -4,3 +4,8 @@ description = "Термостат с OLED-экраном, LCD 1602 и меню �
 
 [board]
 fqbn = "esp32:esp32:esp32"   # ESP32 DevKit
+
+# Общая шина I²C: дисплеи и расширители берут выводы отсюда.
+[i2c]
+sda = 21
+scl = 22

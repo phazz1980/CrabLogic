@@ -345,7 +345,12 @@ fn an_entry_of_the_palette_dropped_on_a_sheet_makes_its_device_there() {
     let drop = |p: &mut crab_core::Project, kind, part| {
         drop_new(
             p,
-            PalettePayload { kind, part },
+            &[],
+            PalettePayload {
+                kind,
+                part,
+                element: None,
+            },
             on,
             Some(4),
             (120.0, 200.0),
@@ -372,7 +377,7 @@ fn an_entry_of_the_palette_dropped_on_a_sheet_makes_its_device_there() {
     );
     // Every entry of the palette has a picture.
     for (_, kinds) in GROUPS {
-        for &kind in kinds {
+        for &kind in kinds.iter().filter(|&&k| k != DeviceKind::Module) {
             for (part, _) in palette_entries(kind) {
                 let pv = crab_schematic::preview(kind, part, crab_core::Supply::Ac230);
                 assert!(!pv.ops.is_empty(), "{kind:?} {part:?}");
@@ -428,7 +433,12 @@ fn a_dropped_entry_is_drawn_on_its_sheet() {
             let number = doc0.sheets.iter().position(|s| s.id == Some(on)).unwrap() + 1;
             let id = drop_new(
                 &mut project,
-                PalettePayload { kind, part },
+                &[],
+                PalettePayload {
+                    kind,
+                    part,
+                    element: None,
+                },
                 on,
                 Some(number),
                 (300.0, 300.0),
@@ -577,6 +587,11 @@ fn a_contact_is_in_one_circuit_only() {
         id: "Q1_1".into(),
         kind: DeviceKind::Aux,
         via: String::new(),
+        no_pe: false,
+        names: Vec::new(),
+        main: false,
+        element: String::new(),
+        data: Default::default(),
         rating: String::new(),
         part: String::new(),
         bind: "button".into(),
@@ -598,13 +613,252 @@ fn a_contact_is_in_one_circuit_only() {
 }
 
 #[test]
-fn only_breakers_rcds_contactors_and_relays_have_contacts() {
+fn only_breakers_rcds_contactors_relays_and_modules_have_contacts() {
     for kind in DeviceKind::ALL {
         let expected = matches!(
             kind,
-            DeviceKind::Breaker | DeviceKind::Rcd | DeviceKind::Contactor | DeviceKind::Relay
+            DeviceKind::Breaker
+                | DeviceKind::Rcd
+                | DeviceKind::Contactor
+                | DeviceKind::Relay
+                | DeviceKind::Module
         );
         assert_eq!(can_have_contacts(kind), expected, "{kind:?}");
     }
     assert!(!can_have_contacts(DeviceKind::Aux));
+}
+
+/// A motor dropped on a sheet is named by it like a coil: `M4.1`, `M4.2`.
+#[test]
+fn a_motor_dropped_on_a_sheet_is_named_by_the_sheet() {
+    use crab_schematic::PalettePart::Whole;
+    let mut project =
+        crab_core::Project::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/pump"))
+            .unwrap();
+    project.panel = crab_core::Panel::default();
+    let drop = |p: &mut crab_core::Project| {
+        drop_new(
+            p,
+            &[],
+            PalettePayload {
+                kind: DeviceKind::Motor,
+                part: Whole,
+                element: None,
+            },
+            SheetId::Free(0),
+            Some(4),
+            (50.0, 50.0),
+        )
+    };
+    assert_eq!(drop(&mut project), "M4.1");
+    assert_eq!(drop(&mut project), "M4.2");
+}
+
+/// A disconnector is named by the sheet like a relay: `Q4.1`, `Q4.2`.
+#[test]
+fn a_switch_dropped_on_a_sheet_is_named_by_the_sheet() {
+    use crab_schematic::PalettePart::Whole;
+    let mut project =
+        crab_core::Project::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/pump"))
+            .unwrap();
+    project.panel = crab_core::Panel::default();
+    let drop = |p: &mut crab_core::Project| {
+        drop_new(
+            p,
+            &[],
+            PalettePayload {
+                kind: DeviceKind::Switch,
+                part: Whole,
+                element: None,
+            },
+            SheetId::Free(0),
+            Some(4),
+            (50.0, 50.0),
+        )
+    };
+    assert_eq!(drop(&mut project), "Q4.1");
+    assert_eq!(drop(&mut project), "Q4.2");
+}
+
+/// A wire drawn between the poles of switching devices feeds one from the other; to a supply line
+/// it feeds the device straight from the feed (spec power-line, task 7).
+#[test]
+fn a_wire_between_poles_sets_what_feeds_the_device() {
+    let mut panel = crab_core::Panel::default();
+    for (id, kind) in [
+        ("Q1", DeviceKind::Breaker),
+        ("Q2", DeviceKind::Breaker),
+        ("M1", DeviceKind::Motor),
+    ] {
+        panel.devices.push(new_device(id.to_owned(), kind));
+    }
+    // Supply side to a supply line: fed straight from the feed.
+    assert_eq!(
+        power_feed(&panel, ("Q2", "1"), PowerEnd::Bus),
+        Some(("Q2".to_owned(), None))
+    );
+    // Supply side to the load side of another device, and the other way round.
+    let expect = Some(("Q2".to_owned(), Some("Q1".to_owned())));
+    assert_eq!(
+        power_feed(&panel, ("Q2", "3"), PowerEnd::Pin("Q1", "2")),
+        expect
+    );
+    assert_eq!(
+        power_feed(&panel, ("Q1", "4"), PowerEnd::Pin("Q2", "1")),
+        expect
+    );
+    // Not a feed: load side to a line, two supply sides, a device to itself, a motor.
+    assert_eq!(power_feed(&panel, ("Q1", "2"), PowerEnd::Bus), None);
+    assert_eq!(
+        power_feed(&panel, ("Q1", "1"), PowerEnd::Pin("Q2", "1")),
+        None
+    );
+    assert_eq!(
+        power_feed(&panel, ("Q1", "1"), PowerEnd::Pin("Q1", "2")),
+        None
+    );
+    assert_eq!(power_feed(&panel, ("M1", "L1"), PowerEnd::Bus), None);
+    // A supply line feeds what is drawn to it, whatever its pin is called.
+    panel
+        .devices
+        .push(new_device("W1".to_owned(), DeviceKind::Line));
+    assert_eq!(
+        power_feed(&panel, ("Q2", "1"), PowerEnd::Pin("W1", "L1")),
+        Some(("Q2".to_owned(), Some("W1".to_owned())))
+    );
+    // The core does the connecting.
+    panel.feed_from("Q2", Some("Q1")).unwrap();
+    assert_eq!(panel.device("Q1").unwrap().load, "Q2");
+}
+
+/// A residual-current device and fuses are named by the sheet like a relay: `Q4.1`, `F4.1`.
+#[test]
+fn an_rcd_and_fuses_dropped_on_a_sheet_are_named_by_the_sheet() {
+    use crab_schematic::PalettePart::Whole;
+    let mut project =
+        crab_core::Project::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/pump"))
+            .unwrap();
+    project.panel = crab_core::Panel::default();
+    let mut drop = |kind| {
+        drop_new(
+            &mut project,
+            &[],
+            PalettePayload {
+                kind,
+                part: Whole,
+                element: None,
+            },
+            SheetId::Free(0),
+            Some(4),
+            (50.0, 50.0),
+        )
+    };
+    assert_eq!(drop(DeviceKind::Breaker), "Q4.1");
+    assert_eq!(drop(DeviceKind::Rcd), "Q4.2");
+    assert_eq!(drop(DeviceKind::Fuse), "F4.1");
+    assert_eq!(drop(DeviceKind::Fuse), "F4.2");
+}
+
+/// An element of the user in the palette: dropped on a sheet it makes a module with the next
+/// designation of its letters, the project gets a copy of the element, and the module is drawn
+/// there with its terminals.
+#[test]
+fn an_element_of_the_palette_dropped_on_a_sheet_makes_a_module_there() {
+    use crab_core::panel_element::{ElementDef, GroupKind, Side, TerminalGroup};
+    let element = ElementDef {
+        id: "thermo2".into(),
+        name: "Терморегулятор".into(),
+        prefix: "A".into(),
+        group: String::new(),
+        svg: String::new(),
+        grid: Default::default(),
+        fields: Vec::new(),
+        groups: vec![
+            TerminalGroup {
+                caption: "Питание".into(),
+                kind: GroupKind::Power,
+                side: Side::Top,
+                terminals: vec!["L".into(), "N".into()],
+            },
+            TerminalGroup::numbered("Датчики", GroupKind::Inputs, Side::Left, 1, 2),
+        ],
+    };
+    let elements = vec![element.clone()];
+    let mut project =
+        crab_core::Project::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/pump"))
+            .unwrap();
+    project.panel = crab_core::Panel::default();
+    let payload = PalettePayload {
+        kind: DeviceKind::Module,
+        part: crab_schematic::PalettePart::Whole,
+        element: Some(0),
+    };
+    let on = SheetId::Free(0);
+    let first = drop_new(&mut project, &elements, payload, on, None, (200.0, 300.0));
+    let second = drop_new(&mut project, &elements, payload, on, None, (500.0, 300.0));
+    assert_eq!((first.as_str(), second.as_str()), ("A1", "A2"));
+    // One copy of the element, whatever the number of the modules.
+    assert_eq!(project.panel.elements, vec![element.clone()]);
+    let a1 = project.panel.device("A1").unwrap();
+    assert_eq!(
+        (a1.kind, a1.element.as_str()),
+        (DeviceKind::Module, "thermo2")
+    );
+    assert_eq!(project.panel_layout.placed["A2"].sheet, on);
+    // The picture of the palette is the box with its terminals.
+    assert!(!crab_schematic::element_preview(&element).ops.is_empty());
+    // A module of an element the palette does not know is not made.
+    let lost = PalettePayload {
+        element: Some(9),
+        ..payload
+    };
+    let before = project.panel.devices.len();
+    drop_new(&mut project, &elements, lost, on, None, (0.0, 0.0));
+    assert_eq!(
+        project
+            .panel
+            .devices
+            .iter()
+            .filter(|d| d.kind == DeviceKind::Module)
+            .count(),
+        before
+    );
+}
+
+/// A module put on a numbered sheet is named by it like a coil (`A4.1`), and a module moved to
+/// another sheet is offered the name of that sheet.
+#[test]
+fn a_module_dropped_on_a_numbered_sheet_is_named_by_the_sheet() {
+    use crab_core::panel_element::{ElementDef, GroupKind, Side, TerminalGroup};
+    let element = ElementDef {
+        id: "m".into(),
+        name: "M".into(),
+        prefix: "A".into(),
+        groups: vec![TerminalGroup::numbered(
+            "",
+            GroupKind::Plain,
+            Side::Top,
+            1,
+            2,
+        )],
+        ..Default::default()
+    };
+    let mut project =
+        crab_core::Project::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/pump"))
+            .unwrap();
+    project.panel = crab_core::Panel::default();
+    let payload = PalettePayload {
+        kind: DeviceKind::Module,
+        part: crab_schematic::PalettePart::Whole,
+        element: Some(0),
+    };
+    let on = SheetId::Free(0);
+    let elements = [element];
+    let first = drop_new(&mut project, &elements, payload, on, Some(4), (0.0, 0.0));
+    let second = drop_new(&mut project, &elements, payload, on, Some(4), (50.0, 0.0));
+    assert_eq!((first.as_str(), second.as_str()), ("A4.1", "A4.2"));
+    assert_eq!(
+        super::tree::sheet_name_offer("A4.1", DeviceKind::Module, &project.panel, 6).as_deref(),
+        Some("A6.1")
+    );
 }

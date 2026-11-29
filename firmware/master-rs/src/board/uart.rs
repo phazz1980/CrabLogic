@@ -11,8 +11,8 @@
 //! fitted; op 7 new frame format as text ("8E1"), 1 if it is a format.
 
 use super::spin::Spin;
-use crab_master_rs::console_in::ConsoleIn;
 use crab_kernel::host::Mem;
+use crab_master_rs::console_in::ConsoleIn;
 use esp_idf_svc::sys;
 use std::io::Write;
 use std::time::{Duration, Instant};

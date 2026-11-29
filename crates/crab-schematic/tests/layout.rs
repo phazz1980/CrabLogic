@@ -162,22 +162,28 @@ fn a_moved_device_of_the_control_sheet_has_an_orthogonal_signal_wire() {
     assert_eq!(wire_points(&after, &signal).len(), 4);
 }
 
+/// A symbol goes where it is moved: the sheet puts no limit on the shift (the frame does not
+/// hold it).
 #[test]
-fn a_symbol_never_leaves_the_frame() {
+fn a_symbol_goes_where_it_is_moved() {
     let (lib, mut project) = setup();
+    let (before, _) = build(&project, &lib);
+    let power = origin(&before, "power", "K1");
+    let control = origin(&before, "control", "B1");
     project
         .panel_layout
-        .set_shift(&symbol_key("power", "K1"), 100_000.0, 100_000.0);
+        .set_shift(&symbol_key("power", "K1"), 5_000.0, -300.0);
     project
         .panel_layout
-        .set_shift(&symbol_key("control", "B1"), -100_000.0, 100_000.0);
-    let (doc, _) = build(&project, &lib);
-    let page = &doc.page;
-    for (view, device) in [("power", "K1"), ("control", "B1")] {
-        let (x, y) = origin(&doc, view, device);
-        assert!(x >= page.x0() && x <= page.x1(), "{view} {device} x={x}");
-        assert!(y >= page.y0() && y <= page.y1(), "{view} {device} y={y}");
-    }
+        .set_shift(&symbol_key("control", "B1"), -5_000.0, 800.0);
+    let (after, _) = build(&project, &lib);
+    let moved = origin(&after, "power", "K1");
+    assert_eq!((moved.0 - power.0, moved.1 - power.1), (5_000.0, -300.0));
+    let moved = origin(&after, "control", "B1");
+    assert_eq!(
+        (moved.0 - control.0, moved.1 - control.1),
+        (-5_000.0, 800.0)
+    );
 }
 
 #[test]

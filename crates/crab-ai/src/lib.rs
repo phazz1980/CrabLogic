@@ -7,6 +7,7 @@
 
 pub mod agent;
 pub mod folder;
+pub use folder::{read_live_values, upload_project};
 pub mod openai;
 pub mod panel;
 pub mod provider;
@@ -89,6 +90,18 @@ pub fn tools() -> Vec<Tool> {
             name: "remove_block",
             description: "Удалить блок вместе с его связями.",
             input_schema: json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
+        },
+        Tool {
+            name: "batch",
+            description: "Выполнить несколько команд одной правкой (одна отмена в редакторе): если одна \
+                не прошла, проект не меняется. Возвращает результаты команд по порядку. Без \
+                create_block_type, build_panel, upload, read_live_values и вложенного batch.",
+            input_schema: json!({"type": "object", "properties": {
+                "commands": {"type": "array", "items": {"type": "object", "properties": {
+                    "name": {"type": "string", "description": "имя команды"},
+                    "args": {"type": "object", "description": "аргументы команды"}
+                }, "required": ["name"]}}
+            }, "required": ["commands"]}),
         },
         Tool {
             name: "move_block",
@@ -214,12 +227,34 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_variable_block",
-            description: "Поставить на плату блок чтения (var_get, выход out) или записи (var_set, вход in) переменной.",
+            description: "Поставить на плату блок чтения (var_get, выход out) или записи (var_set, вход in) переменной. Необязательные x и y задают точку на листе; без них блок ставится в свободное место.",
             input_schema: json!({"type": "object", "properties": {
                 "var": {"type": "string"},
                 "write": {"type": "boolean"},
-                "sheet": {"type": "integer"}
+                "sheet": {"type": "integer"},
+                "x": {"type": "number"},
+                "y": {"type": "number"}
             }, "required": ["var", "write"]}),
+        },
+        Tool {
+            name: "delete_from_sheet",
+            description: "Убрать блок с листа, как Delete в редакторе: сервис (Wi-Fi, MQTT и т. п.) и вход или выход платы (тег) остаются в проекте, их связи и место пропадают; копия тега удаляется; прочие блоки удаляются вместе с связями.",
+            input_schema: json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
+        },
+        Tool {
+            name: "place_on_sheet",
+            description: "Поставить на лист блок проекта (тег, сервис или обычный блок) в точку x, y платы sheet. Тег, который уже стоит на листе, получает копию (id вида «<тег>_2»). Ответ: id поставленного блока.",
+            input_schema: json!({"type": "object", "properties": {
+                "id": {"type": "string"},
+                "sheet": {"type": "integer", "description": "номер платы"},
+                "x": {"type": "number"},
+                "y": {"type": "number"}
+            }, "required": ["id", "sheet", "x", "y"]}),
+        },
+        Tool {
+            name: "remove_tag",
+            description: "Убрать тег (вход или выход платы) из проекта вместе со всеми его копиями на листах.",
+            input_schema: json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
         },
         Tool {
             name: "check",
@@ -317,7 +352,12 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                     if filter.is_empty() {
                         // Whole library: names only, ports via get_block_type or a filter.
                         let i = &b.def.info;
-                        json!({"type": i.kind, "name": i.name, "group": i.group, "description": i.description})
+                        let mut item = json!({"type": i.kind, "name": i.name, "group": i.group, "description": i.description});
+                        // User blocks are marked, so the library can show them apart.
+                        if lib.is_user(&i.kind) {
+                            item["user"] = Value::Bool(true);
+                        }
+                        item
                     } else {
                         block_summary(b)
                     }
@@ -666,15 +706,102 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
             let var = s("var")?;
             let write = args.get("write").and_then(Value::as_bool).unwrap_or(false);
             let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(1) as u32;
+            let xy = (
+                args.get("x").and_then(Value::as_f64),
+                args.get("y").and_then(Value::as_f64),
+            );
             let mut new_id = String::new();
             ctx.edit(&mut |p| {
-                let pos = p.free_position(sheet);
+                let pos = match xy {
+                    (Some(x), Some(y)) => BlockPos {
+                        sheet,
+                        x: x as f32,
+                        y: y as f32,
+                    },
+                    _ => p.free_position(sheet),
+                };
                 new_id = p
                     .add_var_block(&var, write, pos)
                     .map_err(|e| e.to_string())?;
                 Ok(())
             })?;
             Ok(json!({"id": new_id, "check": report(ctx.project(), &lib)}))
+        }
+        "delete_from_sheet" => {
+            let id = s("id")?;
+            ctx.edit(&mut |p| {
+                let kind = p
+                    .logic
+                    .block(&id)
+                    .ok_or_else(|| format!("нет блока «{id}»"))?
+                    .kind
+                    .clone();
+                let tag = p.logic.tag_of(&id).to_owned();
+                if SERVICE_KINDS.contains(&kind.as_str()) {
+                    p.take_service_off_board(&id).map_err(|e| e.to_string())?;
+                } else if is_board_tag(p, &lib, &tag) || p.is_widget(&id) {
+                    p.take_off_board(&id).map_err(|e| e.to_string())?;
+                } else {
+                    // A display takes its menu blocks with it.
+                    if is_display(&kind) {
+                        for menu in menus_of(p, &id) {
+                            p.remove_block(&menu).map_err(|e| e.to_string())?;
+                        }
+                    }
+                    p.remove_block(&id).map_err(|e| e.to_string())?;
+                }
+                p.release_unused_services(&lib).map_err(|e| e.to_string())
+            })?;
+            Ok(ok(ctx, &lib))
+        }
+        "place_on_sheet" => {
+            let id = s("id")?;
+            let sheet = args
+                .get("sheet")
+                .and_then(Value::as_u64)
+                .ok_or("нужен целый номер платы sheet")? as u32;
+            let x = args
+                .get("x")
+                .and_then(Value::as_f64)
+                .ok_or("нужен числовой x")? as f32;
+            let y = args
+                .get("y")
+                .and_then(Value::as_f64)
+                .ok_or("нужен числовой y")? as f32;
+            let mut placed = String::new();
+            ctx.edit(&mut |p| {
+                if p.logic.block(&id).is_none() {
+                    return Err(format!("нет блока «{id}»"));
+                }
+                let pos = BlockPos { sheet, x, y };
+                let tag = p.logic.tag_of(&id).to_owned();
+                // A tag already on the sheets gets one more image; otherwise the block itself is placed.
+                let on_sheet = std::iter::once(tag.as_str())
+                    .chain(p.logic.tag_copies(&tag))
+                    .any(|b| p.layout.blocks.contains_key(b));
+                if is_board_tag(p, &lib, &tag) && (on_sheet || p.is_widget(&tag)) {
+                    placed = p.add_tag_copy(&tag, pos).map_err(|e| e.to_string())?;
+                } else {
+                    p.layout.blocks.insert(id.clone(), pos);
+                    placed = id.clone();
+                }
+                Ok(())
+            })?;
+            Ok(json!({"id": placed, "check": report(ctx.project(), &lib)}))
+        }
+        "remove_tag" => {
+            let id = s("id")?;
+            ctx.edit(&mut |p| {
+                if p.logic.block(&id).is_none() {
+                    return Err(format!("нет блока «{id}»"));
+                }
+                let tag = p.logic.tag_of(&id).to_owned();
+                if !is_board_tag(p, &lib, &tag) {
+                    return Err(format!("«{id}» не тег: у него нет вывода на плату"));
+                }
+                p.remove_tag(&id).map_err(|e| e.to_string())
+            })?;
+            Ok(ok(ctx, &lib))
         }
         "check" => Ok(report(ctx.project(), &lib)),
         "build" => {
@@ -725,12 +852,154 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
             )?;
             Ok(json!({"created": kind}))
         }
+        "batch" => batch(ctx, args.get("commands")),
         other => Err(format!("неизвестная команда «{other}»")),
     }
 }
 
+/// The project as a batch of commands changes it: every edit lands on this copy, the real
+/// context gets the result as one edit (one undo step in the editor).
+struct BatchContext {
+    project: Project,
+    library: Library,
+    library_dir: std::path::PathBuf,
+}
+
+impl Context for BatchContext {
+    fn project(&self) -> &Project {
+        &self.project
+    }
+
+    fn library(&self) -> &Library {
+        &self.library
+    }
+
+    fn library_dir(&self) -> std::path::PathBuf {
+        self.library_dir.clone()
+    }
+
+    fn edit(
+        &mut self,
+        edit: &mut dyn FnMut(&mut Project) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // All or nothing for each command, as in the real contexts.
+        let mut p = self.project.clone();
+        edit(&mut p)?;
+        self.project = p;
+        Ok(())
+    }
+
+    fn upload_modules(&mut self, _: Option<String>, _: bool) -> Result<String, String> {
+        Err("заливку нельзя выполнять в пачке команд".into())
+    }
+
+    fn live_values(&mut self) -> Result<Vec<(String, String, bool)>, String> {
+        Err("живые значения нельзя читать в пачке команд".into())
+    }
+
+    fn reload_library(&mut self) -> Result<(), String> {
+        Err("библиотеку нельзя менять в пачке команд".into())
+    }
+}
+
+/// Runs `commands` (`[{"name", "args"}]`) one after another as one edit: if one fails, nothing
+/// is changed. Returns the results of the commands in order.
+fn batch(ctx: &mut dyn Context, commands: Option<&Value>) -> Result<Value, String> {
+    // Commands that write files or talk to the board cannot be undone with the project.
+    const OUTSIDE: [&str; 5] = [
+        "batch",
+        "create_block_type",
+        "build_panel",
+        "upload",
+        "read_live_values",
+    ];
+    let commands = commands
+        .and_then(Value::as_array)
+        .ok_or("нужен аргумент «commands»: список команд {name, args}")?;
+    for (n, c) in commands.iter().enumerate() {
+        let name = c
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("команда {}: нет «name»", n + 1))?;
+        if OUTSIDE.contains(&name) {
+            return Err(format!(
+                "команда {} «{name}» не меняет проект и в пачку не входит: вызовите её отдельно",
+                n + 1
+            ));
+        }
+    }
+    let mut inner = BatchContext {
+        project: ctx.project().clone(),
+        library: ctx.library().clone(),
+        library_dir: ctx.library_dir(),
+    };
+    let mut results = Vec::with_capacity(commands.len());
+    for (n, c) in commands.iter().enumerate() {
+        let name = c["name"].as_str().unwrap_or_default();
+        let args = c.get("args").cloned().unwrap_or_else(|| json!({}));
+        let result = call(&mut inner, name, &args)
+            .map_err(|e| format!("команда {} «{name}»: {e}", n + 1))?;
+        results.push(result);
+    }
+    if inner.project != *ctx.project() {
+        let done = inner.project;
+        ctx.edit(&mut |p| {
+            *p = done.clone();
+            Ok(())
+        })?;
+    }
+    Ok(json!({"results": results}))
+}
+
 fn ok(ctx: &dyn Context, lib: &Library) -> Value {
     json!({"ok": true, "check": report(ctx.project(), lib)})
+}
+
+/// Network services: they leave the sheet, keep their settings in the project.
+const SERVICE_KINDS: [&str; 11] = [
+    "wifi",
+    "ethernet",
+    "mqtt",
+    "mqtt_publish",
+    "mqtt_subscribe",
+    "web_ui",
+    "lora_e220",
+    "lora_point",
+    "lora_centre",
+    "uart_read",
+    "uart_send",
+];
+
+/// Displays: their menu blocks are removed with them.
+const DISPLAY_KINDS: [&str; 2] = ["oled", "lcd"];
+
+/// Kind of the menu blocks of a display.
+const MENU_KIND: &str = "menu";
+
+fn is_display(kind: &str) -> bool {
+    DISPLAY_KINDS.contains(&kind)
+}
+
+/// Whether `tag` is an input or output of the board that lives in the tree and on the sheets:
+/// a widget, or a block with a board pin (a display is not one).
+fn is_board_tag(p: &Project, lib: &Library, tag: &str) -> bool {
+    p.is_widget(tag)
+        || p.logic
+            .block(tag)
+            .is_some_and(|b| !is_display(&b.kind) && p.is_tag(lib, tag))
+}
+
+/// Ids of the menu blocks that belong to the display `display`.
+fn menus_of(p: &Project, display: &str) -> Vec<String> {
+    p.logic
+        .blocks
+        .iter()
+        .filter(|b| {
+            b.kind == MENU_KIND
+                && matches!(b.params.get("display"), Some(ParamValue::Text(t)) if t == display)
+        })
+        .map(|b| b.id.clone())
+        .collect()
 }
 
 /// Pins taken by blocks and, for a known chip, the free ones with their notes.
@@ -795,7 +1064,11 @@ pub fn report(project: &Project, lib: &Library) -> Value {
         r.diagnostics
             .iter()
             .filter(|d| d.severity == sev)
-            .map(|d| json!({"kind": d.kind.id(), "message": d.message}))
+            .map(|d| match &d.block {
+                // The block lets the editor (and the model) go straight to the problem.
+                Some(block) => json!({"kind": d.kind.id(), "message": d.message, "block": block}),
+                None => json!({"kind": d.kind.id(), "message": d.message}),
+            })
             .collect()
     };
     let order: Vec<&str> = if r.has_errors() {

@@ -59,7 +59,7 @@ impl AiConf {
                 });
                 ui.separator();
                 ui.weak(crate::i18n::tr("Ключи хранятся в editor.toml на этом компьютере открытым текстом."));
-                if ui.button(crate::i18n::tr("Сохранить")).clicked() {
+                if crate::md::filled(ui, crate::i18n::tr("Сохранить")).clicked() {
                     save = true;
                 }
             });

@@ -1,0 +1,371 @@
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import * as api from "@/api";
+import type { BlockInfo, ParamInfo } from "@/api";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
+import { durationMs, durationParts, durationText, joinParts } from "@/logic/duration";
+
+function errorText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+const INPUT_CLASS =
+  "h-7 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function Hint({ children }: { children: ReactNode }) {
+  return <div className="text-xs text-muted-foreground">{children}</div>;
+}
+
+/**
+ * The description of a parameter, shown only while the mouse is over its row: a floating note
+ * (fixed, so the scrolling column does not clip it) in a slightly larger font than the row.
+ */
+function useHoverNote(text: string) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const handlers = text
+    ? {
+        onMouseEnter: (e: MouseEvent<HTMLElement>) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setAt({ x: r.left, y: r.bottom + 4 });
+        },
+        onMouseLeave: () => setAt(null),
+      }
+    : {};
+  const note =
+    at && text ? (
+      <div
+        role="tooltip"
+        style={{ left: at.x, top: at.y }}
+        className="pointer-events-none fixed z-[60] max-w-sm rounded-md border border-border bg-popover px-2.5 py-1.5 text-[13px] leading-snug text-popover-foreground shadow-md"
+      >
+        {text}
+      </div>
+    ) : null;
+  return { handlers, note };
+}
+
+/** Switch for a bool parameter: applies at once. */
+function BoolField({ value, onCommit }: { value: boolean; onCommit: (v: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={value}
+      onClick={() => onCommit(!value)}
+      className={cn(
+        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        value ? "border-primary bg-primary" : "border-input bg-muted",
+      )}
+    >
+      <span
+        className={cn(
+          "inline-block size-3.5 rounded-full transition-transform",
+          value ? "translate-x-[18px] bg-primary-foreground" : "translate-x-0.5 bg-muted-foreground",
+        )}
+      />
+    </button>
+  );
+}
+
+/** Number (int, float or pin). Commits on blur or Enter; an invalid value is reverted. */
+function NumberField({ param, onCommit }: { param: ParamInfo; onCommit: (v: number) => void }) {
+  const current = String(param.value ?? "");
+  const [draft, setDraft] = useState(current);
+  useEffect(() => setDraft(current), [current]);
+
+  const commit = () => {
+    const n = Number(draft);
+    const isInt = param.kind !== "float";
+    const valid =
+      draft.trim() !== "" &&
+      Number.isFinite(n) &&
+      (!isInt || Number.isInteger(n)) &&
+      (param.min === null || n >= param.min) &&
+      (param.max === null || n <= param.max);
+    if (!valid) {
+      setDraft(current);
+      return;
+    }
+    if (n !== Number(param.value)) onCommit(n);
+  };
+
+  return (
+    <input
+      type="number"
+      className={INPUT_CLASS}
+      value={draft}
+      min={param.min ?? undefined}
+      max={param.max ?? undefined}
+      step={param.kind === "float" ? "any" : 1}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+      }}
+    />
+  );
+}
+
+/**
+ * A time as minutes : seconds : milliseconds. Commits when a field is left or on Enter; an empty
+ * field is 0, more than 59 s or 999 ms carries over; an invalid value is reverted.
+ */
+function DurationField({ param, onCommit }: { param: ParamInfo; onCommit: (v: string) => void }) {
+  const current = String(param.value ?? "");
+  const total = durationMs(current) ?? 0;
+  const shown = durationParts(total);
+  const initial = [String(shown.min), String(shown.sec), String(shown.ms)];
+  const [fields, setFields] = useState(initial);
+  useEffect(
+    () => setFields([String(shown.min), String(shown.sec), String(shown.ms)]),
+    [shown.min, shown.sec, shown.ms],
+  );
+
+  const commit = () => {
+    const ms = joinParts(fields[0], fields[1], fields[2]);
+    if (ms === null) {
+      setFields(initial);
+      return;
+    }
+    if (ms !== total || durationMs(current) === null) onCommit(durationText(ms));
+    else setFields(initial);
+  };
+
+  const part = (i: number, unit: string, width: string) => (
+    <label className="flex min-w-0 items-center gap-0.5" title={unit}>
+      <input
+        type="text"
+        inputMode="numeric"
+        aria-label={`${param.label}, ${unit}`}
+        className={cn(INPUT_CLASS, width, "px-1 text-right tabular-nums")}
+        value={fields[i]}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setFields((f) => f.map((v, j) => (j === i ? e.target.value : v)))}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
+      />
+      <span className="shrink-0 text-[11px] text-muted-foreground">{unit}</span>
+    </label>
+  );
+
+  return (
+    <div className="flex w-full items-center gap-1">
+      {part(0, "мин", "w-11")}
+      {part(1, "сек", "w-9")}
+      {part(2, "мс", "w-11")}
+    </div>
+  );
+}
+
+/** Text parameter. Commits on blur or Enter. */
+function TextField({ param, onCommit }: { param: ParamInfo; onCommit: (v: string) => void }) {
+  const current = String(param.value ?? "");
+  const [draft, setDraft] = useState(current);
+  useEffect(() => setDraft(current), [current]);
+
+  const commit = () => {
+    const text = draft.trim();
+    if (text !== current) onCommit(text);
+  };
+
+  return (
+    <input
+      type="text"
+      className={INPUT_CLASS}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+      }}
+    />
+  );
+}
+
+/**
+ * One parameter of the block: a control by its kind, or a select when it has choices. `stacked`
+ * puts the label above the control, for a narrow side panel.
+ */
+export function ParamField({
+  param,
+  onCommit,
+  stacked = false,
+}: {
+  param: ParamInfo;
+  onCommit: (v: unknown) => void;
+  stacked?: boolean;
+}) {
+  let control: ReactNode;
+  if (param.choices.length > 0) {
+    const index = param.choices.findIndex((c) => c.value === param.value);
+    control = (
+      <select
+        aria-label={param.label}
+        className={INPUT_CLASS}
+        value={index}
+        onChange={(e) => onCommit(param.choices[Number(e.target.value)].value)}
+      >
+        {index < 0 && <option value={-1}>{String(param.value)}</option>}
+        {param.choices.map((c, i) => (
+          <option key={i} value={i}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+    );
+  } else if (param.pins) {
+    const chosen = param.pins.find((c) => c.gpio === param.value);
+    // A taken pin can still be chosen (two blocks on purpose), but it is orange and warned about.
+    control = (
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <select
+          aria-label={param.label}
+          className={cn(INPUT_CLASS, chosen && !chosen.free && "text-(--md-warning)")}
+          value={String(param.value)}
+          onChange={(e) => onCommit(Number(e.target.value))}
+        >
+          {!chosen && <option value={String(param.value)}>GPIO{String(param.value)} — нет на плате</option>}
+          {param.pins.map((c) => (
+            <option key={c.gpio} value={c.gpio} className={c.free ? "text-foreground" : "text-(--md-warning)"}>
+              {c.text}
+            </option>
+          ))}
+        </select>
+        {chosen && !chosen.free && (
+          <span className="text-[11px] text-(--md-warning)">⚠ Вывод уже занят другим блоком.</span>
+        )}
+      </div>
+    );
+  } else if (param.kind === "bool") {
+    control = <BoolField value={param.value === true} onCommit={onCommit} />;
+  } else if (param.kind === "int" || param.kind === "float" || param.kind === "pin") {
+    control = <NumberField param={param} onCommit={onCommit} />;
+  } else if (param.kind === "duration") {
+    control = <DurationField param={param} onCommit={onCommit} />;
+  } else {
+    control = <TextField param={param} onCommit={onCommit} />;
+  }
+
+  const hint = [param.description, param.as_input ? "Можно подать со входа блока." : ""].filter(Boolean).join("\n");
+  const { handlers, note } = useHoverNote(hint);
+  return (
+    <div
+      className={cn(
+        "rounded-md px-1 py-0.5 hover:bg-accent/40",
+        stacked ? "flex flex-col gap-0.5" : "grid grid-cols-[minmax(0,1fr)_13rem] items-center gap-2",
+      )}
+      {...handlers}
+    >
+      <span className={cn("truncate text-xs", hint && "cursor-help")}>
+        {param.label}
+        {param.as_input && <span className="ml-1 text-[11px] text-muted-foreground">⇠</span>}
+      </span>
+      <div className="flex min-w-0 items-center">{control}</div>
+      {note}
+    </div>
+  );
+}
+
+export interface PropertiesPanelProps {
+  /** The selected block, or null. */
+  blockId: string | null;
+  /** Changes after every edit: the properties are read again. */
+  revision: number;
+  /** Reloads the project after a parameter is changed. */
+  onEdited: () => Promise<void>;
+  onError: (e: unknown) => void;
+}
+
+/** Properties of the selected block: its name, description and parameters. */
+export function PropertiesPanel({ blockId, revision, onEdited, onError }: PropertiesPanelProps) {
+  const [info, setInfo] = useState<BlockInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!blockId) {
+      setInfo(null);
+      setError(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .blockInfo(blockId)
+      .then((v) => {
+        if (cancelled) return;
+        setInfo(v);
+        setError(null);
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setInfo(null);
+        setError(errorText(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [blockId, revision]);
+
+  const setParam = async (name: string, value: unknown) => {
+    if (!info) return;
+    const pin = info.params.find((p) => p.name === name)?.pins?.find((c) => c.gpio === value);
+    const holder = pin && !pin.free ? pin.holder : undefined;
+    if (pin && !pin.free && !holder && !window.confirm(`${pin.text}.\nВсё равно выбрать этот вывод?`)) return;
+    if (holder && !window.confirm(`${pin!.text}.\nОсвободить вывод у «${holder.block}» и отдать этому блоку?`)) {
+      return;
+    }
+    try {
+      const own = { name: "set_params", args: { id: info.id, params: { [name]: value } } };
+      if (holder) {
+        // One edit, one undo step: the old holder loses the pin, this block takes it.
+        const free = { name: "set_params", args: { id: holder.block, params: { [holder.param]: -1 } } };
+        await api.runCommand("batch", { commands: [free, own] });
+      } else {
+        await api.runCommand(own.name, own.args);
+      }
+    } catch (e) {
+      onError(e);
+    }
+    await onEdited();
+  };
+
+  if (!blockId) {
+    return <Hint>Выберите элемент на холсте, чтобы увидеть его свойства.</Hint>;
+  }
+  if (error) {
+    return (
+      <div role="alert" className="text-xs text-destructive">
+        {error}
+      </div>
+    );
+  }
+  if (!info) return <Hint>Загрузка свойств…</Hint>;
+
+  return (
+    <div className="space-y-1.5">
+      <Card className="shadow-none">
+        <CardHeader className="flex-row items-baseline gap-2 space-y-0 px-2.5 py-1.5">
+          <CardTitle className="truncate text-sm">{info.name}</CardTitle>
+          <span className="font-mono text-[11px] text-muted-foreground">{info.id}</span>
+        </CardHeader>
+        {info.description && (
+          <CardContent className="px-2.5 pb-1.5 pt-0 text-xs text-muted-foreground">{info.description}</CardContent>
+        )}
+      </Card>
+
+      <Card className="shadow-none">
+        <CardContent className="space-y-0.5 p-1.5">
+          {info.params.length === 0 ? (
+            <div className="px-1 text-xs text-muted-foreground">У блока нет параметров.</div>
+          ) : (
+            info.params.map((p) => (
+              <ParamField key={`${p.name}:${revision}`} param={p} onCommit={(v) => void setParam(p.name, v)} />
+            ))
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

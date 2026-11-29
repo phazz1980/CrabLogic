@@ -57,9 +57,13 @@ impl Emitter<'_, '_> {
         self.web_num(ui, "enabled") != 0.0
     }
 
+    /// The widgets of the page in the order of their layers (`layer`, stable for equal ones): the
+    /// page draws them in this order, so a later one lies on top. The index of a widget in this
+    /// list is its number in the layout, the table and `/ui/set`.
     fn web_widgets(&self) -> Vec<&Instance<'_>> {
         let program = self.program;
-        self.module
+        let mut list: Vec<&Instance> = self
+            .module
             .blocks
             .iter()
             .map(|&bi| &program.blocks[bi])
@@ -68,7 +72,9 @@ impl Emitter<'_, '_> {
                     && i.block.kind != "web_ui"
                     && i.block.tag.is_none()
             })
-            .collect()
+            .collect();
+        list.sort_by_key(|i| self.web_num(i, "layer") as i32);
+        list
     }
 
     fn web_widget(&self, inst: &Instance) -> Result<Widget, WasmError> {
@@ -211,7 +217,18 @@ impl Emitter<'_, '_> {
             .iter()
             .map(|i| (i.block.id.clone(), i.block.kind.clone()))
             .collect();
-        if ids.len() > MAX_WIDGETS {
+        let system = self.web_num(ui, "system") != 0.0;
+        let password = self.text_param(ui, "password");
+        // The «Система» page carries the network form of the board (after the widgets, page -1)
+        // when there is no form widget. It changes the board's Wi-Fi, so only behind the password.
+        let program = self.program;
+        let wifi = program.blocks.iter().find(|i| i.block.kind == "wifi");
+        let sys_net = system
+            && !password.is_empty()
+            && wifi.is_some()
+            && !ids.iter().any(|(_, kind)| kind == "web_net");
+        let count = ids.len() + sys_net as usize;
+        if count > MAX_WIDGETS {
             return Err(self.unsupported(
                 ui,
                 &format!("на листе больше {MAX_WIDGETS} виджетов — столько держит мастер"),
@@ -224,7 +241,6 @@ impl Emitter<'_, '_> {
                 "нужен блок Wi-Fi или Ethernet с включённой веб-страницей",
             ));
         }
-        let system = self.web_num(ui, "system") != 0.0;
         if system {
             // Bit 4 of the interfaces: the master serves /ui/info.
             mask |= 4;
@@ -275,6 +291,17 @@ impl Emitter<'_, '_> {
                 }
             }
         }
+        if sys_net {
+            if !widgets.is_empty() {
+                layout.push(',');
+            }
+            layout.push_str(concat!(
+                r#"{"k":"net","l":"Сеть","u":"","c":1,"r":1,"w":24,"h":1,"g":-1,"#,
+                r#""d":0,"a":0,"b":0,"s":0,"o":"","q":""}"#
+            ));
+            table.extend_from_slice(&[1, 0, 0, 0]);
+            table.extend_from_slice(&[0; 12]);
+        }
         layout.push_str("]}");
         if layout.len() > MAX_LAYOUT {
             return Err(self.unsupported(
@@ -285,8 +312,6 @@ impl Emitter<'_, '_> {
                 ),
             ));
         }
-        let password = self.text_param(ui, "password");
-
         let nets: Vec<usize> = widgets
             .iter()
             .enumerate()
@@ -316,6 +341,23 @@ impl Emitter<'_, '_> {
                 (self.web_num(inst, "init_ap_delay") as i32).to_string(),
             ];
             net_init = Some((lines.join("\n"), n as i32));
+        } else if let Some(wifi) = wifi.filter(|_| sys_net) {
+            // The form starts from the Wi-Fi block; its mode «set by the input» starts as a client.
+            let text = |name: &str| self.text_param(wifi, name).replace('\n', " ");
+            let mode = self.web_num(wifi, "wifi_mode") as i32;
+            let lines = [
+                text("ssid"),
+                text("password"),
+                ((self.web_num(wifi, "dhcp") != 0.0) as u8).to_string(),
+                text("ip"),
+                text("gateway"),
+                text("subnet"),
+                text("ap_ssid"),
+                text("ap_password"),
+                if mode <= 2 { mode } else { 0 }.to_string(),
+                "30".to_owned(),
+            ];
+            net_init = Some((lines.join("\n"), widgets.len() as i32));
         }
         let done = self.state_i();
         self.op(I::GlobalGet(done));
@@ -324,9 +366,9 @@ impl Emitter<'_, '_> {
         let s = self.const_str(layout.as_bytes());
         self.net_call4(17, [A::C(1), s.ptr(), s.len(), A::C(0)]);
         self.op(I::Drop);
-        if !ids.is_empty() {
+        if count > 0 {
             let t = self.const_str(&table);
-            self.net_call4(17, [A::C(2), t.ptr(), A::C(ids.len() as i32), A::C(0)]);
+            self.net_call4(17, [A::C(2), t.ptr(), A::C(count as i32), A::C(0)]);
             self.op(I::Drop);
         }
         if let Some((payload, n)) = net_init {
@@ -352,6 +394,23 @@ impl Emitter<'_, '_> {
         self.op(I::GlobalSet(done));
         self.op(I::End);
         Ok(())
+    }
+
+    /// A linked input `in` of a control is written into the widget every scan, so the page
+    /// shows it and the output repeats it.
+    fn web_hold(&mut self, inst: &Instance, idx: i32) {
+        // An unlinked optional input reads zero: it must not hold the control.
+        let held = inst.inputs.get("in").is_some_and(|i| {
+            !matches!(i.source, crate::program::Source::Default(_))
+                || inst.block.consts.contains_key("in")
+        });
+        if held {
+            let x = self.tmp_f();
+            self.input_as(inst, 0, Ty::F);
+            self.op(I::LocalSet(x));
+            self.net_call4(19, [A::C(idx), A::F(x), A::C(0), A::C(0)]);
+            self.op(I::Drop);
+        }
     }
 
     pub(super) fn web_block(&mut self, inst: &Instance) -> Result<bool, WasmError> {
@@ -416,6 +475,7 @@ impl Emitter<'_, '_> {
                 self.op(I::Drop);
             }
             "web_button" | "web_switch" => {
+                self.web_hold(inst, idx);
                 self.net_call4(21, [A::C(idx), A::C(0), A::C(0), A::C(0)]);
                 self.op(I::F32ReinterpretI32);
                 self.c_f(0.0);
@@ -423,6 +483,7 @@ impl Emitter<'_, '_> {
                 self.set_named(inst, "out", Ty::I);
             }
             "web_slider" | "web_input" => {
+                self.web_hold(inst, idx);
                 let x = self.tmp_f();
                 self.net_call4(21, [A::C(idx), A::C(0), A::C(0), A::C(0)]);
                 self.op(I::F32ReinterpretI32);

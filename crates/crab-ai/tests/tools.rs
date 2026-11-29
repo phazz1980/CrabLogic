@@ -127,6 +127,53 @@ fn builds_a_schema_step_by_step() {
     assert!(modules[0]["wasm_bytes"].as_u64().unwrap() > 0);
 }
 
+/// A batch is one edit (one undo step in the editor); if one command fails, nothing changes.
+#[test]
+fn a_batch_is_one_edit_or_nothing() {
+    let mut c = ctx("batch");
+    let r = run(
+        &mut c,
+        "batch",
+        json!({"commands": [
+            {"name": "add_block", "args": {"type": "timer_on", "id": "t1"}},
+            {"name": "add_block", "args": {"type": "timer_on", "id": "t2", "params": {"time": "3s"}}},
+            {"name": "connect", "args": {"from": "t1.out", "to": "t2.in"}},
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(r["results"][1]["id"], "t2");
+    assert_eq!(c.edits, 1);
+    assert!(c.project.logic.blocks.iter().any(|b| b.id == "t2"));
+
+    let before = c.project.clone();
+    let err = run(
+        &mut c,
+        "batch",
+        json!({"commands": [
+            {"name": "remove_block", "args": {"id": "t1"}},
+            {"name": "remove_block", "args": {"id": "no_such_block"}},
+        ]}),
+    )
+    .unwrap_err();
+    assert!(err.contains("команда 2"), "{err}");
+    assert_eq!(c.edits, 1);
+    assert!(c.project == before, "a failed batch changes nothing");
+
+    // A command that writes files is refused before anything runs.
+    let err = run(
+        &mut c,
+        "batch",
+        json!({"commands": [
+            {"name": "remove_block", "args": {"id": "t1"}},
+            {"name": "create_block_type", "args": {"type": "x", "block_toml": "", "wasm_base64": ""}},
+        ]}),
+    )
+    .unwrap_err();
+    assert!(err.contains("команда 2 «create_block_type»"), "{err}");
+    assert_eq!(c.edits, 1);
+    assert!(c.project == before);
+}
+
 #[test]
 fn failed_edits_change_nothing() {
     let mut c = ctx("failed");
@@ -1084,4 +1131,247 @@ fn renaming_a_panel_device_keeps_its_place_on_the_sheet() {
         json!({"id": "K5", "dx_mm": 1e38})
     )
     .is_err());
+}
+
+#[test]
+fn panel_modules_are_added_from_the_elements_and_wired_to_their_terminals() {
+    use crab_core::panel_element::{ElementDef, ElementField, GroupKind, Side, TerminalGroup};
+    let mut c = ctx("modules");
+    let element = ElementDef {
+        id: "thermo2".into(),
+        name: "Терморегулятор".into(),
+        prefix: "A".into(),
+        group: String::new(),
+        svg: String::new(),
+        grid: Default::default(),
+        fields: vec![ElementField {
+            name: "article".into(),
+            caption: "Артикул".into(),
+        }],
+        groups: vec![
+            TerminalGroup {
+                caption: "Питание".into(),
+                kind: GroupKind::Power,
+                side: Side::Top,
+                terminals: vec!["L".into(), "N".into()],
+            },
+            TerminalGroup {
+                caption: "RS-485".into(),
+                kind: GroupKind::Bus,
+                side: Side::Bottom,
+                terminals: vec!["A".into(), "B".into()],
+            },
+        ],
+    };
+    element
+        .write(&c.lib_dir.join("panel").join("thermo2"))
+        .unwrap();
+
+    // The model sees the element with its terminals.
+    let r = run(&mut c, "list_panel_elements", json!({})).unwrap();
+    assert_eq!(r["elements"][0]["id"], "thermo2");
+    assert_eq!(r["elements"][0]["groups"][1]["terminals"][0], "A");
+
+    let r = run(
+        &mut c,
+        "add_panel_module",
+        json!({"element": "thermo2", "data": {"article": "ТРМ-202"}}),
+    )
+    .unwrap();
+    assert_eq!(r["id"], "A1");
+    let r = run(&mut c, "add_panel_module", json!({"element": "thermo2"})).unwrap();
+    assert_eq!(r["id"], "A2");
+    // The copy of the element is in the project, once.
+    assert_eq!(c.project.panel.elements.len(), 1);
+    assert_eq!(
+        c.project.panel.device("A1").unwrap().data["article"],
+        "ТРМ-202"
+    );
+
+    // A bus goes to the same bus terminal; the other way is an error of the check.
+    run(
+        &mut c,
+        "link_panel_terminals",
+        json!({"from": "A1:A", "to": "A2:A"}),
+    )
+    .unwrap();
+    let r = run(
+        &mut c,
+        "link_panel_terminals",
+        json!({"from": "A1:A", "to": "A2:B"}),
+    )
+    .unwrap();
+    assert!(r["check"]["errors"].to_string().contains("одноимённым"));
+
+    // The data of a module is changed by set_panel_device; a field the element has not is refused.
+    run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": "A2", "data": {"article": "X-1"}}),
+    )
+    .unwrap();
+    assert_eq!(c.project.panel.device("A2").unwrap().data["article"], "X-1");
+    assert!(run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": "A2", "data": {"nothing": "1"}}),
+    )
+    .unwrap_err()
+    .contains("нет поля"));
+    assert!(run(&mut c, "add_panel_module", json!({"element": "gone"}))
+        .unwrap_err()
+        .contains("нет элемента"));
+}
+
+#[test]
+fn free_texts_are_put_changed_and_removed() {
+    let mut c = ctx("panel_texts");
+    let made = run(
+        &mut c,
+        "set_panel_text",
+        json!({"sheet": "free:0", "x_mm": 20, "y_mm": 30, "text": "Шкаф 1\nВвод"}),
+    )
+    .unwrap();
+    let id = made["text_id"].as_u64().unwrap();
+    assert_eq!(made["text"]["x_mm"], 20.0);
+    assert_eq!(made["text"]["text"], "Шкаф 1\nВвод");
+    // Changed: only the fields given.
+    run(
+        &mut c,
+        "set_panel_text",
+        json!({"text_id": id, "size": 24, "bold": true}),
+    )
+    .unwrap();
+    let panel = run(&mut c, "get_panel", json!({})).unwrap();
+    let t = &panel["texts"][0];
+    assert_eq!(
+        (t["size"].clone(), t["bold"].clone()),
+        (json!(24.0), json!(true))
+    );
+    assert_eq!(t["text"], "Шкаф 1\nВвод");
+    // Refused: no place for a new one, a size out of range, an unknown id.
+    assert!(run(
+        &mut c,
+        "set_panel_text",
+        json!({"sheet": "free:0", "text": "a"})
+    )
+    .is_err());
+    assert!(run(
+        &mut c,
+        "set_panel_text",
+        json!({"text_id": id, "size": 100})
+    )
+    .is_err());
+    assert!(run(
+        &mut c,
+        "set_panel_text",
+        json!({"text_id": 77, "text": "a"})
+    )
+    .is_err());
+    run(
+        &mut c,
+        "set_panel_text",
+        json!({"text_id": id, "remove": true}),
+    )
+    .unwrap();
+    assert!(c.project.panel_layout.texts.is_empty());
+}
+
+#[test]
+fn delete_from_sheet_keeps_tag_and_removes_ordinary_block() {
+    let mut c = ctx("delete_sheet");
+    assert!(c.project.layout.blocks.contains_key("button"));
+    // A tag leaves the sheet but stays in the project.
+    let r = run(&mut c, "delete_from_sheet", json!({"id": "button"})).unwrap();
+    assert_eq!(r["ok"], true);
+    assert!(c.project.logic.block("button").is_some());
+    assert!(!c.project.layout.blocks.contains_key("button"));
+    // An ordinary block is removed.
+    run(
+        &mut c,
+        "add_block",
+        json!({"type": "timer_on", "id": "delay"}),
+    )
+    .unwrap();
+    run(&mut c, "delete_from_sheet", json!({"id": "delay"})).unwrap();
+    assert!(c.project.logic.block("delay").is_none());
+    // An unknown id is refused in Russian and changes nothing.
+    let edits = c.edits;
+    let err = run(&mut c, "delete_from_sheet", json!({"id": "nope"})).unwrap_err();
+    assert_eq!(err, "нет блока «nope»");
+    assert_eq!(c.edits, edits);
+}
+
+#[test]
+fn place_on_sheet_places_tag_and_copies_placed_tag() {
+    let mut c = ctx("place_sheet");
+    run(&mut c, "delete_from_sheet", json!({"id": "button"})).unwrap();
+    // An unplaced tag takes the place itself.
+    let r = run(
+        &mut c,
+        "place_on_sheet",
+        json!({"id": "button", "sheet": 1, "x": 50.0, "y": 60.0}),
+    )
+    .unwrap();
+    assert_eq!(r["id"], "button");
+    assert_eq!(c.project.layout.blocks["button"].x, 50.0);
+    assert_eq!(c.project.layout.blocks["button"].y, 60.0);
+    // A placed tag gets a copy.
+    let r = run(
+        &mut c,
+        "place_on_sheet",
+        json!({"id": "button", "sheet": 1, "x": 200.0, "y": 60.0}),
+    )
+    .unwrap();
+    assert_eq!(r["id"], "button_2");
+    let copy = c.project.logic.block("button_2").unwrap();
+    assert_eq!(copy.tag.as_deref(), Some("button"));
+    assert_eq!(c.project.layout.blocks["button_2"].x, 200.0);
+    assert!(run(
+        &mut c,
+        "place_on_sheet",
+        json!({"id": "nope", "sheet": 1, "x": 0, "y": 0})
+    )
+    .unwrap_err()
+    .contains("нет блока"));
+}
+
+#[test]
+fn remove_tag_removes_tag_with_copies() {
+    let mut c = ctx("remove_tag");
+    run(
+        &mut c,
+        "place_on_sheet",
+        json!({"id": "button", "sheet": 1, "x": 200.0, "y": 60.0}),
+    )
+    .unwrap();
+    assert!(c.project.logic.block("button_2").is_some());
+    // A copy names its tag: both go.
+    run(&mut c, "remove_tag", json!({"id": "button_2"})).unwrap();
+    assert!(c.project.logic.block("button").is_none());
+    assert!(c.project.logic.block("button_2").is_none());
+    // A block that is not a tag is refused.
+    run(&mut c, "add_block", json!({"type": "not", "id": "inv"})).unwrap();
+    let err = run(&mut c, "remove_tag", json!({"id": "inv"})).unwrap_err();
+    assert!(err.contains("не тег"), "{err}");
+    assert!(c.project.logic.block("inv").is_some());
+}
+
+#[test]
+fn variable_block_takes_given_point() {
+    let mut c = ctx("var_xy");
+    run(
+        &mut c,
+        "set_variable",
+        json!({"name": "limit", "type": "float", "init": 22.5}),
+    )
+    .unwrap();
+    run(
+        &mut c,
+        "add_variable_block",
+        json!({"var": "limit", "write": false, "x": 111.0, "y": 222.0}),
+    )
+    .unwrap();
+    assert_eq!(c.project.layout.blocks["limit_r1"].x, 111.0);
+    assert_eq!(c.project.layout.blocks["limit_r1"].y, 222.0);
 }

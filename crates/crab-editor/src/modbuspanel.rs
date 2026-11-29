@@ -160,11 +160,9 @@ fn device_row(
             caption.push_str(&format!(":{port}"));
         }
     }
-    let resp = ui
-        .selectable_label(false, caption)
-        .on_hover_text(crate::i18n::tr(
-            "Двойной щелчок — свойства (Unit ID, адрес, порт)",
-        ));
+    let resp = crate::md::row(ui, false, caption).on_hover_text(crate::i18n::tr(
+        "Двойной щелчок — свойства (Unit ID, адрес, порт)",
+    ));
     if resp.double_clicked() {
         actions.push(RadioAction::Settings(device.id.clone()));
     }

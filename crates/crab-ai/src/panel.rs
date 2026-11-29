@@ -13,14 +13,17 @@ use serde_json::{json, Map, Value};
 use crate::{Context, Tool};
 
 /// Names of the panel commands.
-pub const NAMES: [&str; 10] = [
+pub const NAMES: [&str; 13] = [
     "get_panel",
+    "list_panel_elements",
+    "add_panel_module",
     "add_panel_device",
     "set_panel_device",
     "reconnect_panel_device",
     "move_panel_symbol",
     "link_panel_terminals",
     "place_panel_device",
+    "set_panel_text",
     "remove_panel_device",
     "set_panel_supply",
     "build_panel",
@@ -65,6 +68,20 @@ pub fn tools() -> Vec<Tool> {
             input_schema: json!({"type": "object", "properties": {}}),
         },
         Tool {
+            name: "list_panel_elements",
+            description: "Свои элементы щита (модули: терморегулятор, преобразователь…): библиотека `library/panel`, `user_library/panel` и копии в проекте. Для каждого: id, название, буквы обозначения, поля данных и группы выводов (подпись, тип power/bus/inputs/outputs/plain, сторона, имена выводов); провода к модулю тянутся к этим выводам: link_panel_terminals с «A1:L».",
+            input_schema: json!({"type": "object", "properties": {}}),
+        },
+        Tool {
+            name: "add_panel_module",
+            description: "Добавить в щит модуль из своего элемента (см. list_panel_elements). Без id обозначение даётся по буквам элемента (A1, A2…). data — значения полей данных элемента. Модуль не входит в цепочку питания: его ставят на лист place_panel_device и соединяют проводами link_panel_terminals. Копия элемента кладётся в проект.",
+            input_schema: json!({"type": "object", "properties": {
+                "element": {"type": "string", "description": "id элемента"},
+                "id": {"type": "string", "description": "обозначение без тире: A1; буквы, цифры, _ и -"},
+                "data": {"type": "object", "description": "значения полей данных: {\"article\": \"ТРМ-202\"}"},
+            }, "required": ["element"]}),
+        },
+        Tool {
             name: "add_panel_device",
             description: "Добавить устройство в щит. Без id обозначение даётся само по виду (K1, Q1, M1…). Привязка bind — только для контактора, реле, датчика, кнопки и доп. контакта; load — что коммутирует или питает устройство. Доп. контакт (kind=aux) — обязательно of; без id обозначение вида Q1_1.",
             input_schema: json!({"type": "object", "properties": with(json!({
@@ -79,6 +96,7 @@ pub fn tools() -> Vec<Tool> {
                 "id": text("обозначение устройства"),
                 "new_id": text("новое обозначение"),
                 "kind": {"type": "string", "enum": kinds},
+                "data": {"type": "object", "description": "для модуля: значения полей данных его элемента; указанные поля заменяются, пустая строка очищает поле"},
             })), "required": ["id"]}),
         },
         Tool {
@@ -121,6 +139,20 @@ pub fn tools() -> Vec<Tool> {
                 "y_mm": {"type": "number", "description": "положение по вертикали на листе, мм"},
                 "remove": {"type": "boolean", "description": "true — убрать устройство с листа"},
             }, "required": ["id"]}),
+        },
+        Tool {
+            name: "set_panel_text",
+            description: "Свободная надпись на листе щита (несколько строк, без поворота): без text_id — новая надпись (нужны sheet, x_mm, y_mm, text), с text_id — изменить указанные поля, remove: true — удалить. Положение — левый верхний угол первой строки в мм от левого верхнего угла листа. Надписи видны в get_panel (texts) и попадают в PDF.",
+            input_schema: json!({"type": "object", "properties": {
+                "text_id": {"type": "integer", "description": "номер надписи (text_id из get_panel); без него создаётся новая"},
+                "sheet": text("лист: power:N, control:N или free:N"),
+                "x_mm": {"type": "number", "description": "положение по горизонтали, мм"},
+                "y_mm": {"type": "number", "description": "положение по вертикали, мм"},
+                "text": text("текст; строки разделяются \\n"),
+                "size": {"type": "number", "description": "размер шрифта от 6 до 60 (обычный текст листа — 17)"},
+                "bold": {"type": "boolean", "description": "жирный"},
+                "remove": {"type": "boolean", "description": "true — удалить надпись text_id"},
+            }}),
         },
         Tool {
             name: "remove_panel_device",
@@ -176,7 +208,9 @@ fn read(project: &Project, lib: &Library) -> Value {
         .panel_layout
         .symbols
         .iter()
-        .filter(|(key, _)| !key.starts_with("bus:") && !key.starts_with("label:"))
+        .filter(|(key, _)| {
+            !key.starts_with("bus:") && !key.starts_with("label:") && !key.starts_with("text:")
+        })
         .map(|(key, s)| json!({"key": key, "dx_mm": s.dx / 4.0, "dy_mm": s.dy / 4.0}))
         .collect();
     json!({
@@ -186,8 +220,30 @@ fn read(project: &Project, lib: &Library) -> Value {
         "free_tags": free,
         "links": panel.links,
         "layout": layout,
+        "texts": texts(project),
         "check": report(project, lib),
     })
+}
+
+/// The free texts of the sheets in millimetres, where they are drawn (with the offset by hand).
+fn texts(project: &Project) -> Vec<Value> {
+    let layout = &project.panel_layout;
+    layout
+        .texts
+        .iter()
+        .map(|t| {
+            let (dx, dy) = layout.shift(&t.key());
+            json!({
+                "text_id": t.id,
+                "sheet": t.sheet.to_string(),
+                "x_mm": (t.x + dx) / 4.0,
+                "y_mm": (t.y + dy) / 4.0,
+                "text": t.text,
+                "size": t.size,
+                "bold": t.bold,
+            })
+        })
+        .collect()
 }
 
 /// A text argument: `None` if absent, `Some("")` for null (clear).
@@ -239,6 +295,110 @@ fn kind(text: &str) -> Result<DeviceKind, String> {
             "нет вида устройства «{text}»: feed, breaker, rcd, fuse, switch, psu, contactor, relay, motor, load, terminal, sensor, button, aux"
         )
     })
+}
+
+/// The values of the data fields of a module (`data`): name → text.
+fn data_arg(
+    args: &Map<String, Value>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let Some(value) = args.get("data").filter(|v| !v.is_null()) else {
+        return Ok(Default::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or("аргумент «data» — объект {поле: значение}")?;
+    object
+        .iter()
+        .map(|(k, v)| {
+            v.as_str()
+                .map(|s| (k.clone(), s.to_owned()))
+                .ok_or_else(|| format!("значение поля «{k}» — строка"))
+        })
+        .collect()
+}
+
+/// The fields in `data` must be fields of the element.
+fn check_data(
+    element: &crab_core::panel_element::ElementDef,
+    data: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    for key in data.keys() {
+        if !element.fields.iter().any(|f| f.name == *key) {
+            let have: Vec<&str> = element.fields.iter().map(|f| f.name.as_str()).collect();
+            return Err(format!(
+                "у элемента «{}» нет поля «{key}»; есть: {}",
+                element.id,
+                if have.is_empty() {
+                    "нет полей".to_owned()
+                } else {
+                    have.join(", ")
+                }
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A module of the element `element`, not in the chain of the supply.
+fn new_module(id: String, element: &str) -> Device {
+    Device {
+        id,
+        kind: DeviceKind::Module,
+        via: String::new(),
+        no_pe: false,
+        names: Vec::new(),
+        main: false,
+        element: element.to_owned(),
+        data: Default::default(),
+        rating: String::new(),
+        part: String::new(),
+        bind: String::new(),
+        load: String::new(),
+        poles: None,
+        of: String::new(),
+        form: ContactForm::default(),
+        pins: String::new(),
+        from: String::new(),
+        free: true,
+        series: String::new(),
+        conductors: Vec::new(),
+    }
+}
+
+/// Every element the model may use: the user's library, the built-in one and the copies kept in
+/// the project (the first one with an id wins, in that order of the project, user, built-in).
+fn all_elements(ctx: &dyn Context) -> Vec<crab_core::panel_element::ElementDef> {
+    let user = ctx.library_dir();
+    let builtin = user.parent().map(|p| p.join("library"));
+    let mut found: Vec<crab_core::panel_element::ElementDef> = ctx.project().panel.elements.clone();
+    for root in std::iter::once(user).chain(builtin) {
+        for element in crab_core::panel_element::load_elements(&root).0 {
+            if !found.iter().any(|e| e.id == element.id) {
+                found.push(element);
+            }
+        }
+    }
+    found
+}
+
+fn find_element(ctx: &dyn Context, id: &str) -> Option<crab_core::panel_element::ElementDef> {
+    all_elements(ctx).into_iter().find(|e| e.id == id)
+}
+
+fn elements_json(ctx: &dyn Context) -> Value {
+    let list: Vec<Value> = all_elements(ctx)
+        .iter()
+        .map(|e| {
+            json!({
+                "id": e.id,
+                "name": e.name,
+                "prefix": e.prefix,
+                "fields": e.fields.iter().map(|f| json!({"name": f.name, "caption": f.caption})).collect::<Vec<_>>(),
+                "groups": e.groups,
+            })
+        })
+        .collect();
+    json!({"elements": list})
 }
 
 /// Checks one end of a hand wire: `device:terminal` of a device of the panel or of the board
@@ -351,6 +511,38 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
     let need_id = || id.clone().ok_or_else(|| "нужен аргумент «id»".to_owned());
     match name {
         "get_panel" => Ok(read(ctx.project(), &lib)),
+        "list_panel_elements" => Ok(elements_json(ctx)),
+        "add_panel_module" => {
+            let element = text(args, "element")?.ok_or("нужен аргумент «element»")?;
+            let data = data_arg(args)?;
+            let def = find_element(ctx, &element)
+                .ok_or_else(|| format!("нет элемента «{element}»: смотрите list_panel_elements"))?;
+            let mut added = String::new();
+            ctx.edit(&mut |p| {
+                let panel = &mut p.panel;
+                let new = id
+                    .clone()
+                    .unwrap_or_else(|| panel.next_module_id(&def.prefix));
+                if !crab_core::panel::is_valid_designation(&new) {
+                    return Err(format!(
+                        "недопустимое обозначение «{new}» (буквы, цифры, «_», «-» и «.», без пробелов)"
+                    ));
+                }
+                if panel.device(&new).is_some() {
+                    return Err(format!("обозначение «{new}» уже занято"));
+                }
+                check_data(&def, &data)?;
+                if panel.element(&def.id).is_none() {
+                    panel.elements.push(def.clone());
+                }
+                let mut device = new_module(new.clone(), &def.id);
+                device.data = data.clone();
+                panel.devices.push(device);
+                added = new;
+                Ok(())
+            })?;
+            Ok(json!({"id": added, "check": report(ctx.project(), &lib)}))
+        }
         "add_panel_device" => {
             let kind = kind(&text(args, "kind")?.ok_or("нужен аргумент «kind»")?)?;
             let of = text(args, "of")?.unwrap_or_default();
@@ -380,6 +572,11 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                     id: new.clone(),
                     kind,
                     via: String::new(),
+                    no_pe: false,
+                    names: Vec::new(),
+                    main: false,
+                    element: String::new(),
+                    data: Default::default(),
                     rating: String::new(),
                     part: String::new(),
                     bind: String::new(),
@@ -404,6 +601,7 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
             let id = need_id()?;
             let new_kind = text(args, "kind")?.map(|k| kind(&k)).transpose()?;
             let new_id = text(args, "new_id")?.filter(|s| !s.is_empty());
+            let data_set = data_arg(args)?;
             ctx.edit(&mut |p| {
                 let panel = &mut p.panel;
                 let device = panel
@@ -415,6 +613,28 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                     device.kind = k;
                 }
                 apply(device, args)?;
+                if args.contains_key("data") {
+                    let (kind, element_id) = (device.kind, device.element.clone());
+                    let element = panel.element(&element_id).cloned();
+                    let device = panel
+                        .devices
+                        .iter_mut()
+                        .find(|d| d.id == id)
+                        .ok_or_else(|| format!("в щите нет устройства «{id}»"))?;
+                    if kind != DeviceKind::Module {
+                        return Err("поле data есть только у модуля".to_owned());
+                    }
+                    let element =
+                        element.ok_or_else(|| format!("у модуля «{id}» нет элемента в проекте"))?;
+                    check_data(&element, &data_set)?;
+                    for (key, value) in &data_set {
+                        if value.is_empty() {
+                            device.data.remove(key);
+                        } else {
+                            device.data.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
                 // The manual layout of the sheets follows the new designation.
                 if let Some(new) = &new_id {
                     crab_core::rename_device(p, &id, new)?;
@@ -564,6 +784,7 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
             );
             Ok(json!({"id": id, "placed": at}))
         }
+        "set_panel_text" => set_text(ctx, args),
         "remove_panel_device" => {
             let id = need_id()?;
             ctx.edit(&mut |p| {
@@ -630,4 +851,110 @@ fn build(ctx: &mut dyn Context, lib: &Library, args: &Map<String, Value>) -> Res
         "wires": nets.wires.len(),
         "check": report(ctx.project(), lib),
     }))
+}
+
+/// `set_panel_text`: a new free text, a change of one, or its removal.
+fn set_text(ctx: &mut dyn Context, args: &Map<String, Value>) -> Result<Value, String> {
+    let id = match args.get("text_id") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("аргумент «text_id» — номер надписи из get_panel")?,
+        ),
+    };
+    let known = |p: &Project, id: u32| {
+        p.panel_layout
+            .text(id)
+            .map(|_| ())
+            .ok_or_else(|| format!("на листах нет надписи {id}"))
+    };
+    if flag(args, "remove")? {
+        let id = id.ok_or("для удаления нужен «text_id» надписи")?;
+        ctx.edit(&mut |p| {
+            known(p, id)?;
+            p.panel_layout.remove_text(id);
+            Ok(())
+        })?;
+        return Ok(json!({"ok": true, "text_id": id}));
+    }
+    let sheet = text(args, "sheet")?
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<SheetId>())
+        .transpose()?;
+    if let Some(sheet) = sheet.filter(|s| s.number() >= MAX_SHEETS) {
+        return Err(format!("лист «{sheet}»: номер листа меньше {MAX_SHEETS}"));
+    }
+    let place = match (args.contains_key("x_mm"), args.contains_key("y_mm")) {
+        (true, true) => Some((
+            millimetres(args, "x_mm")? * 4.0,
+            millimetres(args, "y_mm")? * 4.0,
+        )),
+        (false, false) => None,
+        _ => return Err("«x_mm» и «y_mm» задаются вместе".to_owned()),
+    };
+    let body = match args.get("text") {
+        None => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("аргумент «text» должен быть строкой".to_owned()),
+    };
+    let size = match args.get("size") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_f64()
+                .filter(|x| (6.0..=60.0).contains(x))
+                .ok_or("аргумент «size» — число от 6 до 60")? as f32,
+        ),
+    };
+    let bold = match args.get("bold") {
+        None => None,
+        Some(_) => Some(flag(args, "bold")?),
+    };
+    let mut made = id;
+    ctx.edit(&mut |p| {
+        let layout = &mut p.panel_layout;
+        let id = match id {
+            Some(id) => {
+                known(p, id)?;
+                id
+            }
+            None => {
+                let sheet = sheet
+                    .ok_or("для новой надписи нужен «sheet»: power:N, control:N или free:N")?;
+                let (x, y) = place.ok_or("для новой надписи нужны «x_mm» и «y_mm»")?;
+                let body = body.as_deref().ok_or("для новой надписи нужен «text»")?;
+                layout
+                    .add_text(sheet, x, y, body)
+                    .ok_or("слишком много надписей на листах щита")?
+            }
+        };
+        let layout = &mut p.panel_layout;
+        let Some(t) = layout.texts.iter_mut().find(|t| t.id == id) else {
+            return Err(format!("на листах нет надписи {id}"));
+        };
+        if let Some(sheet) = sheet {
+            t.sheet = sheet;
+        }
+        if let Some((x, y)) = place {
+            // The place is absolute: the offset by hand is dropped.
+            t.x = x;
+            t.y = y;
+        }
+        let (text, size, bold) = (
+            body.clone().unwrap_or_else(|| t.text.clone()),
+            size.unwrap_or(t.size),
+            bold.unwrap_or(t.bold),
+        );
+        if place.is_some() {
+            layout.symbols.remove(&crab_core::text_key(id));
+        }
+        layout.set_text(id, &text, size, bold);
+        made = Some(id);
+        Ok(())
+    })?;
+    let id = made.ok_or("надпись не создана")?;
+    let shown = texts(ctx.project())
+        .into_iter()
+        .find(|t| t["text_id"] == json!(id));
+    Ok(json!({"text_id": id, "text": shown}))
 }

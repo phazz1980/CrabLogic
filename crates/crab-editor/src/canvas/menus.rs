@@ -35,10 +35,10 @@ pub fn sheet_delete_dialog(app: &mut EditorApp, ctx: &egui::Context) {
             &[&title, &blocks],
         ));
         ui.horizontal(|ui| {
-            if ui.button(crate::i18n::tr("Удалить")).clicked() {
+            if crate::md::filled(ui, crate::i18n::tr("Удалить")).clicked() {
                 answer = Some(true);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(false);

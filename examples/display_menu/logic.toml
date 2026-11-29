@@ -115,16 +115,12 @@ id = "oled"
 type = "oled"
 model = "ssd1306_128x64"
 address = 60
-sda = 21
-scl = 22
 
 [[block]]
 id = "lcd"
 type = "lcd"
 model = "1602"
 address = 39
-sda = 21
-scl = 22
 
 [[block]]
 id = "title"

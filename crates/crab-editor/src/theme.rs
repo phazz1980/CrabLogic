@@ -8,11 +8,17 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Color32, Stroke, ThemePreference};
+use eframe::egui::{self, Color32, CornerRadius, Stroke, ThemePreference};
 use serde::{Deserialize, Serialize};
+
+use crate::material;
 
 pub const LIGHT_NAME: &str = "Стандартная";
 pub const DARK_NAME: &str = "Тёмная";
+/// Material theme in the light mode; the default when nothing is chosen.
+pub const MATERIAL_LIGHT: &str = "Material";
+/// Material theme in the dark mode.
+pub const MATERIAL_DARK: &str = "Material тёмная";
 
 macro_rules! palette {
     ($( $group:literal { $( $field:ident : $label:literal ),* $(,)? } )*) => {
@@ -69,6 +75,8 @@ pub struct Theme {
     pub dark: bool,
     /// Built-in themes are not saved or deleted; edit a copy instead.
     pub builtin: bool,
+    /// Seed colour of a Material theme; `None` for the old built-in and file themes.
+    pub seed: Option<Color32>,
     pub palette: Palette,
 }
 
@@ -81,6 +89,7 @@ pub fn light() -> Theme {
         name: LIGHT_NAME.to_owned(),
         dark: false,
         builtin: true,
+        seed: None,
         palette: Palette {
             ui_panel: rgb(226, 223, 216),
             ui_window: rgb(232, 229, 223),
@@ -114,6 +123,7 @@ pub fn dark() -> Theme {
         name: DARK_NAME.to_owned(),
         dark: true,
         builtin: true,
+        seed: None,
         palette: Palette {
             ui_panel: rgb(38, 41, 46),
             ui_window: rgb(42, 45, 51),
@@ -142,12 +152,55 @@ pub fn dark() -> Theme {
     }
 }
 
+/// Material theme from the seed colour: roles of `material::scheme` mapped to the palette.
+pub fn material(seed: Color32, dark: bool) -> Theme {
+    let s = material::scheme(seed, dark);
+    // Data-type colours and the warning/ok colours stay those of the old themes.
+    let base = if dark { self::dark() } else { light() };
+    let b = base.palette;
+    Theme {
+        name: if dark { MATERIAL_DARK } else { MATERIAL_LIGHT }.to_owned(),
+        dark,
+        builtin: true,
+        seed: Some(seed),
+        palette: Palette {
+            ui_panel: s.surface_container,
+            ui_window: s.surface_container_low,
+            ui_field: s.surface_container_highest,
+            ui_faint: s.surface_container_high,
+            text: s.on_surface,
+            weak: s.on_surface_variant,
+            accent: s.primary,
+            error: s.error,
+            warning: b.warning,
+            ok: b.ok,
+            canvas: s.surface_dim,
+            sheet: s.surface_container_lowest,
+            sheet_header: s.surface_container_high,
+            grid: s
+                .outline_variant
+                .lerp_to_gamma(s.surface_container_lowest, 0.5),
+            block_fill: s.surface_container_low,
+            block_header: s.primary_container,
+            block_border: s.outline,
+            tag_fill: s.secondary_container,
+            bool_signal: b.bool_signal,
+            int_signal: b.int_signal,
+            float_signal: b.float_signal,
+            string_signal: b.string_signal,
+        },
+    }
+}
+
 /// On-disk form of a theme.
 #[derive(Serialize, Deserialize)]
 struct ThemeFile {
     name: String,
     #[serde(default)]
     dark: bool,
+    /// Seed of a Material theme; the colours below override its roles.
+    #[serde(default)]
+    seed: Option<[u8; 3]>,
     #[serde(default)]
     colors: BTreeMap<String, [u8; 3]>,
 }
@@ -163,6 +216,7 @@ impl Theme {
         let file = ThemeFile {
             name: self.name.clone(),
             dark: self.dark,
+            seed: self.seed.map(|c| [c.r(), c.g(), c.b()]),
             colors,
         };
         toml::to_string_pretty(&file).unwrap_or_default()
@@ -170,7 +224,11 @@ impl Theme {
 
     pub fn from_toml(text: &str) -> Result<Self, String> {
         let file: ThemeFile = toml::from_str(text).map_err(|e| e.to_string())?;
-        let mut theme = if file.dark { dark() } else { light() };
+        let mut theme = match file.seed {
+            Some([r, g, b]) => material(rgb(r, g, b), file.dark),
+            None if file.dark => dark(),
+            None => light(),
+        };
         theme.name = file.name;
         theme.builtin = false;
         for (_, key, _, c) in theme.palette.entries_mut() {
@@ -224,11 +282,11 @@ pub fn load_all() -> Vec<Theme> {
         }
     }
     user.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut all = vec![light(), dark()];
-    all.extend(
-        user.into_iter()
-            .filter(|t| t.name != LIGHT_NAME && t.name != DARK_NAME),
-    );
+    let seed = saved_seed();
+    let mut all = vec![material(seed, false), material(seed, true), light(), dark()];
+    all.extend(user.into_iter().filter(|t| {
+        ![LIGHT_NAME, DARK_NAME, MATERIAL_LIGHT, MATERIAL_DARK].contains(&t.name.as_str())
+    }));
     all
 }
 
@@ -280,6 +338,10 @@ struct Settings {
     ai: Option<AiSettings>,
     /// Hand-installed `wamrc` (AOT compiler of modules); empty means "download on first use".
     wamrc_path: Option<PathBuf>,
+    /// Seed colour of the Material themes (RGB).
+    seed: Option<[u8; 3]>,
+    /// The gradient of the Material themes.
+    gradient: Option<bool>,
 }
 
 /// AI provider settings entered in the editor (see `aiconf`).
@@ -378,6 +440,18 @@ pub fn save_choice(name: &str) {
     update_settings(|s| s.theme = Some(name.to_owned()));
 }
 
+/// Seed colour of the Material themes chosen last time (the first ready seed by default).
+pub fn saved_seed() -> Color32 {
+    load_settings()
+        .seed
+        .map(|[r, g, b]| rgb(r, g, b))
+        .unwrap_or(material::SEEDS[0].1)
+}
+
+pub fn save_seed(c: Color32) {
+    update_settings(|s| s.seed = Some([c.r(), c.g(), c.b()]));
+}
+
 /// The author remembered from the last pack that was filled in.
 pub fn author() -> Author {
     load_settings().author.unwrap_or_default()
@@ -440,6 +514,56 @@ pub fn save_update_check(on: bool) {
     update_settings(|s| s.update_check = Some(on));
 }
 
+/// The light gradient of the background and the buttons of the Material themes (on by default).
+pub fn gradient() -> bool {
+    load_settings().gradient.unwrap_or(true)
+}
+
+pub fn save_gradient(on: bool) {
+    update_settings(|s| s.gradient = Some(on));
+}
+
+/// The colours of the gradient of `base`: a little lighter above, a little darker below, with a
+/// touch of the accent.
+pub fn gradient_ends(base: Color32, accent: Color32, dark: bool) -> (Color32, Color32) {
+    let tinted = base.lerp_to_gamma(accent, 0.04);
+    if dark {
+        (
+            tinted.lerp_to_gamma(Color32::WHITE, 0.05),
+            base.lerp_to_gamma(Color32::BLACK, 0.12),
+        )
+    } else {
+        (
+            tinted.lerp_to_gamma(Color32::WHITE, 0.35),
+            base.lerp_to_gamma(Color32::BLACK, 0.04),
+        )
+    }
+}
+
+/// Paints the background of the window under the panels: a vertical gradient (Material themes
+/// with the gradient on only; elsewhere the panels have their own fill).
+pub fn paint_background(ctx: &egui::Context, theme: &Theme) {
+    if theme.seed.is_none() || !gradient() {
+        return;
+    }
+    let rect = ctx.content_rect();
+    let (top, bottom) = gradient_ends(theme.palette.ui_panel, theme.palette.accent, theme.dark);
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    painter.add(vertical_gradient(rect, top, bottom));
+}
+
+/// A rectangle filled with a vertical gradient from `top` to `bottom`.
+pub fn vertical_gradient(rect: egui::Rect, top: Color32, bottom: Color32) -> egui::Shape {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    egui::Shape::mesh(mesh)
+}
+
 pub fn update_beta() -> bool {
     load_settings().update_beta.unwrap_or(false)
 }
@@ -499,7 +623,29 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     } else {
         egui::Theme::Light
     };
-    ctx.set_visuals_of(slot, visuals(theme));
+    let mut v = visuals(theme);
+    let material = theme.seed.is_some();
+    // With the gradient the panels are see-through: the background layer paints it under them.
+    if material && gradient() {
+        v.panel_fill = Color32::TRANSPARENT;
+    }
+    ctx.set_visuals_of(slot, v);
+    crate::md::install(ctx, theme, gradient());
+    ctx.all_styles_mut(|style| {
+        let base = egui::Spacing::default();
+        // The drop-down lists show many lines before they scroll.
+        style.spacing.combo_height = 420.0;
+        if material {
+            style.spacing.button_padding = egui::vec2(12.0, 5.0);
+            style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+            style.spacing.interact_size.y = 26.0;
+        } else {
+            // Back from a Material theme: the usual sizes.
+            style.spacing.button_padding = base.button_padding;
+            style.spacing.item_spacing = base.item_spacing;
+            style.spacing.interact_size.y = base.interact_size.y;
+        }
+    });
     ctx.set_theme(if theme.dark {
         ThemePreference::Dark
     } else {
@@ -508,6 +654,9 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
 }
 
 fn visuals(theme: &Theme) -> egui::Visuals {
+    if theme.seed.is_some() {
+        return material_visuals(theme);
+    }
     let p = &theme.palette;
     let mut v = if theme.dark {
         egui::Visuals::dark()
@@ -540,9 +689,107 @@ fn visuals(theme: &Theme) -> egui::Visuals {
     v
 }
 
+/// Look of the Material themes: rounded corners, soft shadows, tonal states, no button outline.
+fn material_visuals(theme: &Theme) -> egui::Visuals {
+    let p = &theme.palette;
+    let mut v = if theme.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    v.panel_fill = p.ui_panel;
+    v.window_fill = p.ui_window;
+    v.extreme_bg_color = p.ui_field;
+    v.faint_bg_color = p.ui_faint;
+    v.override_text_color = Some(p.text);
+    v.selection.bg_fill = p.accent.gamma_multiply(0.35);
+    v.selection.stroke = Stroke::new(1.0, p.accent);
+    v.hyperlink_color = p.accent;
+    v.error_fg_color = p.error;
+    v.warn_fg_color = p.warning;
+    v.window_stroke = Stroke::new(1.0, p.weak.gamma_multiply(0.3));
+    v.window_corner_radius = CornerRadius::same(16);
+    v.menu_corner_radius = CornerRadius::same(12);
+    let shadow = Color32::from_black_alpha(if theme.dark { 90 } else { 40 });
+    v.window_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 16,
+        spread: 0,
+        color: shadow,
+    };
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: shadow,
+    };
+    v.widgets.noninteractive.bg_fill = p.ui_panel;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.weak.gamma_multiply(0.25));
+    // Buttons are tonal fills without an outline; hover and press shift the fill towards the accent.
+    let surface = p.ui_faint;
+    let tint = |amount: f32| surface.lerp_to_gamma(p.accent, amount);
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.corner_radius = CornerRadius::same(8);
+    }
+    v.widgets.inactive.weak_bg_fill = surface;
+    v.widgets.inactive.bg_fill = surface;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.weak_bg_fill = tint(0.08);
+    v.widgets.hovered.bg_fill = tint(0.08);
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    v.widgets.active.weak_bg_fill = tint(0.12);
+    v.widgets.active.bg_fill = tint(0.12);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material::{contrast, SEEDS};
+
+    #[test]
+    fn material_round_trip_keeps_seed() {
+        let mut t = material(rgb(0x41, 0x69, 0xE1), true);
+        t.builtin = false;
+        t.palette.int_signal = rgb(1, 2, 3);
+        let back = Theme::from_toml(&t.to_toml()).unwrap();
+        assert_eq!(back.seed, t.seed);
+        assert_eq!(back, t);
+    }
+
+    #[test]
+    fn seed_in_file_builds_material_base() {
+        let t = Theme::from_toml("name = \"m\"\nseed = [65, 105, 225]\n").unwrap();
+        assert_eq!(t.seed, Some(rgb(65, 105, 225)));
+        assert_eq!(t.palette, material(rgb(65, 105, 225), false).palette);
+    }
+
+    #[test]
+    fn old_file_without_seed_has_no_seed() {
+        let t = Theme::from_toml("name = \"old\"\ndark = true\n").unwrap();
+        assert_eq!(t.seed, None);
+        assert!(t.dark);
+    }
+
+    #[test]
+    fn material_text_is_readable_for_every_seed() {
+        for (name, seed) in SEEDS {
+            for dark in [false, true] {
+                let t = material(seed, dark);
+                assert!(
+                    contrast(t.palette.text, t.palette.ui_panel) >= 4.5,
+                    "{name}, dark={dark}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn toml_round_trip() {

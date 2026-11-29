@@ -268,6 +268,14 @@ id = "led"
 type = "web_led"
 
 [[block]]
+id = "held"
+type = "web_switch"
+
+[[link]]
+from = "sw.out"
+to = "held.in"
+
+[[block]]
 id = "pub"
 type = "mqtt_publish"
 
@@ -292,6 +300,13 @@ to = "pub.value"
     assert_eq!(s.output("sl", "out"), Some(40.0));
     s.step(10).unwrap();
     assert_eq!(s.input("led", "in"), Some(1.0));
+    assert!(on(&s, "held", "out"), "a linked input holds the switch");
+    s.set_output("held", "out", 0.0);
+    s.step(10).unwrap();
+    assert!(
+        on(&s, "held", "out"),
+        "the page cannot change a held switch"
+    );
     assert!(on(&s, "pub", "sent"), "first value is published");
     s.step(10).unwrap();
     assert!(on(&s, "pub", "sent"), "the pulse is long enough to be seen");

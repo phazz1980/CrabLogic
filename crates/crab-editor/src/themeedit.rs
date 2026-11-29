@@ -67,6 +67,54 @@ fn body(app: &mut EditorApp, ui: &mut Ui, ed: &mut ThemeEditor) {
         }
     });
 
+    // A Material theme is built from one colour: the whole palette follows it.
+    if let (Some(seed), true) = (app.theme.seed, app.theme.builtin) {
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(crate::i18n::tr("Основной цвет"));
+            for (name, color) in crate::material::SEEDS {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                ui.painter().circle_filled(rect.center(), 10.0, color);
+                if color == seed {
+                    ui.painter().circle_stroke(
+                        rect.center(),
+                        11.0,
+                        egui::Stroke::new(2.0, ui.visuals().text_color()),
+                    );
+                }
+                if resp.on_hover_text(crate::i18n::tr(name)).clicked() {
+                    picked = Some(color);
+                }
+            }
+            let mut own = seed;
+            if ui.color_edit_button_srgba(&mut own).changed() {
+                picked = Some(own);
+            }
+        });
+        if let Some(color) = picked {
+            theme::save_seed(color);
+            app.themes = theme::load_all();
+            let t = theme::material(color, app.theme.dark);
+            ed.original = t.clone();
+            app.set_theme(&ctx, t);
+        }
+    }
+    // The own icons of the editor, to look over in the current theme.
+    egui::CollapsingHeader::new(crate::i18n::tr("Иконки"))
+        .default_open(false)
+        .show(ui, crate::icons::gallery);
+    if app.theme.seed.is_some() {
+        let mut on = theme::gradient();
+        if ui
+            .checkbox(&mut on, crate::i18n::tr("Лёгкий градиент фона и кнопок"))
+            .changed()
+        {
+            theme::save_gradient(on);
+            theme::apply(&ctx, &app.theme);
+        }
+    }
+
     let builtin = app.theme.builtin;
     ui.horizontal(|ui| {
         ui.label(crate::i18n::tr("Название"));

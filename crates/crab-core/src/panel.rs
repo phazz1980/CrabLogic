@@ -84,6 +84,13 @@ pub enum DeviceKind {
     /// Auxiliary contact of a breaker, RCD, contactor or relay (`of`); drawn with the designation
     /// of that device.
     Aux,
+    /// Supply line on the output of a switching device (`of`, `-W`): the conductors it passes on
+    /// go on as a line of their own, which the devices below hang on (spec power-line).
+    Line,
+    /// A module the user made (`element`): groups of terminals of its own, see
+    /// [`crate::panel_element`] (spec panel-elements). Its designation letters come from the
+    /// element.
+    Module,
 }
 
 /// Form of an auxiliary contact.
@@ -134,6 +141,8 @@ impl DeviceKind {
             Self::Sensor => 'B',
             Self::Button => 'S',
             Self::Aux => 'K',
+            Self::Line => 'W',
+            Self::Module => 'A',
         }
     }
 
@@ -154,6 +163,8 @@ impl DeviceKind {
             Self::Sensor => "sensor",
             Self::Button => "button",
             Self::Aux => "aux",
+            Self::Line => "line",
+            Self::Module => "module",
         }
     }
 }
@@ -213,6 +224,24 @@ pub struct Device {
     /// Empty: the sensor is wired straight to the board and the feed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub via: String,
+    /// For a terminal block: it has no earth terminal (`PE`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_pe: bool,
+    /// For a supply line: the names of its conductors, one for each, in the order of the device it
+    /// stands on. Empty: worked out (`L1.1`, see [`Panel::line_names`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// For a breaker, RCD, fuse or switch: the main device of the panel. The lines of the feed
+    /// come to it and go on from its outputs (up and right into the buses); there is one in a
+    /// panel and it stands on the feed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
+    /// For a module: the id of its element in [`Panel::elements`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub element: String,
+    /// For a module: the values of the data fields of its element (`article` → `ТРМ-202`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub data: BTreeMap<String, String>,
 }
 
 impl Device {
@@ -291,6 +320,10 @@ pub struct Panel {
     /// Keys of the automatic wires the user deleted: the nets leave them out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut: Vec<String>,
+    /// The elements made by the user that the devices of the panel are made from: the copy kept
+    /// in the project, so that it opens without the library (`library/panel`).
+    #[serde(default, rename = "element", skip_serializing_if = "Vec::is_empty")]
+    pub elements: Vec<crate::panel_element::ElementDef>,
 }
 
 /// Whether `s` is a valid designation of a device: the characters of an identifier and dots
@@ -308,6 +341,11 @@ impl Panel {
     /// A panel with nothing in it is not stored.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The element of a module device.
+    pub fn element(&self, id: &str) -> Option<&crate::panel_element::ElementDef> {
+        self.elements.iter().find(|e| e.id == id)
     }
 
     /// The device with this designation (`K1`).
@@ -330,13 +368,14 @@ impl Panel {
             .filter(move |d| d.kind == DeviceKind::Aux && d.of == device)
     }
 
-    /// Whether `d` is a contact of a relay: such a contact switches a load of its own, as a
-    /// one-pole device of the power chain (`specs/panel-relay-contacts`).
+    /// Whether `d` is a contact of a relay or of a module of the user (`specs/panel-elements`):
+    /// such a contact switches a load of its own, as a one-pole device of the power chain
+    /// (`specs/panel-relay-contacts`).
     pub fn is_relay_contact(&self, d: &Device) -> bool {
         d.kind == DeviceKind::Aux
             && self
                 .device(&d.of)
-                .is_some_and(|r| r.kind == DeviceKind::Relay)
+                .is_some_and(|r| matches!(r.kind, DeviceKind::Relay | DeviceKind::Module))
     }
 
     /// Whether `d` has a coil of its own (terminals `A1`/`A2`, bound to an output of the board or
@@ -388,6 +427,48 @@ impl Panel {
             .filter(move |d| d.kind == DeviceKind::Contactor && d.of == device)
     }
 
+    /// The names of the conductors of a supply line, one for each of the `conductors` it carries
+    /// (their names on the line above): its own `names` where given, else the name of the
+    /// conductor with the number of the line among the lines of the panel (`L1.1`, `N.1`;
+    /// `L1.2` on the second line).
+    pub fn line_names(&self, line: &Device, conductors: &[String]) -> Vec<String> {
+        let number = self
+            .devices
+            .iter()
+            .filter(|d| d.kind == DeviceKind::Line)
+            .position(|d| d.id == line.id)
+            .map_or(1, |i| i + 1);
+        conductors
+            .iter()
+            .enumerate()
+            .map(|(i, name)| match line.names.get(i) {
+                Some(own) if !own.trim().is_empty() => own.trim().to_owned(),
+                _ => format!("{name}.{number}"),
+            })
+            .collect()
+    }
+
+    /// How many terminals the blocks that the terminal block `device` continues (`of`) take
+    /// before it: its own numbers go on after theirs (one row of terminals). The conductors and
+    /// the earth terminal count; a loop of blocks stops where it closes.
+    pub fn terminal_offset(&self, device: &Device) -> usize {
+        let mut total = 0;
+        let mut seen = vec![device.id.as_str()];
+        let mut at = device;
+        while at.kind == DeviceKind::Terminal && !at.of.is_empty() {
+            let Some(prev) = self
+                .device(&at.of)
+                .filter(|p| p.kind == DeviceKind::Terminal && !seen.contains(&p.id.as_str()))
+            else {
+                break;
+            };
+            total += self.supply.lines().len() + usize::from(!prev.no_pe);
+            seen.push(prev.id.as_str());
+            at = prev;
+        }
+        total
+    }
+
     /// The temperature sensors (thermistors) of the motor `device`: sensors whose `of` names it.
     pub fn sensors_of<'a>(&'a self, device: &'a str) -> impl Iterator<Item = &'a Device> + 'a {
         self.devices
@@ -403,11 +484,25 @@ impl Panel {
             .unwrap_or_default()
     }
 
+    /// The first free designation of a module of an element with these letters: `A1`, `A2`...
+    pub fn next_module_id(&self, prefix: &str) -> String {
+        (1..)
+            .map(|n| format!("{prefix}{n}"))
+            .find(|id| self.device(id).is_none())
+            .unwrap_or_default()
+    }
+
     /// The designation for a device of `kind` put on the drawing sheet number `sheet` (of the
     /// document): `K3.1`, then `K3.2`... in the order the devices are put there; the number after
     /// the point is one more than the largest one already taken on that sheet.
     pub fn next_sheet_id(&self, kind: DeviceKind, sheet: usize) -> String {
-        let prefix = format!("{}{sheet}.", kind.letter());
+        self.next_sheet_id_with(&kind.letter().to_string(), sheet)
+    }
+
+    /// Like [`Panel::next_sheet_id`] for designations that start with `letters` (a module takes the
+    /// letters of its element).
+    pub fn next_sheet_id_with(&self, letters: &str, sheet: usize) -> String {
+        let prefix = format!("{letters}{sheet}.");
         let last = self
             .devices
             .iter()
@@ -515,10 +610,38 @@ impl Panel {
         let block = self.sensor_block(id);
         // The auxiliary contacts of the device go with it.
         let aux: Vec<String> = self.aux_of(id).map(|d| d.id.clone()).collect();
-        self.devices.retain(|d| d.id != id && !aux.contains(&d.id));
+        // The supply line on the output of the device goes with it; a supply line that is removed
+        // itself gives what it fed back to its device.
+        let lines: Vec<String> = self
+            .devices
+            .iter()
+            .filter(|d| d.kind == DeviceKind::Line && d.of == id)
+            .map(|d| d.id.clone())
+            .collect();
+        let line = self
+            .device(id)
+            .filter(|d| d.kind == DeviceKind::Line)
+            .map(|d| (d.of.clone(), d.load.clone()));
+        self.devices
+            .retain(|d| d.id != id && !aux.contains(&d.id) && !lines.contains(&d.id));
         for d in &mut self.devices {
             if d.load == id {
+                d.load = line
+                    .as_ref()
+                    .map(|(_, load)| load.clone())
+                    .unwrap_or_default();
+            }
+            if lines.contains(&d.load) {
                 d.load.clear();
+            }
+            if lines.contains(&d.from) {
+                d.from.clear();
+            }
+            if d.from == id {
+                if let Some((of, _)) = &line {
+                    d.from.clone_from(of);
+                    continue;
+                }
             }
             if d.series == id {
                 d.series.clear();
@@ -536,7 +659,7 @@ impl Panel {
             }
             // The main contacts of a removed coil are a plain contactor again (the check then asks
             // for its coil), not lost with the power chain they stand in.
-            if d.of == id && d.kind == DeviceKind::Contactor {
+            if d.of == id && matches!(d.kind, DeviceKind::Contactor | DeviceKind::Terminal) {
                 d.of.clear();
             }
         }
@@ -668,6 +791,11 @@ kind = "breaker"
                 id: id.into(),
                 kind: DeviceKind::Relay,
                 via: String::new(),
+                no_pe: false,
+                names: Vec::new(),
+                main: false,
+                element: String::new(),
+                data: Default::default(),
                 rating: String::new(),
                 part: String::new(),
                 bind: String::new(),

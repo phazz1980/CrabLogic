@@ -155,10 +155,10 @@ pub fn window(app: &mut EditorApp, ctx: &egui::Context) {
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button(crate::i18n::tr("Импортировать")).clicked() {
+            if crate::md::filled(ui, crate::i18n::tr("Импортировать")).clicked() {
                 answer = Some(true);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(false);

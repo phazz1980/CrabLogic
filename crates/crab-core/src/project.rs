@@ -100,6 +100,34 @@ pub struct ProjectConfig {
     /// Cycle period of the sheets (`[run]`).
     #[serde(default, skip_serializing_if = "RunConfig::is_default")]
     pub run: RunConfig,
+    /// The I2C bus of the board shared by its blocks and expanders (`[i2c]`).
+    #[serde(default, skip_serializing_if = "I2cConfig::is_default")]
+    pub i2c: I2cConfig,
+}
+
+/// The shared I2C bus: its SDA and SCL pins (`[i2c]`). `-1` means not set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct I2cConfig {
+    pub sda: i64,
+    pub scl: i64,
+}
+
+impl Default for I2cConfig {
+    fn default() -> Self {
+        Self { sda: -1, scl: -1 }
+    }
+}
+
+impl I2cConfig {
+    /// Both pins are set: the bus exists.
+    pub fn is_set(&self) -> bool {
+        self.sda >= 0 && self.scl >= 0
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Cycle period values the master accepts, in milliseconds.
@@ -481,6 +509,7 @@ impl Project {
         migrate_struct_enable(&mut self.logic);
         migrate_threshold_compare(&mut self.logic);
         crate::uart::migrate_uart_send(&mut self.logic);
+        migrate_i2c(&mut self.config.i2c, &self.logic);
         self.logic.sync_tags();
         self
     }
@@ -705,6 +734,40 @@ fn migrate_wifi_mode(logic: &mut Logic) {
     }
 }
 
+/// Block types that sit on the shared I2C bus and had their own `sda` and `scl` parameters.
+pub const I2C_BLOCKS: [&str; 4] = ["lcd", "oled", "pcf8574_in", "pcf8574_out"];
+
+/// Copies the pins of old I2C blocks and expanders into the project's bus `[i2c]`, once: the first
+/// pins found become the bus when the bus is not set. The old fields stay: they match the bus, and
+/// the build puts the bus into them anyway (`prepare`), so a build without it cannot lose pins.
+pub fn migrate_i2c(bus: &mut I2cConfig, logic: &Logic) {
+    if bus.is_set() {
+        return;
+    }
+    let pair = |sda: Option<i64>, scl: Option<i64>| match (sda, scl) {
+        (Some(a), Some(b)) if a >= 0 && b >= 0 => Some((a, b)),
+        _ => None,
+    };
+    let int = |block: &crate::Block, name: &str| match block.params.get(name) {
+        Some(crate::ParamValue::Int(v)) => Some(*v),
+        _ => None,
+    };
+    let mut found = None;
+    for e in &logic.expanders {
+        found = found.or(pair(Some(e.sda), Some(e.scl)));
+    }
+    for block in logic
+        .blocks
+        .iter()
+        .filter(|b| I2C_BLOCKS.contains(&b.kind.as_str()))
+    {
+        found = found.or(pair(int(block, "sda"), int(block, "scl")));
+    }
+    if let Some((sda, scl)) = found {
+        *bus = I2cConfig { sda, scl };
+    }
+}
+
 /// The blocks `greater` and `less` (an input against a threshold parameter `b`) are the comparator
 /// with the operation `>` / `<` and the threshold as a constant on its input `b`.
 pub fn migrate_threshold_compare(logic: &mut Logic) {
@@ -735,6 +798,64 @@ pub fn hash_hex(hash: &[u8; 8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn i2c_bus_is_read_and_kept_out_of_the_file_until_set() {
+        let text = "[project]\nname = \"t\"\n\n[board]\nfqbn = \"esp32:esp32:esp32\"\n\n[i2c]\nsda = 21\nscl = 22\n";
+        let config: ProjectConfig = toml::from_str(text).unwrap();
+        assert_eq!(config.i2c, I2cConfig { sda: 21, scl: 22 });
+        assert!(config.i2c.is_set());
+        let bare: ProjectConfig =
+            toml::from_str("[project]\nname = \"t\"\n\n[board]\nfqbn = \"x\"\n").unwrap();
+        assert!(!bare.i2c.is_set());
+        let written = toml::to_string(&bare).unwrap();
+        assert!(
+            !written.contains("[i2c]"),
+            "an unset bus is not written: {written}"
+        );
+    }
+
+    #[test]
+    fn old_i2c_pins_move_to_the_bus_once() {
+        let logic: Logic = toml::from_str(
+            r#"
+[[block]]
+id = "screen"
+type = "oled"
+sda = 4
+scl = 5
+
+[[block]]
+id = "other"
+type = "pcf8574_out"
+sda = 4
+scl = 5
+
+[[expander]]
+id = "relays"
+chip = "pcf8574"
+address = 32
+sda = 4
+scl = 5
+"#,
+        )
+        .unwrap();
+        let mut bus = I2cConfig::default();
+        migrate_i2c(&mut bus, &logic);
+        assert_eq!(bus, I2cConfig { sda: 4, scl: 5 });
+        // The old fields stay: they match the bus and the build sets them again.
+        assert_eq!(logic.expanders[0].sda, 4);
+        assert!(logic.block("screen").unwrap().params.contains_key("sda"));
+        // Once the bus is set, nothing changes: a pin of another bus stays and is reported later.
+        let again: Logic =
+            toml::from_str("[[block]]\nid = \"s\"\ntype = \"oled\"\nsda = 7\nscl = 8\n").unwrap();
+        migrate_i2c(&mut bus, &again);
+        assert_eq!(bus, I2cConfig { sda: 4, scl: 5 });
+        assert_eq!(
+            again.block("s").unwrap().params.get("sda"),
+            Some(&crate::ParamValue::Int(7))
+        );
+    }
 
     #[test]
     fn threshold_blocks_become_the_comparator() {
@@ -911,6 +1032,11 @@ fqbn = \"x:y:z\"
             id: "K1".into(),
             kind: DeviceKind::Contactor,
             via: String::new(),
+            no_pe: false,
+            names: Vec::new(),
+            main: false,
+            element: String::new(),
+            data: Default::default(),
             rating: "230 В, 9 А".into(),
             part: String::new(),
             bind: "pump.out".into(),

@@ -220,7 +220,7 @@ impl Canvas {
         self.labels = layout
             .symbols
             .iter()
-            .filter(|(k, _)| k.starts_with("label:"))
+            .filter(|(k, _)| k.starts_with("label:") || k.starts_with("text:"))
             .map(|(k, s)| {
                 (
                     k.clone(),
@@ -254,6 +254,10 @@ impl Canvas {
     /// The number of a wire, in one line left of the wire at `x`: a text that can be moved. An
     /// empty `key` makes it a plain text.
     pub fn wire_number(&mut self, key: &str, (x, y): (f32, f32), text: &str, rgb: Rgb) {
+        // `0` is a wire that is not numbered.
+        if text == "0" {
+            return;
+        }
         if !key.is_empty() {
             self.begin_label(key);
         }

@@ -1,0 +1,739 @@
+//! The «UART», «Modbus», «Радио» and «Дисплеи» folders of the left panel
+//! (specs/tauri-ui/left-panel.md, stages 4 and 5), as in the egui editor (`uartpanel.rs`,
+//! `modbuspanel.rs`, `radiopanel.rs`, `displaypanel.rs`).
+//! UARTs are `[[uart]]` entries of `project.toml`; the blocks of exchange, Modbus roles, slave
+//! devices, tags and radio blocks wait in the tree until they are dragged onto a sheet.
+//!
+//! The Modbus helpers (`next_unit`, `free_tag_id`, `cascade_ids`, …) mirror `modbuspanel.rs` of
+//! the egui editor; keep the two in step until they move into `crab-core`.
+
+use std::collections::HashSet;
+
+use crab_core::modbus_map::{slot_size, ModbusConflict, TagDirection};
+use crab_core::pins::{pin_uses, BoardLayout};
+use crab_core::uart::{block_configs, block_uarts, chip_uarts, UartConfig};
+use crab_core::{Block, Library, Logic, ParamValue, PinMode, Project};
+use serde::{Deserialize, Serialize};
+
+/// A block row of these folders: dragged onto a sheet whole, found, opened, deleted.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BlockRow {
+    pub id: String,
+    /// The caption of the row (the id, or the id with details).
+    pub caption: String,
+    /// Signal type for the colour of a Modbus tag (`bool`, `int`, `float`); empty — the text colour.
+    pub ty: String,
+    pub placed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UartTree {
+    pub ports: Vec<UartItem>,
+    /// Blocks of exchange: `uart_read` (one per project) and `uart_send`.
+    pub reads: Vec<BlockRow>,
+    pub sends: Vec<BlockRow>,
+    pub can_add_read: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UartItem {
+    pub number: u8,
+    /// The settings when the UART is switched on in the project.
+    pub config: Option<UartConfig>,
+    /// A settings block on a sheet that sets the UART up (then it has no switch).
+    pub block: Option<String>,
+    /// Blocks that use the UART.
+    pub users: Vec<String>,
+    /// The chip of the board has no such UART.
+    pub missing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RoleGroup {
+    pub kind: String,
+    /// «+ RTU Master», …
+    pub caption: String,
+    pub hint: String,
+    pub can_add: bool,
+    pub blocks: Vec<RoleBlock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RoleBlock {
+    pub row: BlockRow,
+    /// A master: its slave devices (`None` for a slave role, which holds tags directly).
+    pub devices: Option<Vec<DeviceItem>>,
+    /// The master takes no more slaves («Макс. slave»).
+    pub full: bool,
+    /// Tags of a slave role.
+    pub tags: Vec<TagItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DeviceItem {
+    pub id: String,
+    /// «dev1 · Unit 3 · 192.168.1.5:502».
+    pub caption: String,
+    pub tags: Vec<TagItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TagItem {
+    #[serde(flatten)]
+    pub row: BlockRow,
+    /// Conflicts of the tag, in the words of the check.
+    pub conflicts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DisplayGroup {
+    /// `oled` or `lcd`.
+    pub kind: String,
+    /// «+ OLED», «+ LCD».
+    pub caption: String,
+    pub displays: Vec<DisplayItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DisplayItem {
+    /// Caption «id (model)».
+    pub row: BlockRow,
+    /// The display has a menu block.
+    pub menu: bool,
+}
+
+/// A change of these folders (`bus_edit`); every change is one undo step.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BusEdit {
+    /// Switches a UART on (default settings) or off.
+    UartToggle { number: u8, on: bool },
+    /// Stores the settings of a switched-on UART.
+    UartSet { config: UartConfig },
+    /// Adds a block that waits in the tree: a UART, Modbus or radio kind.
+    Add { kind: String },
+    /// Adds a slave device under a master, with the next free Unit ID.
+    AddDevice { master: String },
+    /// Adds a tag to a device or a slave role, at the next free Holding address.
+    AddTag { owner: String },
+    /// Removes a block with what hangs on it (devices and tags of a master, menus of a display, …).
+    Remove { id: String },
+    /// Adds a menu block to a display (on the display's sheet) or removes its menus.
+    DisplayMenu { display: String, on: bool },
+    /// Sets the shared I2C bus of the project (`[i2c]`).
+    I2cSet { sda: i64, scl: i64 },
+    /// Clears the shared I2C bus: the board's default bus applies again.
+    I2cClear,
+}
+
+/// The shared I2C bus of the project («Шина I2C»).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct I2cTree {
+    /// The project sets the bus (`[i2c]`); otherwise the board's default bus applies.
+    pub set: bool,
+    pub sda: i64,
+    pub scl: i64,
+    /// Blocks and expanders on the bus.
+    pub users: Vec<String>,
+    /// The board's pins that can carry the bus, in the words of the pin lists.
+    pub pins: Vec<I2cPin>,
+}
+
+/// A pin of the board offered for the bus; a pin another block holds is marked taken.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct I2cPin {
+    pub gpio: i64,
+    pub text: String,
+    pub free: bool,
+}
+
+pub fn i2c_tree(p: &Project, lib: &Library) -> I2cTree {
+    let bus = p.config.i2c;
+    let (sda, scl) = if bus.is_set() {
+        (bus.sda, bus.scl)
+    } else {
+        BoardLayout::of_board(&p.config.board, lib.boards())
+            .and_then(|layout| layout.default_bus())
+            .unwrap_or((-1, -1))
+    };
+    let mut users: Vec<String> = p
+        .logic
+        .expanders
+        .iter()
+        .map(|e| format!("расширитель «{}»", e.id))
+        .collect();
+    users.extend(
+        p.logic
+            .blocks
+            .iter()
+            .filter(|b| {
+                b.tag.is_none() && crab_core::project::I2C_BLOCKS.contains(&b.kind.as_str())
+            })
+            .map(|b| format!("«{}»", b.id)),
+    );
+    // Pins of the blocks on the bus are not taken by it: they are the bus itself.
+    let others: Vec<crab_core::pins::PinUse> = pin_uses(&p.logic, lib)
+        .into_iter()
+        .filter(|u| !crab_core::project::I2C_BLOCKS.contains(&u.kind.as_str()))
+        .collect();
+    let pins = BoardLayout::of_board(&p.config.board, lib.boards())
+        .map(|layout| {
+            layout
+                .pins()
+                .iter()
+                .filter(|pin| pin.fits(PinMode::In) && pin.fits(PinMode::Out))
+                .map(|pin| {
+                    let mut text = pin.title();
+                    let notes = pin.notes();
+                    if !notes.is_empty() {
+                        text += &format!(" · {notes}");
+                    }
+                    let taken = others.iter().find(|u| u.gpio == pin.gpio);
+                    if let Some(u) = taken {
+                        text += &format!(" — занят: «{}»", u.block);
+                    }
+                    I2cPin {
+                        gpio: pin.gpio,
+                        text,
+                        free: taken.is_none(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    I2cTree {
+        set: bus.is_set(),
+        sda,
+        scl,
+        users,
+        pins,
+    }
+}
+
+const DISPLAYS: [(&str, &str); 2] = [("oled", "+ OLED"), ("lcd", "+ LCD")];
+const MENU: &str = "menu";
+
+/// Menu blocks that belong to the display `display`.
+fn menus_of(logic: &Logic, display: &str) -> Vec<String> {
+    logic
+        .blocks
+        .iter()
+        .filter(|b| b.kind == MENU && text_param(b, "display", "") == display)
+        .map(|b| b.id.clone())
+        .collect()
+}
+
+pub fn displays_tree(p: &Project, lib: &Library) -> Vec<DisplayGroup> {
+    let logic = &p.logic;
+    DISPLAYS
+        .iter()
+        .map(|(kind, caption)| DisplayGroup {
+            kind: (*kind).to_owned(),
+            caption: (*caption).to_owned(),
+            displays: logic
+                .blocks
+                .iter()
+                .filter(|b| b.kind == *kind)
+                .map(|b| {
+                    let def = lib.resolve(logic, b).map(|l| &l.def);
+                    let model = b.params.get("model").or_else(|| {
+                        def.and_then(|d| d.param("model"))
+                            .and_then(|q| q.default.as_ref())
+                    });
+                    let label = def
+                        .and_then(|d| d.param("model"))
+                        .and_then(|q| q.choices.iter().find(|c| Some(&c.value) == model))
+                        .map(|c| c.label.clone())
+                        .unwrap_or_default();
+                    DisplayItem {
+                        row: row(p, b, format!("{} ({label})", b.id), ""),
+                        menu: !menus_of(logic, &b.id).is_empty(),
+                    }
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+const MODBUS_ADD: [(&str, &str); 4] = [
+    ("modbus_rtu_master", "+ RTU Master"),
+    ("modbus_rtu_slave", "+ RTU Slave"),
+    ("modbus_tcp_master", "+ TCP Master"),
+    ("modbus_tcp_slave", "+ TCP Slave"),
+];
+
+const RADIO_ADD: [(&str, &str, &str); 3] = [
+    (
+        "lora_e220",
+        "+ Модем",
+        "Радиомодуль E220: в проекте он один (роль «master» или «slave» задаётся в его свойствах)",
+    ),
+    (
+        "lora_point",
+        "+ Slave",
+        "Блок «LoRa: slave» на стороне master: команды slave и его ответы",
+    ),
+    (
+        "lora_centre",
+        "+ Master",
+        "Блок «LoRa: master» на стороне slave: команды master и значения в ответ",
+    ),
+];
+
+const NEW_TAG_TABLE: &str = "holding";
+const DEFAULT_SLAVES: usize = 4;
+const FIRST_UNIT: i64 = 1;
+
+fn is_master(kind: &str) -> bool {
+    matches!(kind, "modbus_rtu_master" | "modbus_tcp_master")
+}
+
+fn is_slave_role(kind: &str) -> bool {
+    matches!(kind, "modbus_rtu_slave" | "modbus_tcp_slave")
+}
+
+fn text_param<'a>(b: &'a Block, name: &str, default: &'a str) -> &'a str {
+    match b.params.get(name) {
+        Some(ParamValue::Text(t)) => t.as_str(),
+        _ => default,
+    }
+}
+
+fn int_param(b: &Block, name: &str) -> Option<i64> {
+    match b.params.get(name) {
+        Some(ParamValue::Int(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+fn row(p: &Project, b: &Block, caption: String, ty: &str) -> BlockRow {
+    BlockRow {
+        id: b.id.clone(),
+        caption,
+        ty: ty.to_owned(),
+        placed: p.layout.blocks.contains_key(&b.id),
+    }
+}
+
+/// Blocks of a kind that are not copies of a tag.
+fn of_kind<'a>(logic: &'a Logic, kind: &'a str) -> impl Iterator<Item = &'a Block> + 'a {
+    logic
+        .blocks
+        .iter()
+        .filter(move |b| b.tag.is_none() && b.kind == kind)
+}
+
+pub fn uart_tree(p: &Project, lib: &Library) -> UartTree {
+    let chip = BoardLayout::of_board(&p.config.board, lib.boards()).map(|l| l.chip());
+    let mut numbers: Vec<u8> = chip.map_or(vec![1, 2], |c| chip_uarts(c).to_vec());
+    // A UART set up for another board stays visible, so it can be switched off.
+    for u in &p.config.uart {
+        if !numbers.contains(&u.number) {
+            numbers.push(u.number);
+        }
+    }
+    numbers.sort_unstable();
+    let by_block = block_configs(&p.logic, lib);
+    let users = block_uarts(&p.logic, lib);
+    let ports = numbers
+        .into_iter()
+        .map(|number| {
+            let block = by_block
+                .iter()
+                .find(|(_, u)| u.number == number)
+                .map(|(id, _)| id.clone());
+            UartItem {
+                number,
+                config: p.config.uart.iter().find(|u| u.number == number).cloned(),
+                users: users
+                    .iter()
+                    .filter(|u| u.number == number && by_block.iter().all(|(id, _)| *id != u.block))
+                    .map(|u| u.block.clone())
+                    .collect(),
+                block,
+                missing: chip.is_some_and(|c| !chip_uarts(c).contains(&number)),
+            }
+        })
+        .collect();
+    let blocks = |kind: &str| -> Vec<BlockRow> {
+        of_kind(&p.logic, kind)
+            .map(|b| row(p, b, b.id.clone(), ""))
+            .collect()
+    };
+    UartTree {
+        ports,
+        reads: blocks("uart_read"),
+        sends: blocks("uart_send"),
+        can_add_read: !p.logic.blocks.iter().any(|b| b.kind == "uart_read"),
+    }
+}
+
+fn conflict_mentions(conflict: &ModbusConflict, id: &str) -> bool {
+    match conflict {
+        ModbusConflict::Overlap { first, second, .. } => first == id || second == id,
+        ModbusConflict::BadKind { id: bad, .. } => bad == id,
+    }
+}
+
+fn conflict_message(conflict: &ModbusConflict) -> String {
+    match conflict {
+        ModbusConflict::Overlap {
+            table,
+            first,
+            second,
+            address,
+            ..
+        } => format!(
+            "Modbus: теги «{first}» и «{second}» пересекаются в таблице {table} (адрес {address})"
+        ),
+        ModbusConflict::BadKind { id, table, kind } => {
+            format!("Modbus: тег «{id}»: тип {kind} не подходит таблице {table}")
+        }
+    }
+}
+
+fn direction_caption(direction: TagDirection) -> &'static str {
+    match direction {
+        TagDirection::Read => "читает",
+        TagDirection::Write => "пишет",
+        TagDirection::Both => "читает и пишет!",
+        TagDirection::None => "не подключён",
+    }
+}
+
+fn table_caption(table: &str) -> &str {
+    match table {
+        "holding" => "Holding",
+        "input" => "Input",
+        "coil" => "Coil",
+        "discrete" => "Discrete",
+        other => other,
+    }
+}
+
+fn tags(p: &Project, owner: &str, conflicts: &[ModbusConflict]) -> Vec<TagItem> {
+    let logic = &p.logic;
+    logic
+        .modbus_tags_of(owner)
+        .into_iter()
+        .filter_map(|slot| logic.block(&slot.id).filter(|b| b.tag.is_none()))
+        .map(|b| {
+            let table = text_param(b, "table", NEW_TAG_TABLE);
+            let kind = text_param(b, "kind", "int");
+            let reg = int_param(b, "reg").unwrap_or(0);
+            let size = if matches!(table, "coil" | "discrete") {
+                "1 бит".to_owned()
+            } else {
+                format!("{} рег.", slot_size(table, kind))
+            };
+            let caption = format!(
+                "{} · {} {kind} {reg} · {size} · {}",
+                b.id,
+                table_caption(table),
+                direction_caption(logic.modbus_tag_direction(&b.id)),
+            );
+            let ty = match kind {
+                "bool" | "float" => kind,
+                _ => "int",
+            };
+            TagItem {
+                row: row(p, b, caption, ty),
+                conflicts: conflicts
+                    .iter()
+                    .filter(|c| conflict_mentions(c, &b.id))
+                    .map(conflict_message)
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn slave_limit(master: &Block) -> usize {
+    int_param(master, "slaves")
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(DEFAULT_SLAVES)
+}
+
+pub fn modbus_tree(p: &Project, lib: &Library) -> Vec<RoleGroup> {
+    let logic = &p.logic;
+    let conflicts = logic.modbus_conflicts();
+    MODBUS_ADD
+        .iter()
+        .map(|(kind, caption)| {
+            let info = lib.get(kind).map(|l| &l.def.info);
+            let blocks = of_kind(logic, kind)
+                .map(|b| {
+                    let master = is_master(kind);
+                    let devices = master.then(|| {
+                        logic
+                            .modbus_devices(&b.id)
+                            .into_iter()
+                            .map(|d| {
+                                let unit = int_param(d, "unit").unwrap_or(FIRST_UNIT);
+                                let mut caption = format!("{} · Unit {unit}", d.id);
+                                if *kind == "modbus_tcp_master" {
+                                    let ip = text_param(d, "ip", "");
+                                    let port = int_param(d, "port").unwrap_or(0);
+                                    if !ip.is_empty() {
+                                        caption.push_str(&format!(" · {ip}"));
+                                    }
+                                    if port != 0 {
+                                        caption.push_str(&format!(":{port}"));
+                                    }
+                                }
+                                DeviceItem {
+                                    id: d.id.clone(),
+                                    caption,
+                                    tags: tags(p, &d.id, &conflicts),
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    RoleBlock {
+                        row: row(p, b, b.id.clone(), ""),
+                        full: master && logic.modbus_devices(&b.id).len() >= slave_limit(b),
+                        devices,
+                        tags: if master {
+                            Vec::new()
+                        } else {
+                            tags(p, &b.id, &conflicts)
+                        },
+                    }
+                })
+                .collect();
+            RoleGroup {
+                kind: (*kind).to_owned(),
+                caption: (*caption).to_owned(),
+                hint: info.map_or_else(String::new, |i| i.description.clone()),
+                can_add: !info.is_some_and(|i| i.single)
+                    || !logic.blocks.iter().any(|b| b.kind == *kind),
+                blocks,
+            }
+        })
+        .collect()
+}
+
+pub fn radio_tree(p: &Project) -> Vec<RoleGroup> {
+    let logic = &p.logic;
+    let modem = logic.blocks.iter().any(|b| b.kind == "lora_e220");
+    RADIO_ADD
+        .iter()
+        .map(|(kind, caption, hint)| RoleGroup {
+            kind: (*kind).to_owned(),
+            caption: (*caption).to_owned(),
+            hint: (*hint).to_owned(),
+            can_add: *kind != "lora_e220" || !modem,
+            blocks: of_kind(logic, kind)
+                .map(|b| RoleBlock {
+                    row: row(p, b, b.id.clone(), ""),
+                    devices: None,
+                    full: false,
+                    tags: Vec::new(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn next_unit(logic: &Logic, master: &str) -> i64 {
+    let used: Vec<i64> = logic
+        .modbus_devices(master)
+        .iter()
+        .filter_map(|d| int_param(d, "unit"))
+        .collect();
+    (FIRST_UNIT..)
+        .find(|u| !used.contains(u))
+        .unwrap_or(FIRST_UNIT)
+}
+
+fn free_tag_id(logic: &Logic, reg: u16) -> String {
+    let base = format!("reg_{reg}");
+    if logic.block(&base).is_none() {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|id| logic.block(id).is_none())
+        .expect("infinite range")
+}
+
+/// Ids removed with `id`, the block first: a master takes its devices; a master, a device and a
+/// slave role take the tags of each, a tag its copies.
+fn cascade_ids(logic: &Logic, id: &str) -> Vec<String> {
+    let Some(block) = logic.block(id) else {
+        return vec![id.to_owned()];
+    };
+    let mut ids = vec![id.to_owned()];
+    if DISPLAYS.iter().any(|(k, _)| *k == block.kind) {
+        ids.extend(menus_of(logic, id));
+        return ids;
+    }
+    let owners: Vec<String> = if is_master(&block.kind) {
+        let devices: Vec<String> = logic
+            .modbus_devices(id)
+            .iter()
+            .map(|d| d.id.clone())
+            .collect();
+        ids.extend(devices.iter().cloned());
+        std::iter::once(id.to_owned()).chain(devices).collect()
+    } else if block.kind == "modbus_device" || is_slave_role(&block.kind) {
+        vec![id.to_owned()]
+    } else {
+        return ids;
+    };
+    for owner in &owners {
+        for slot in logic.modbus_tags_of(owner) {
+            ids.extend(logic.tag_copies(&slot.id).map(str::to_owned));
+            ids.push(slot.id);
+        }
+    }
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(id.clone()));
+    ids
+}
+
+/// Adds a block that waits in the tree (no place on a sheet); returns its id.
+fn add_waiting(p: &mut Project, lib: &Library, kind: &str) -> Result<String, String> {
+    let pos = p.free_position(1);
+    let id = p.add_block(lib, kind, pos).map_err(|e| e.to_string())?;
+    p.layout.blocks.remove(&id);
+    Ok(id)
+}
+
+pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), String> {
+    let set = |p: &mut Project, id: &str, name: &str, value: ParamValue| {
+        p.set_param(lib, id, name, Some(value))
+            .map_err(|e| e.to_string())
+    };
+    match edit {
+        BusEdit::UartToggle { number, on } => {
+            let uarts = &mut p.config.uart;
+            match (*on, uarts.iter().position(|u| u.number == *number)) {
+                (true, None) => uarts.push(UartConfig::new(*number)),
+                (false, Some(i)) => {
+                    uarts.remove(i);
+                }
+                _ => {}
+            }
+            uarts.sort_by_key(|u| u.number);
+            Ok(())
+        }
+        BusEdit::I2cSet { sda, scl } => {
+            if *sda < 0 || *scl < 0 || sda == scl {
+                return Err("шина I2C: SDA и SCL должны быть разными выводами платы".into());
+            }
+            p.config.i2c = crab_core::project::I2cConfig {
+                sda: *sda,
+                scl: *scl,
+            };
+            Ok(())
+        }
+        BusEdit::I2cClear => {
+            p.config.i2c = crab_core::project::I2cConfig::default();
+            Ok(())
+        }
+        BusEdit::UartSet { config } => {
+            let u = p
+                .config
+                .uart
+                .iter_mut()
+                .find(|u| u.number == config.number)
+                .ok_or_else(|| format!("UART{} не включён", config.number))?;
+            *u = config.clone();
+            Ok(())
+        }
+        BusEdit::Add { kind } => {
+            let known = DISPLAYS.iter().any(|(k, _)| k == kind)
+                || crab_core::project::MODBUS_KINDS.contains(&kind.as_str())
+                || crab_core::project::RADIO_KINDS.contains(&kind.as_str())
+                || crab_core::project::UART_KINDS.contains(&kind.as_str());
+            if !known {
+                return Err(format!("«{kind}» не добавляется из дерева"));
+            }
+            add_waiting(p, lib, kind).map(drop)
+        }
+        BusEdit::AddDevice { master } => {
+            let block = p
+                .logic
+                .block(master)
+                .filter(|b| is_master(&b.kind))
+                .ok_or_else(|| format!("«{master}» — не master Modbus"))?;
+            if p.logic.modbus_devices(master).len() >= slave_limit(block) {
+                return Err(
+                    "Лимит slave у этого master исчерпан: поднимите «Макс. slave» в его настройках"
+                        .to_owned(),
+                );
+            }
+            let unit = next_unit(&p.logic, master);
+            let id = add_waiting(p, lib, "modbus_device")?;
+            set(p, &id, "master", ParamValue::Text(master.clone()))?;
+            set(p, &id, "unit", ParamValue::Int(unit))
+        }
+        BusEdit::AddTag { owner } => {
+            let ok = p
+                .logic
+                .block(owner)
+                .is_some_and(|b| b.kind == "modbus_device" || is_slave_role(&b.kind));
+            if !ok {
+                return Err(format!("«{owner}» не держит теги Modbus"));
+            }
+            let reg = p.logic.modbus_next_free(owner, NEW_TAG_TABLE);
+            let id = free_tag_id(&p.logic, reg);
+            let auto = add_waiting(p, lib, "modbus_tag")?;
+            set(p, &auto, "device", ParamValue::Text(owner.clone()))?;
+            set(
+                p,
+                &auto,
+                "table",
+                ParamValue::Text(NEW_TAG_TABLE.to_owned()),
+            )?;
+            set(p, &auto, "kind", ParamValue::Text("int".to_owned()))?;
+            set(p, &auto, "reg", ParamValue::Int(i64::from(reg)))?;
+            p.rename_block(&auto, &id).map_err(|e| e.to_string())
+        }
+        BusEdit::DisplayMenu { display, on } => {
+            if !p
+                .logic
+                .block(display)
+                .is_some_and(|b| DISPLAYS.iter().any(|(k, _)| *k == b.kind))
+            {
+                return Err(format!("«{display}» — не дисплей"));
+            }
+            let menus = menus_of(&p.logic, display);
+            if !*on {
+                return menus
+                    .iter()
+                    .try_for_each(|id| p.remove_block(id))
+                    .map_err(|e| e.to_string());
+            }
+            if !menus.is_empty() {
+                return Ok(());
+            }
+            // The menu stands on the sheet of its display, below its lowest block.
+            let sheet = p.layout.blocks.get(display).map_or(1, |pos| pos.sheet);
+            let bottom = p
+                .layout
+                .blocks
+                .values()
+                .filter(|pos| pos.sheet == sheet)
+                .map(|pos| pos.y + 80.0)
+                .fold(0.0_f32, f32::max);
+            let pos = crab_core::BlockPos {
+                sheet,
+                x: 40.0,
+                y: bottom + 20.0,
+            };
+            let id = p.add_block(lib, MENU, pos).map_err(|e| e.to_string())?;
+            set(p, &id, "display", ParamValue::Text(display.clone()))
+        }
+        BusEdit::Remove { id } => {
+            if p.logic.block(id).is_none() {
+                return Err(format!("нет блока «{id}»"));
+            }
+            cascade_ids(&p.logic, id)
+                .iter()
+                .try_for_each(|x| p.remove_block(x))
+                .map_err(|e| e.to_string())
+        }
+    }
+}

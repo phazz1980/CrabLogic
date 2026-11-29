@@ -48,7 +48,10 @@ fn every_drawn_device_has_a_symbol_with_ports() {
                 ports,
                 ..
             } => Some((*view, device.as_str(), ports.len())),
-            ItemKind::Wire { .. } | ItemKind::Label { .. } | ItemKind::Bus { .. } => None,
+            ItemKind::Wire { .. }
+            | ItemKind::Label { .. }
+            | ItemKind::Bus { .. }
+            | ItemKind::LineRow { .. } => None,
         })
         .collect();
     // The devices of the power sheets and of the control sheets, and the board.
@@ -90,7 +93,10 @@ fn every_wire_is_drawn_as_an_item() {
         .flat_map(|s| &s.items)
         .filter_map(|i| match &i.kind {
             ItemKind::Wire { key, .. } => Some(key.as_str()),
-            ItemKind::Symbol { .. } | ItemKind::Label { .. } | ItemKind::Bus { .. } => None,
+            ItemKind::Symbol { .. }
+            | ItemKind::Label { .. }
+            | ItemKind::Bus { .. }
+            | ItemKind::LineRow { .. } => None,
         })
         .collect();
     for wire in &nets.wires {
@@ -112,7 +118,10 @@ fn the_ends_of_a_wire_are_ports_of_symbols() {
                         .map(|p| (device.clone(), p.name.clone()))
                         .collect::<Vec<_>>(),
                 ),
-                ItemKind::Wire { .. } | ItemKind::Label { .. } | ItemKind::Bus { .. } => None,
+                ItemKind::Wire { .. }
+                | ItemKind::Label { .. }
+                | ItemKind::Bus { .. }
+                | ItemKind::LineRow { .. } => None,
             })
             .flatten()
             .collect();

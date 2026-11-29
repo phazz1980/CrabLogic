@@ -900,3 +900,35 @@ fn analog_out_needs_a_dac_pin() {
     assert_eq!(on_c3_pin.len(), 1, "{on_c3_pin:?}");
     assert!(on_c3_pin[0].contains("без ЦАП"));
 }
+
+/// A pin of an expander or of an I2C block that differs from the project's bus is an error;
+/// the same pins, or no bus at all, are not.
+#[test]
+fn i2c_pins_must_match_the_shared_bus() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
+    let (lib, _) = Library::load(dir).unwrap();
+    let board = "[project]\nname = \"t\"\n\n[board]\nfqbn = \"esp32:esp32:esp32\"\n";
+    let logic = "[[block]]\nid = \"screen\"\ntype = \"oled\"\nsda = 7\nscl = 8\n\n\
+                 [[expander]]\nid = \"relays\"\nchip = \"pcf8574\"\naddress = 32\nsda = 4\nscl = 5\n";
+    let messages = |bus: &str| {
+        let project =
+            crate::Project::from_sources("t", &format!("{board}{bus}"), logic, "").unwrap();
+        check_project(&project, &lib)
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.kind == DiagKind::I2cBus)
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+    };
+    // Loading moves the old pins of the expander (4, 5) into the bus, so the screen on 7, 8 differs.
+    let none = messages("");
+    assert_eq!(none.len(), 1, "{none:?}");
+    assert!(none[0].contains("«screen»"), "{none:?}");
+    let set = messages("\n[i2c]\nsda = 21\nscl = 22\n");
+    assert_eq!(set.len(), 2, "{set:?}");
+    assert!(set.iter().any(|m| m.contains("«screen»")), "{set:?}");
+    assert!(set.iter().any(|m| m.contains("«relays»")), "{set:?}");
+    let on_four = messages("\n[i2c]\nsda = 4\nscl = 5\n");
+    assert_eq!(on_four.len(), 1, "{on_four:?}");
+    assert!(on_four[0].contains("«screen»"), "{on_four:?}");
+}

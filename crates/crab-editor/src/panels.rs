@@ -10,6 +10,7 @@ use crate::app::{BottomTab, EditorApp, LeftTab, LogLevel, RightTab};
 use crate::canvas::DragItem;
 use crate::debugview::{self, DebugState};
 use crate::dialogs::{value_text, Dialog};
+use crate::icons::Icon;
 use crate::job::JobKind;
 
 /// Busy indicator that repaints 5 times a second; `ui.spinner()` forces a repaint
@@ -22,49 +23,14 @@ pub fn busy(ui: &mut Ui) {
         .request_repaint_after(std::time::Duration::from_millis(200));
 }
 
-/// Paints an icon glyph in the middle of a button.
-/// The glyph is drawn by hand: the emoji font sits a little high inside a regular button.
-fn paint_glyph(ui: &Ui, resp: &egui::Response, glyph: &str, selected: bool) {
-    let color = if selected && resp.enabled() {
-        ui.visuals().selection.stroke.color
-    } else {
-        ui.style().interact(resp).text_color()
-    };
-    let galley =
-        ui.painter()
-            .layout_no_wrap(glyph.to_owned(), egui::FontId::proportional(15.0), color);
-    let pos = resp.rect.center() - galley.size() / 2.0 + egui::vec2(0.0, 1.5);
-    ui.painter().galley(pos, galley, color);
+/// Icon button of the toolbar with a tooltip; the icon alone is the label.
+fn icon(ui: &mut Ui, enabled: bool, icon: Icon, tip: &str) -> bool {
+    crate::md::icon_button(ui, icon, tip, enabled, false).clicked()
 }
 
-/// Icon button with a tooltip; the icon alone is the label.
-fn icon(ui: &mut Ui, enabled: bool, glyph: &str, tip: &str) -> bool {
-    let resp = ui
-        .add_enabled(
-            enabled,
-            egui::Button::new("")
-                .min_size(egui::vec2(30.0, 26.0))
-                .frame_when_inactive(false),
-        )
-        .on_hover_text(tip);
-    paint_glyph(ui, &resp, glyph, false);
-    resp.clicked()
-}
-
-/// Icon toggle button with a tooltip.
-fn icon_toggle(ui: &mut Ui, value: &mut bool, glyph: &str, tip: &str) {
-    let resp = ui
-        .add(
-            egui::Button::selectable(*value, "")
-                .min_size(egui::vec2(30.0, 26.0))
-                // A pressed toggle keeps its highlight.
-                .frame_when_inactive(*value),
-        )
-        .on_hover_text(tip);
-    paint_glyph(ui, &resp, glyph, *value);
-    if resp.clicked() {
-        *value = !*value;
-    }
+/// Icon toggle button of the toolbar with a tooltip.
+fn icon_toggle(ui: &mut Ui, value: &mut bool, icon: Icon, tip: &str) {
+    crate::md::icon_toggle(ui, value, icon, tip);
 }
 
 /// Shape of a window button; drawn with lines, so it does not depend on font glyphs.
@@ -150,20 +116,40 @@ pub fn window_button(ui: &mut Ui, icon: WinIcon, tip: &str) -> bool {
 pub fn toolbar(app: &mut EditorApp, ui: &mut Ui) {
     let has_doc = app.doc.is_some();
     let idle = !app.job_running();
-    if icon(ui, has_doc, "💾", crate::i18n::tr("Сохранить (Ctrl+S)")) {
+    if icon(
+        ui,
+        has_doc,
+        Icon::Save,
+        crate::i18n::tr("Сохранить (Ctrl+S)"),
+    ) {
         app.save();
     }
     let (can_undo, can_redo) = app
         .doc
         .as_ref()
         .map_or((false, false), |d| (d.can_undo(), d.can_redo()));
-    if icon(ui, can_undo, "↶", crate::i18n::tr("Отменить (Ctrl+Z)")) {
+    if icon(
+        ui,
+        can_undo,
+        Icon::Undo,
+        crate::i18n::tr("Отменить (Ctrl+Z)"),
+    ) {
         app.undo();
     }
-    if icon(ui, can_redo, "↷", crate::i18n::tr("Повторить (Ctrl+Y)")) {
+    if icon(
+        ui,
+        can_redo,
+        Icon::Redo,
+        crate::i18n::tr("Повторить (Ctrl+Y)"),
+    ) {
         app.redo();
     }
     ui.separator();
+    // The panel has no board, port or upload: its toolbar walks through the sheets.
+    if app.mode == crate::panelview::AppMode::Panel && has_doc {
+        crate::panelview::sheet_nav(app, ui);
+        return;
+    }
     let board = app.doc.as_ref().map_or(crate::i18n::tr("МК"), |d| {
         crate::boardcfg::board_name(&d.project.config.board, app.lib.boards())
     });
@@ -269,18 +255,28 @@ pub fn toolbar(app: &mut EditorApp, ui: &mut Ui) {
     }
     if app.scanning_ports() {
         busy(ui);
-    } else if icon(ui, true, "↻", crate::i18n::tr("Найти порты заново")) {
+    } else if icon(
+        ui,
+        true,
+        Icon::Refresh,
+        crate::i18n::tr("Найти порты заново"),
+    ) {
         app.scan_ports(ui.ctx());
     }
     ui.separator();
-    if icon(ui, has_doc, "✔", crate::i18n::tr("Проверить схему (F7)")) {
+    if icon(
+        ui,
+        has_doc,
+        Icon::Check,
+        crate::i18n::tr("Проверить схему (F7)"),
+    ) {
         app.run_check();
     }
     if app.job_running() {
         if icon(
             ui,
             true,
-            "🛑",
+            Icon::Stop,
             crate::i18n::tr("Стоп: отменить сборку или заливку"),
         ) {
             app.cancel_job();
@@ -288,7 +284,7 @@ pub fn toolbar(app: &mut EditorApp, ui: &mut Ui) {
     } else if icon(
         ui,
         has_doc && idle,
-        "⬆",
+        Icon::Upload,
         crate::i18n::tr("Залить мастер-прошивку на плату (схему потом заливает 📦)"),
     ) {
         let port = app.port_choice();
@@ -298,7 +294,7 @@ pub fn toolbar(app: &mut EditorApp, ui: &mut Ui) {
         && icon(
             ui,
             has_doc && idle,
-            "📦",
+            Icon::Package,
             crate::i18n::tr("Залить модули: листы схемы как WASM-модули в мастер-прошивку на плате, без перепрошивки"),
         )
     {
@@ -307,7 +303,7 @@ pub fn toolbar(app: &mut EditorApp, ui: &mut Ui) {
     icon_toggle(
         ui,
         &mut app.debug_firmware,
-        "🛠",
+        Icon::Debug,
         crate::i18n::tr("С отладкой: модули сообщают значения всех блоков; после заливки модулей редактор подключится к плате"),
     );
     ui.separator();
@@ -315,31 +311,36 @@ pub fn toolbar(app: &mut EditorApp, ui: &mut Ui) {
         if icon(
             ui,
             has_doc,
-            "▶",
+            Icon::Play,
             crate::i18n::tr("Симуляция схемы на ПК: запустить схему на компьютере без платы"),
         ) {
             app.start_sim();
         }
-    } else if icon(ui, true, "⏹", crate::i18n::tr("Остановить симуляцию")) {
+    } else if icon(
+        ui,
+        true,
+        Icon::Stop,
+        crate::i18n::tr("Остановить симуляцию"),
+    ) {
         app.sim = None;
     }
     if app.debug.is_none() {
         if icon(
             ui,
             has_doc && idle,
-            "🔗",
+            Icon::Link,
             crate::i18n::tr("Подключиться: плата уже прошита отладочной прошивкой этой схемы"),
         ) {
             app.connect_debug(None, ui.ctx());
         }
     } else {
-        if icon(ui, true, "⏹", crate::i18n::tr("Стоп отладки")) {
+        if icon(ui, true, Icon::Stop, crate::i18n::tr("Стоп отладки")) {
             app.stop_debug();
         }
         if icon(
             ui,
             true,
-            "🔓",
+            Icon::Unlock,
             crate::i18n::tr("Снять форсировки: вернуть форсированные значения схеме"),
         ) {
             if let Some(d) = &app.debug {
@@ -350,13 +351,13 @@ pub fn toolbar(app: &mut EditorApp, ui: &mut Ui) {
             icon_toggle(
                 ui,
                 &mut d.values,
-                "📊",
+                Icon::Chart,
                 crate::i18n::tr("Значения: входы и переменные, смотреть, записывать и форсировать"),
             );
             icon_toggle(
                 ui,
                 &mut d.diagnostics,
-                "⏱",
+                Icon::Timer,
                 crate::i18n::tr(
                     "Диагностика: время цикла программы и листов, максимум с начала работы",
                 ),
@@ -591,23 +592,28 @@ pub(crate) fn group(
         Level::Mid => RichText::new(title).strong(),
         Level::Sub => RichText::new(title),
     };
-    let mut clicked = false;
-    CollapsingState::load_with_default_open(ui.ctx(), id, true)
-        .show_header(ui, |ui| {
-            clicked = ui
-                .add(egui::Label::new(text).sense(egui::Sense::click()))
-                .clicked();
-            // Tools sit right next to the title, not at the panel edge.
-            tools(ui);
-        })
-        .body(body);
-    if clicked {
-        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
-        state.toggle(ui);
-        state.store(ui.ctx());
-    }
+    let show = |ui: &mut Ui| {
+        let mut clicked = false;
+        CollapsingState::load_with_default_open(ui.ctx(), id, true)
+            .show_header(ui, |ui| {
+                clicked = ui
+                    .add(egui::Label::new(text).sense(egui::Sense::click()))
+                    .clicked();
+                // Tools sit right next to the title, not at the panel edge.
+                tools(ui);
+            })
+            .body(body);
+        if clicked {
+            let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+            state.toggle(ui);
+            state.store(ui.ctx());
+        }
+    };
+    // A section of the tree is a card.
     if level == Level::Mid {
-        ui.separator();
+        crate::md::section(ui, show);
+    } else {
+        show(ui);
     }
 }
 
@@ -625,13 +631,8 @@ pub(crate) fn add_group(
     let title = caption.trim_start_matches('+').trim_start();
     let mut pressed = false;
     let tools = |ui: &mut Ui| {
-        let button = ui.add_enabled(enabled, egui::Button::new("+").small());
-        let button = if hint.is_empty() {
-            button
-        } else {
-            button.on_hover_text(hint)
-        };
-        pressed = button.clicked();
+        pressed =
+            crate::md::small_icon_button(ui, crate::icons::Icon::Add, hint, enabled).clicked();
     };
     group(ui, id, title, Level::Sub, tools, body);
     pressed
@@ -742,6 +743,7 @@ pub fn left(app: &mut EditorApp, ui: &mut Ui) {
     let mut array_actions = Vec::new();
     let mut struct_actions = Vec::new();
     let mut radio_actions = Vec::new();
+    let mut modbus_actions = Vec::new();
     let mut uart_actions = Vec::new();
 
     // Tags: blocks with a pin, split by direction.
@@ -816,7 +818,8 @@ pub fn left(app: &mut EditorApp, ui: &mut Ui) {
                     ("outputs", crate::i18n::tr("Выходы"), &outputs, &output_kinds, crate::i18n::tr("Добавить выход")),
                 ] {
                     let tools = |ui: &mut Ui| {
-                        ui.menu_button("+", |ui| {
+                        let plus = crate::md::small_icon_button(ui, crate::icons::Icon::Add, hint, true);
+                        egui::Popup::menu(&plus).show(|ui| {
                             for (kind, name, description) in kinds {
                                 if ui.button(name).on_hover_text(description).clicked() {
                                     add_kind = Some(kind.clone());
@@ -826,9 +829,7 @@ pub fn left(app: &mut EditorApp, ui: &mut Ui) {
                             if kinds.is_empty() {
                                 ui.weak(crate::i18n::tr("В библиотеке нет таких блоков"));
                             }
-                        })
-                        .response
-                        .on_hover_text(hint);
+                        });
                     };
                     group(ui, key, title, Level::Sub, tools, |ui| {
                         for (id, text, name, ty) in items {
@@ -888,7 +889,7 @@ pub fn left(app: &mut EditorApp, ui: &mut Ui) {
                     });
                 }
                 let tools = |ui: &mut Ui| {
-                    if ui.small_button("+").on_hover_text(crate::i18n::tr("Добавить переменную")).clicked() {
+                    if crate::md::small_icon_button(ui, crate::icons::Icon::Add, crate::i18n::tr("Добавить переменную"), true).clicked() {
                         new_var = true;
                     }
                 };
@@ -954,7 +955,7 @@ pub fn left(app: &mut EditorApp, ui: &mut Ui) {
                     }
                 });
                 let tools = |ui: &mut Ui| {
-                    if ui.small_button("+").on_hover_text(crate::i18n::tr("Добавить расширитель")).clicked() {
+                    if crate::md::small_icon_button(ui, crate::icons::Icon::Add, crate::i18n::tr("Добавить расширитель"), true).clicked() {
                         new_expander = true;
                     }
                 };
@@ -965,7 +966,7 @@ pub fn left(app: &mut EditorApp, ui: &mut Ui) {
                             .filter(|u| u.expander == e.id)
                             .count();
                         let text = crate::i18n::fmt("{0} · {1} 0x{2} · занято {3} из {4}", &[&e.id, &e.chip.name(), &format!("{:02X}", e.address), &taken, &e.chip.pins()]);
-                        let resp = ui.selectable_label(false, text).on_hover_text(
+                        let resp = crate::md::row(ui, false, text).on_hover_text(
                             crate::i18n::tr("Микросхема-расширитель по I²C. Двойной щелчок — изменить; выбрать вывод можно в свойствах входа или выхода."),
                         );
                         if resp.double_clicked() {
@@ -985,14 +986,15 @@ pub fn left(app: &mut EditorApp, ui: &mut Ui) {
             });
             // The «UART» folder stands above the displays; its blocks use the radio actions.
             let mut uart_blocks = Vec::new();
-            uart_actions = crate::uartpanel::show(app, ui, &mut uart_blocks);
-            display_actions = crate::displaypanel::show(app, ui);
-            array_actions = crate::arraypanel::show(app, ui);
-            struct_actions = crate::structpanel::show(app, ui);
-            radio_actions = crate::radiopanel::show(app, ui);
+            uart_actions = crate::md::section(ui, |ui| crate::uartpanel::show(app, ui, &mut uart_blocks));
+            // Keep the network card directly below UART; Modbus actions are applied with radio actions.
+            net_actions = crate::md::section(ui, |ui| crate::netpanel::show(app, ui, &mut modbus_actions));
+            display_actions = crate::md::section(ui, |ui| crate::displaypanel::show(app, ui));
+            array_actions = crate::md::section(ui, |ui| crate::arraypanel::show(app, ui));
+            struct_actions = crate::md::section(ui, |ui| crate::structpanel::show(app, ui));
+            radio_actions = crate::md::section(ui, |ui| crate::radiopanel::show(app, ui));
             radio_actions.append(&mut uart_blocks);
-            // The «Сеть» folder adds the actions of its Modbus folder to the radio ones.
-            net_actions = crate::netpanel::show(app, ui, &mut radio_actions);
+            radio_actions.append(&mut modbus_actions);
             group(ui, "boards", crate::i18n::tr("Платы"), Level::Mid, |_| {}, |ui| {
                 let mut by_sheet: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
                 // With every network provider off the network blocks are not built: they stay in
@@ -1023,7 +1025,7 @@ pub fn left(app: &mut EditorApp, ui: &mut Ui) {
                         .show(ui, |ui| {
                             for id in &blocks {
                                 let sel = app.selection.as_ref().is_some_and(|s| s.has_block(id));
-                                if ui.selectable_label(sel, *id).clicked() {
+                                if crate::md::row(ui, sel, *id).clicked() {
                                     focus = Some(id.to_string());
                                 }
                             }
@@ -1344,7 +1346,7 @@ fn library(app: &mut EditorApp, ui: &mut Ui) {
             ));
         }
     }
-    // The structure blocks are built in too: write and read, next to the array blocks.
+    // The structure blocks are built in too: write and read, in a group of their own.
     for kind in [
         crab_core::struct_blocks::PACK,
         crab_core::struct_blocks::UNPACK,
@@ -1352,7 +1354,7 @@ fn library(app: &mut EditorApp, ui: &mut Ui) {
         let (name, description) = crab_core::struct_blocks::caption(kind);
         let hay = format!("{kind} {name} {} {description}", crate::i18n::tr(name)).to_lowercase();
         if needle.is_empty() || hay.contains(&needle) {
-            groups.entry("Массивы").or_default().push((
+            groups.entry("Структуры").or_default().push((
                 kind,
                 crate::i18n::tr(name).to_owned(),
                 description,
@@ -1367,46 +1369,56 @@ fn library(app: &mut EditorApp, ui: &mut Ui) {
         .auto_shrink([ui.is_sizing_pass(), false])
         .show(ui, |ui| {
             for (group, blocks) in &groups {
-                egui::CollapsingHeader::new(crate::i18n::tr(group))
-                    .default_open(!needle.is_empty())
-                    .show(ui, |ui| {
-                        for (kind, text, description) in blocks {
-                            let resp = crate::canvas::drag_source(
-                                ui,
-                                Id::unique(("lib", *kind)),
-                                DragItem::Block(kind.to_string()),
-                                |ui| ui.label(text),
-                            );
-                            let resp = resp.on_hover_text(crate::i18n::tr(description));
-                            if resp.double_clicked() {
-                                add = Some(kind.to_string());
-                            }
-                            resp.context_menu(|ui| {
-                                let user = lib.is_user(kind);
-                                let open = if user {
-                                    crate::i18n::tr("Изменить блок...")
-                                } else {
-                                    crate::i18n::tr("Посмотреть блок...")
-                                };
-                                if ui.button(open).clicked() {
-                                    edit = Some((kind.to_string(), 0));
+                crate::md::section(ui, |ui| {
+                    egui::CollapsingHeader::new(crate::i18n::tr(group))
+                        .default_open(!needle.is_empty())
+                        .show(ui, |ui| {
+                            for (kind, text, description) in blocks {
+                                let resp = crate::canvas::drag_source(
+                                    ui,
+                                    Id::unique(("lib", *kind)),
+                                    DragItem::Block(kind.to_string()),
+                                    |ui| {
+                                        crate::md::item_row(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                crate::blockicon::show(ui, kind, group, 20.0);
+                                                ui.label(text);
+                                            });
+                                        })
+                                        .response
+                                    },
+                                );
+                                let resp = resp.on_hover_text(crate::i18n::tr(description));
+                                if resp.double_clicked() {
+                                    add = Some(kind.to_string());
                                 }
-                                if ui
-                                    .button(crate::i18n::tr("Новый блок на основе этого..."))
-                                    .clicked()
-                                {
-                                    edit = Some((kind.to_string(), 1));
-                                }
-                                if user {
-                                    ui.separator();
-                                    if ui.button(crate::i18n::tr("Удалить блок...")).clicked()
-                                    {
-                                        edit = Some((kind.to_string(), 2));
+                                resp.context_menu(|ui| {
+                                    let user = lib.is_user(kind);
+                                    let open = if user {
+                                        crate::i18n::tr("Изменить блок...")
+                                    } else {
+                                        crate::i18n::tr("Посмотреть блок...")
+                                    };
+                                    if ui.button(open).clicked() {
+                                        edit = Some((kind.to_string(), 0));
                                     }
-                                }
-                            });
-                        }
-                    });
+                                    if ui
+                                        .button(crate::i18n::tr("Новый блок на основе этого..."))
+                                        .clicked()
+                                    {
+                                        edit = Some((kind.to_string(), 1));
+                                    }
+                                    if user {
+                                        ui.separator();
+                                        if ui.button(crate::i18n::tr("Удалить блок...")).clicked()
+                                        {
+                                            edit = Some((kind.to_string(), 2));
+                                        }
+                                    }
+                                });
+                            }
+                        })
+                });
             }
             if groups.is_empty() {
                 ui.weak(crate::i18n::tr("Ничего не найдено"));

@@ -1,0 +1,597 @@
+import {
+  createElement,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { Maximize2, Minus, Plus } from "lucide-react";
+import * as api from "@/api";
+import type { PageSize, PanelHit, PanelSheet } from "@/api";
+import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
+import { Button } from "@/components/ui/button";
+import { deleteSelection, textPlace } from "@/panel/actions";
+import {
+  PALETTE_DRAG_TYPE,
+  deltaMm,
+  hitTolerance,
+  isDragHit,
+  linkArgs,
+  moveEdit,
+  toMm,
+  type Point,
+} from "@/panel/geometry";
+import { hitTest, opToSvg } from "@/panel/ops";
+import {
+  itemIsSelected,
+  selectionOfHit,
+  selectionOfItem,
+  type PanelSelection,
+} from "@/panel/selection";
+
+/** Paper margin shown around the page, where the shadow lies. */
+const MARGIN = 40;
+/** Screen pixels a pointer may move before a press counts as a drag. */
+const DRAG_SLOP = 3;
+/** Screen pixels around the pointer that a hit still counts. */
+const HIT_PIXELS = 6;
+const ZOOM_STEP = 1.25;
+
+type PortHit = Extract<PanelHit, { what: "port" }>;
+
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function fitBox(page: PageSize): Box {
+  return { x: -MARGIN, y: -MARGIN, w: page.w + 2 * MARGIN, h: page.h + 2 * MARGIN };
+}
+
+/** Zooms by `factor` keeping the point `p` (in sheet units) where it is on the screen. */
+function zoomAround(view: Box, p: Point, factor: number, page: PageSize): Box {
+  const minW = 60;
+  const maxW = page.w * 6;
+  const w = Math.min(maxW, Math.max(minW, view.w * factor));
+  const ratio = w / view.w;
+  return {
+    x: p.x - (p.x - view.x) * ratio,
+    y: p.y - (p.y - view.y) * ratio,
+    w,
+    h: view.h * ratio,
+  };
+}
+
+/** A press in progress. `mode` is decided once the pointer moved and the hit is known. */
+interface Gesture {
+  button: number;
+  /** Press point: screen and page units. */
+  press: { x: number; y: number };
+  start: Point;
+  /** Latest pointer position: screen and page units. */
+  last: { x: number; y: number };
+  cur: Point;
+  view: Box;
+  /** Screen pixels per page unit at the press. */
+  scale: number;
+  /** What is under the press; undefined while `panel_hit` runs. */
+  hit: PanelHit | null | undefined;
+  moved: boolean;
+  mode: "pan" | "drag" | "port" | "none" | null;
+  /** A hover probe of a port is in flight. */
+  probing: boolean;
+}
+
+interface Ghost {
+  key: string;
+  dx: number;
+  dy: number;
+}
+
+interface TextAt {
+  /** Where the text goes, in page units. */
+  at: Point;
+  /** Where the input stands, in pixels of the view. */
+  left: number;
+  top: number;
+}
+
+interface MenuState {
+  x: number;
+  y: number;
+  items: MenuItem[];
+}
+
+export interface SheetViewProps {
+  sheet: PanelSheet;
+  /** Sheet id for new texts (`power:0`); null where texts cannot be added (title, tables). */
+  sheetId: string | null;
+  selection: PanelSelection;
+  onSelect: (sel: PanelSelection) => void;
+  /** After an edit: the selection to show next; undefined keeps the current one. */
+  onEdited: (next?: PanelSelection) => void;
+  onError: (e: unknown) => void;
+  /** A click on a reference opens its sheet. */
+  onOpenSheet: (ref: string) => void;
+}
+
+/** One sheet of the panel as SVG: pan, zoom, select, drag, link terminals, drop, texts. */
+export function SheetView({
+  sheet,
+  sheetId,
+  selection,
+  onSelect,
+  onEdited,
+  onError,
+  onOpenSheet,
+}: SheetViewProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [view, setView] = useState<Box>(() => fitBox(sheet.page));
+  const [hovered, setHovered] = useState<number | null>(null);
+  const [ghost, setGhost] = useState<Ghost | null>(null);
+  const [rubber, setRubber] = useState<{ from: Point; to: Point } | null>(null);
+  const [portTarget, setPortTarget] = useState<PortHit | null>(null);
+  const [textAt, setTextAt] = useState<TextAt | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const dragRef = useRef<Gesture | null>(null);
+
+  // A new sheet is shown whole.
+  useEffect(() => {
+    setView(fitBox(sheet.page));
+    setHovered(null);
+    setTextAt(null);
+  }, [sheet.index, sheet.page.w, sheet.page.h]);
+
+  /** Page units under a screen point, from the current transform of the SVG. */
+  const toUnitsAt = (clientX: number, clientY: number): Point | null => {
+    const svg = svgRef.current;
+    const ctm = svg?.getScreenCTM();
+    if (!svg || !ctm) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const p = pt.matrixTransform(ctm.inverse());
+    return { x: p.x, y: p.y };
+  };
+
+  const screenPerUnit = (): number => svgRef.current?.getScreenCTM()?.a ?? 1;
+
+  const localItemAt = (clientX: number, clientY: number): number | null => {
+    const p = toUnitsAt(clientX, clientY);
+    return p ? hitTest(sheet.items, p.x, p.y) : null;
+  };
+
+  // Wheel zooms around the cursor; a native listener, so the page does not scroll.
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const ctm = el.getScreenCTM();
+      if (!ctm) return;
+      const pt = el.createSVGPoint();
+      pt.x = e.clientX;
+      pt.y = e.clientY;
+      const p = pt.matrixTransform(ctm.inverse());
+      const factor = e.deltaY < 0 ? 1 / ZOOM_STEP : ZOOM_STEP;
+      setView((v) => zoomAround(v, { x: p.x, y: p.y }, factor, sheet.page));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [sheet.page]);
+
+  const zoomByButton = (factor: number) => {
+    setView((v) => zoomAround(v, { x: v.x + v.w / 2, y: v.y + v.h / 2 }, factor, sheet.page));
+  };
+
+  /** Applies the pointer position to a press: decides the mode, pans, shows drag and link previews. */
+  const update = (g: Gesture, clientX: number, clientY: number) => {
+    g.last = { x: clientX, y: clientY };
+    const dx = clientX - g.press.x;
+    const dy = clientY - g.press.y;
+    if (!g.moved && Math.hypot(dx, dy) > DRAG_SLOP) g.moved = true;
+    const cur = toUnitsAt(clientX, clientY);
+    if (cur) g.cur = cur;
+    const hit = g.hit;
+    if (g.moved && g.mode === null && hit !== undefined) {
+      if (g.button === 1 || hit === null) g.mode = "pan";
+      else if (hit.what === "port") g.mode = "port";
+      else if (isDragHit(hit)) g.mode = "drag";
+      else g.mode = "none";
+    }
+    if (!g.moved) return;
+    if (g.mode === "pan") {
+      setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
+    } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label")) {
+      setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
+    } else if (g.mode === "port" && hit && hit.what === "port") {
+      setRubber({ from: { x: hit.x, y: hit.y }, to: g.cur });
+      if (!g.probing) {
+        g.probing = true;
+        const tol = hitTolerance(HIT_PIXELS, screenPerUnit());
+        api
+          .panelHit(sheet.index, g.cur.x, g.cur.y, tol)
+          .then((h) => {
+            g.probing = false;
+            if (dragRef.current === g) setPortTarget(h && h.what === "port" ? h : null);
+          })
+          .catch(() => {
+            g.probing = false;
+          });
+      }
+    }
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0 && e.button !== 1) return;
+    const start = toUnitsAt(e.clientX, e.clientY);
+    if (!start) return;
+    setTextAt(null);
+    const g: Gesture = {
+      button: e.button,
+      press: { x: e.clientX, y: e.clientY },
+      start,
+      last: { x: e.clientX, y: e.clientY },
+      cur: start,
+      view,
+      scale: screenPerUnit(),
+      hit: e.button === 1 ? null : undefined,
+      moved: false,
+      mode: e.button === 1 ? "pan" : null,
+      probing: false,
+    };
+    dragRef.current = g;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (e.button === 0) {
+      const tol = hitTolerance(HIT_PIXELS, g.scale);
+      api.panelHit(sheet.index, start.x, start.y, tol).then(
+        (h) => {
+          if (dragRef.current !== g) return;
+          g.hit = h;
+          update(g, g.last.x, g.last.y);
+        },
+        () => {
+          if (dragRef.current !== g) return;
+          g.hit = null;
+          update(g, g.last.x, g.last.y);
+        },
+      );
+    }
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const g = dragRef.current;
+    if (!g) {
+      setHovered(localItemAt(e.clientX, e.clientY));
+      return;
+    }
+    update(g, e.clientX, e.clientY);
+  };
+
+  /** A press without a move: select what is under it, or nothing; a reference opens its sheet. */
+  const click = (g: Gesture, clientX: number, clientY: number) => {
+    const hit = g.hit;
+    if (hit === undefined) {
+      const i = localItemAt(clientX, clientY);
+      const item = i === null ? undefined : sheet.items[i];
+      onSelect(item ? selectionOfItem(item) : null);
+      return;
+    }
+    if (hit?.what === "ref") {
+      onOpenSheet(hit.sheet);
+      return;
+    }
+    onSelect(selectionOfHit(hit));
+  };
+
+  /** Commits a drag on release: one layout edit, a text move, or a link between terminals. */
+  const finishDrag = async (g: Gesture, hit: PanelHit) => {
+    if (g.mode === "drag") {
+      switch (hit.what) {
+        case "symbol":
+        case "label": {
+          const edit = moveEdit(hit.key, g.start, g.cur);
+          if (!edit) return;
+          await api.panelLayoutEdit(edit);
+          onEdited(selectionOfHit(hit));
+          return;
+        }
+        case "bend":
+          await api.panelLayoutEdit({ kind: "bend", key: hit.key, y: Math.round(g.cur.y) });
+          onEdited(selectionOfHit(hit));
+          return;
+        case "jog":
+          await api.panelLayoutEdit({
+            kind: "jog",
+            key: hit.key,
+            start: hit.start,
+            both: hit.both,
+            x: Math.round(g.cur.x),
+          });
+          onEdited(selectionOfHit(hit));
+          return;
+        case "text": {
+          const { dx, dy } = deltaMm(g.start, g.cur);
+          if (dx === 0 && dy === 0) return;
+          const place = await textPlace(hit.id);
+          await api.runCommand("set_panel_text", {
+            text_id: hit.id,
+            x_mm: place.x_mm + dx,
+            y_mm: place.y_mm + dy,
+          });
+          onEdited(selectionOfHit(hit));
+          return;
+        }
+        default:
+          return;
+      }
+    }
+    if (g.mode === "port" && hit.what === "port") {
+      const tol = hitTolerance(HIT_PIXELS, screenPerUnit());
+      const dest = await api.panelHit(sheet.index, g.cur.x, g.cur.y, tol);
+      const args = dest?.what === "port" ? linkArgs(hit, dest) : null;
+      if (!args) return;
+      await api.runCommand("link_panel_terminals", args);
+      onEdited({ kind: "device", id: hit.device });
+    }
+  };
+
+  const onPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const g = dragRef.current;
+    dragRef.current = null;
+    setGhost(null);
+    setRubber(null);
+    setPortTarget(null);
+    if (!g) return;
+    if (!g.moved) {
+      if (g.button === 0) click(g, e.clientX, e.clientY);
+      return;
+    }
+    if (g.hit) {
+      finishDrag(g, g.hit).catch(onError);
+    }
+  };
+
+  const reset = (key: string) => {
+    api.panelLayoutEdit({ kind: "reset", key }).then(() => onEdited(), onError);
+  };
+
+  const removeSelected = (sel: PanelSelection) => {
+    deleteSelection(sel).then((done) => {
+      if (done) onEdited(null);
+    }, onError);
+  };
+
+  const menuItems = (hit: PanelHit): MenuItem[] => {
+    switch (hit.what) {
+      case "symbol":
+        return [
+          { label: "Вернуть на место", onSelect: () => reset(hit.key) },
+          {
+            label: "Удалить",
+            danger: true,
+            onSelect: () => removeSelected({ kind: "device", id: hit.device }),
+          },
+        ];
+      case "label":
+        return [{ label: "Вернуть на место", onSelect: () => reset(hit.key) }];
+      case "wire":
+        return [
+          { label: "Вернуть на место", onSelect: () => reset(hit.key) },
+          {
+            label: "Удалить",
+            danger: true,
+            onSelect: () => removeSelected({ kind: "wire", key: hit.key }),
+          },
+        ];
+      case "text":
+        return [
+          {
+            label: "Удалить",
+            danger: true,
+            onSelect: () => removeSelected({ kind: "text", id: hit.id }),
+          },
+        ];
+      default:
+        return [];
+    }
+  };
+
+  const onContextMenu = (e: ReactMouseEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    const p = toUnitsAt(e.clientX, e.clientY);
+    if (!p) return;
+    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit())).then((hit) => {
+      if (!hit) return;
+      onSelect(selectionOfHit(hit));
+      const items = menuItems(hit);
+      if (items.length > 0) setMenu({ x: e.clientX, y: e.clientY, items });
+    }, onError);
+  };
+
+  /** A double click on empty paper of a drawing sheet starts a new text there. */
+  const onDoubleClick = (e: ReactMouseEvent<SVGSVGElement>) => {
+    if (!sheetId) return;
+    const p = toUnitsAt(e.clientX, e.clientY);
+    const box = rootRef.current?.getBoundingClientRect();
+    if (!p || !box) return;
+    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit())).then((hit) => {
+      if (hit) return;
+      setTextAt({ at: p, left: e.clientX - box.left, top: e.clientY - box.top });
+    }, onError);
+  };
+
+  const commitText = (value: string) => {
+    const at = textAt;
+    setTextAt(null);
+    const text = value.trim();
+    if (!at || !sheetId || text === "") return;
+    api
+      .runCommand("set_panel_text", {
+        sheet: sheetId,
+        x_mm: toMm(at.at.x),
+        y_mm: toMm(at.at.y),
+        text,
+      })
+      .then((res) => {
+        const id = (res as { text_id?: unknown } | null)?.text_id;
+        onEdited(typeof id === "number" ? { kind: "text", id } : undefined);
+      }, onError);
+  };
+
+  const onDragOver = (e: DragEvent<SVGSVGElement>) => {
+    if (Array.from(e.dataTransfer.types).includes(PALETTE_DRAG_TYPE)) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    }
+  };
+
+  /** A palette element dropped on the sheet is placed at the point, and selected. */
+  const onDrop = (e: DragEvent<SVGSVGElement>) => {
+    const id = e.dataTransfer.getData(PALETTE_DRAG_TYPE);
+    if (!id) return;
+    e.preventDefault();
+    const p = toUnitsAt(e.clientX, e.clientY);
+    if (!p) return;
+    api.panelDrop({ palette_id: id, index: sheet.index, x: p.x, y: p.y }).then(
+      (res) => onEdited({ kind: "device", id: res.id }),
+      onError,
+    );
+  };
+
+  const selectedIndex = sheet.items.findIndex((item) => itemIsSelected(item, selection));
+  const hoverItem = hovered !== null && hovered !== selectedIndex ? sheet.items[hovered] : null;
+  const selectedItem = selectedIndex >= 0 ? sheet.items[selectedIndex] : null;
+
+  // Items under a drag are drawn together, shifted by the drag.
+  const ghostItem = ghost ? sheet.items.find((item) => item.key === ghost.key) : undefined;
+  const ghostOps = new Set(ghostItem?.ops ?? []);
+
+  return (
+    <div ref={rootRef} className="relative min-h-0 flex-1 overflow-hidden rounded-md bg-muted/30">
+      <svg
+        ref={svgRef}
+        viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
+        preserveAspectRatio="xMidYMid meet"
+        className="size-full cursor-grab touch-none select-none"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerLeave={() => setHovered(null)}
+        onContextMenu={onContextMenu}
+        onDoubleClick={onDoubleClick}
+        onDragOver={onDragOver}
+        onDrop={onDrop}
+        role="img"
+        aria-label={`Лист: ${sheet.title}`}
+      >
+        <defs>
+          <filter id="panel-paper-shadow" x="-5%" y="-5%" width="110%" height="110%">
+            <feDropShadow dx="0" dy="3" stdDeviation="6" floodOpacity="0.35" />
+          </filter>
+        </defs>
+        {/* Paper is white in both themes, as a printed PDF is. */}
+        <rect
+          x={0}
+          y={0}
+          width={sheet.page.w}
+          height={sheet.page.h}
+          fill="#ffffff"
+          filter="url(#panel-paper-shadow)"
+        />
+        {sheet.frame.map((op, i) => renderOp(op, `f${i}`))}
+        {sheet.ops.map((op, i) => (ghostOps.has(i) ? null : renderOp(op, `o${i}`)))}
+        {ghost && ghostItem && (
+          <g transform={`translate(${ghost.dx} ${ghost.dy})`}>
+            {ghostItem.ops.map((i) => renderOp(sheet.ops[i], `g${i}`))}
+          </g>
+        )}
+        {hoverItem && <Outline bbox={hoverItem.bbox} strong={false} />}
+        {selectedItem && <Outline bbox={selectedItem.bbox} strong />}
+        {rubber && (
+          <line
+            x1={rubber.from.x}
+            y1={rubber.from.y}
+            x2={rubber.to.x}
+            y2={rubber.to.y}
+            stroke="var(--primary)"
+            strokeWidth={3}
+            strokeDasharray="12 6"
+            pointerEvents="none"
+          />
+        )}
+        {portTarget && (
+          <circle
+            cx={portTarget.x}
+            cy={portTarget.y}
+            r={24}
+            fill="none"
+            stroke="var(--primary)"
+            strokeWidth={4}
+            pointerEvents="none"
+          />
+        )}
+      </svg>
+
+      {textAt && (
+        <input
+          aria-label="Новая надпись"
+          placeholder="Текст надписи, Enter — записать"
+          autoFocus
+          className="absolute z-10 h-8 w-72 rounded-md border border-input bg-background px-2 text-sm text-foreground shadow-md"
+          style={{ left: textAt.left, top: textAt.top }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commitText(e.currentTarget.value);
+            else if (e.key === "Escape") setTextAt(null);
+          }}
+          onBlur={() => setTextAt(null)}
+        />
+      )}
+
+      {menu && (
+        <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />
+      )}
+
+      <div className="absolute right-2 top-2 flex gap-1 rounded-md bg-card/90 p-1 shadow-sm">
+        <Button variant="ghost" size="icon-sm" aria-label="По размеру" onClick={() => setView(fitBox(sheet.page))}>
+          <Maximize2 />
+        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Увеличить" onClick={() => zoomByButton(1 / ZOOM_STEP)}>
+          <Plus />
+        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Уменьшить" onClick={() => zoomByButton(ZOOM_STEP)}>
+          <Minus />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function renderOp(op: PanelSheet["ops"][number], key: string) {
+  const shape = opToSvg(op);
+  return createElement(shape.tag, { key, ...shape.props }, shape.text);
+}
+
+/** Translucent primary outline over an item's bbox; strong for the selected one. */
+function Outline({ bbox, strong }: { bbox: [number, number, number, number]; strong: boolean }) {
+  const pad = 4;
+  const [x, y, w, h] = bbox;
+  return (
+    <rect
+      x={x - pad}
+      y={y - pad}
+      width={w + 2 * pad}
+      height={h + 2 * pad}
+      style={{ fill: "var(--primary)", stroke: "var(--primary)" }}
+      fillOpacity={strong ? 0.18 : 0.08}
+      strokeOpacity={strong ? 0.9 : 0.45}
+      strokeWidth={strong ? 3 : 2}
+      pointerEvents="none"
+    />
+  );
+}

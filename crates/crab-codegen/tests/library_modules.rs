@@ -87,6 +87,83 @@ fn every_library_block_builds_a_module() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// The page draws widgets in the order of the layout, so a later one lies on top: the module hands
+/// the layout sorted by `layer` (a shape lies under the rest by default, equal layers keep the
+/// order of the project).
+#[test]
+fn web_layout_follows_the_layers() {
+    let lib = library();
+    let mut project = Project::load(repo("examples/web_wasm")).unwrap();
+    let head = project
+        .logic
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "head")
+        .unwrap();
+    head.params
+        .insert("layer".into(), crab_core::ParamValue::Int(5));
+    let project = crab_codegen::prepare(&project, &lib);
+    let program = Program::build(&project, &lib).unwrap();
+    let wasm: Vec<u8> = program
+        .sheets()
+        .into_iter()
+        .flat_map(|s| program.wasm_module(s).unwrap().wasm)
+        .collect();
+    let at = |caption: &str| {
+        let needle = format!("\"l\":\"{caption}\"");
+        wasm.windows(needle.len())
+            .position(|w| w == needle.as_bytes())
+            .unwrap_or_else(|| panic!("{caption} is not in the layout"))
+    };
+    // `line` (a shape, layer -1) has no caption: the shape goes before the first widget.
+    let shape = {
+        let needle = b"\"k\":\"shape\"";
+        wasm.windows(needle.len())
+            .position(|w| w == needle)
+            .unwrap()
+    };
+    assert!(shape < at("Светодиод"), "the shape lies under the rest");
+    assert!(at("Светодиод") < at("Шкала"), "equal layers keep the order");
+    assert!(at("Шкала") < at("Управление"), "layer 5 is on top");
+}
+
+/// The «Система» page carries the network form when the page has a password, the board Wi-Fi and
+/// no form widget; without the password the form is left out.
+#[test]
+fn system_page_gets_the_network_form() {
+    let lib = library();
+    let layout_of = |password: &str| {
+        let mut project = Project::load(repo("examples/web_wasm")).unwrap();
+        project.logic.blocks.retain(|b| b.kind != "web_net");
+        let ids: Vec<String> = project.logic.blocks.iter().map(|b| b.id.clone()).collect();
+        project
+            .logic
+            .links
+            .retain(|l| ids.contains(&l.from.block) && ids.contains(&l.to.block));
+        let page = project
+            .logic
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == "page")
+            .unwrap();
+        page.params.insert(
+            "password".into(),
+            crab_core::ParamValue::Text(password.into()),
+        );
+        let project = crab_codegen::prepare(&project, &lib);
+        let program = Program::build(&project, &lib).unwrap();
+        let wasm: Vec<u8> = program
+            .sheets()
+            .into_iter()
+            .flat_map(|s| program.wasm_module(s).unwrap().wasm)
+            .collect();
+        let needle = r#"{"k":"net","l":"Сеть""#.as_bytes();
+        wasm.windows(needle.len()).any(|w| w == needle)
+    };
+    assert!(layout_of("1234"), "the form is on the «Система» page");
+    assert!(!layout_of(""), "no form without the page password");
+}
+
 /// Board of the Modbus test: UART1 for the slave role, UART2 for the master.
 const MODBUS_BOARD: &str =
     "[project]\nname = \"modbus\"\n\n[board]\nfqbn = \"esp32:esp32:esp32\"\n\n\

@@ -187,3 +187,75 @@ fn a_cut_wire_is_not_drawn_on_the_power_sheet() {
         assert!(!after.contains(&key), "{key} still drawn: {after:?}");
     }
 }
+
+/// A motor and a terminal block put on a sheet by hand are drawn with their own symbols, with the
+/// conductors and the earth as terminals to wire.
+#[test]
+fn a_hand_placed_motor_and_terminal_block_take_their_shape() {
+    let lib = library();
+    for (source, id) in [("M1", "M9"), ("X2", "X9")] {
+        let mut project = Project::load(repo_path("examples/pump")).unwrap();
+        // A new device that no chain draws: connected to nothing yet.
+        let mut device = project.panel.device(source).unwrap().clone();
+        device.id = id.to_owned();
+        device.load.clear();
+        device.free = true;
+        project.panel.devices.push(device);
+        project
+            .panel_layout
+            .place(id, crab_core::SheetId::Control(0), 300.0, 300.0);
+        let (doc, _) = build_document(&project, &lib, Lang::Ru).unwrap();
+        let sheet = doc
+            .sheets
+            .iter()
+            .find(|s| s.id == Some(crab_core::SheetId::Control(0)))
+            .unwrap();
+        let ports: Vec<String> = sheet
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                crab_schematic::ItemKind::Symbol { device, ports, .. } if device == id => {
+                    Some(ports.iter().map(|p| p.name.clone()).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        for name in ["L", "N", "PE"] {
+            assert!(ports.iter().any(|p| p == name), "{id}: {name} in {ports:?}");
+        }
+    }
+}
+
+/// A terminal block that continues another goes on with its numbers; the earth terminal is
+/// optional.
+#[test]
+fn a_terminal_block_continues_another_and_may_lack_the_earth() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/pump")).unwrap();
+    let mut next = project.panel.device("X2").unwrap().clone();
+    next.id = "X9".to_owned();
+    next.load.clear();
+    next.of = "X2".to_owned();
+    project.panel.devices.push(next);
+    let panel = &project.panel;
+    // L, N and PE of X2 come before the first terminal of X9.
+    assert_eq!(panel.terminal_offset(panel.device("X9").unwrap()), 3);
+    assert_eq!(panel.terminal_offset(panel.device("X2").unwrap()), 0);
+    assert!(terminals_of(panel, panel.device("X9").unwrap()).contains(&"PE".to_owned()));
+
+    for d in &mut project.panel.devices {
+        if d.id == "X2" {
+            d.no_pe = true;
+        }
+    }
+    let panel = &project.panel;
+    assert!(!terminals_of(panel, panel.device("X2").unwrap()).contains(&"PE".to_owned()));
+    assert_eq!(panel.terminal_offset(panel.device("X9").unwrap()), 2);
+    // No earth wire to or from X2.
+    let nets = build_nets(&project, &lib);
+    assert!(nets
+        .wires
+        .iter()
+        .all(|w| !(w.to.device == "X2" && w.to.terminal == "PE")));
+}

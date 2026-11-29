@@ -91,66 +91,11 @@ impl Context for FolderContext {
     }
 
     fn upload_modules(&mut self, port: Option<String>, debug: bool) -> Result<String, String> {
-        upload_with_cli(&self.project, port, debug)
+        upload_project(&self.project, port, debug)
     }
 
     fn live_values(&mut self) -> Result<Vec<(String, String, bool)>, String> {
-        let board = &self.project.config.board;
-        let link = crab_build::project_link(board)?;
-        let store = LocalValues::open_default().map_err(|e| e.to_string())?;
-        let project = crab_codegen::prepare(&self.project.with_local(&self.lib, &store), &self.lib);
-        let mut program = Program::build(&project, &self.lib).map_err(|e| e.to_string())?;
-        program
-            .auto_group_for_board(true)
-            .map_err(|e| e.to_string())?;
-        let table = crab_codegen::debug::debug_table(&program);
-        let modules = crab_build::debug_modules(&program, &table, &project.work_dir())?;
-        let connector = match link {
-            crab_build::Chosen::Serial(port) => crab_debug::transport::serial(&port),
-            crab_build::Chosen::Net(host) => {
-                let password = &self.project.config.project.password;
-                if password.is_empty() {
-                    return Err(
-                        "плата задана адресом по сети, но у проекта нет пароля ([project] password)"
-                            .into(),
-                    );
-                }
-                crab_debug::transport::tcp(&host, password)
-            }
-        };
-        let session = crab_debug::MasterSession::start(table.clone(), modules, connector, || {});
-        // Wait for a full set of values or give up after a few seconds.
-        let mut live = session.snapshot();
-        for _ in 0..50 {
-            thread::sleep(Duration::from_millis(100));
-            live = session.snapshot();
-            if live.schema_matches == Some(false)
-                || (live.schema_matches == Some(true) && live.values.iter().all(Option::is_some))
-            {
-                break;
-            }
-        }
-        session.stop();
-        if live.schema_matches != Some(true) {
-            return Err(format!("нет живых значений: {}", live.status));
-        }
-        Ok(table
-            .entries
-            .iter()
-            .zip(live.values.iter().zip(&live.forced))
-            .map(|(e, (v, f))| {
-                let name = match &e.source {
-                    crab_debug::Source::Output(p) => p.to_string(),
-                    crab_debug::Source::Var(v) => format!("var {v}"),
-                    crab_debug::Source::Array { name, index } => format!("array {name}[{index}]"),
-                };
-                (
-                    name,
-                    v.map_or("—".to_owned(), |v| v.to_string()),
-                    f.is_some(),
-                )
-            })
-            .collect())
+        read_live_values(&self.project, &self.lib)
     }
 
     fn reload_library(&mut self) -> Result<(), String> {
@@ -160,6 +105,69 @@ impl Context for FolderContext {
             None => Ok(()),
         }
     }
+}
+
+/// Reads the live values of the board of `project` over its debugging link (a few seconds at most).
+/// One `(name, value, forced)` per entry of the debug table; `—` for a value not received yet.
+pub fn read_live_values(
+    project: &Project,
+    lib: &Library,
+) -> Result<Vec<(String, String, bool)>, String> {
+    let link = crab_build::project_link(&project.config.board)?;
+    let store = LocalValues::open_default().map_err(|e| e.to_string())?;
+    let prepared = crab_codegen::prepare(&project.with_local(lib, &store), lib);
+    let mut program = Program::build(&prepared, lib).map_err(|e| e.to_string())?;
+    program
+        .auto_group_for_board(true)
+        .map_err(|e| e.to_string())?;
+    let table = crab_codegen::debug::debug_table(&program);
+    let modules = crab_build::debug_modules(&program, &table, &prepared.work_dir())?;
+    let connector = match link {
+        crab_build::Chosen::Serial(port) => crab_debug::transport::serial(&port),
+        crab_build::Chosen::Net(host) => {
+            let password = &project.config.project.password;
+            if password.is_empty() {
+                return Err(
+                    "плата задана адресом по сети, но у проекта нет пароля ([project] password)"
+                        .into(),
+                );
+            }
+            crab_debug::transport::tcp(&host, password)
+        }
+    };
+    let session = crab_debug::MasterSession::start(table.clone(), modules, connector, || {});
+    // Wait for a full set of values or give up after a few seconds.
+    let mut live = session.snapshot();
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(100));
+        live = session.snapshot();
+        if live.schema_matches == Some(false)
+            || (live.schema_matches == Some(true) && live.values.iter().all(Option::is_some))
+        {
+            break;
+        }
+    }
+    session.stop();
+    if live.schema_matches != Some(true) {
+        return Err(format!("нет живых значений: {}", live.status));
+    }
+    Ok(table
+        .entries
+        .iter()
+        .zip(live.values.iter().zip(&live.forced))
+        .map(|(e, (v, f))| {
+            let name = match &e.source {
+                crab_debug::Source::Output(p) => p.to_string(),
+                crab_debug::Source::Var(v) => format!("var {v}"),
+                crab_debug::Source::Array { name, index } => format!("array {name}[{index}]"),
+            };
+            (
+                name,
+                v.map_or("—".to_owned(), |v| v.to_string()),
+                f.is_some(),
+            )
+        })
+        .collect())
 }
 
 /// The board address when `port` is a network one (`tcp:` prefix, or a dot as in `192.168.1.5`),
@@ -175,7 +183,12 @@ fn network_address(port: &str) -> Option<&str> {
 /// Uploads the modules of `project` through the command line of the program (`crablogic gen-wasm
 /// --upload`, found next to this executable): it owns the whole upload (planning, AOT, replacing
 /// the modules in place). Returns the tail of its output.
-fn upload_with_cli(project: &Project, port: Option<String>, debug: bool) -> Result<String, String> {
+/// Uploads the modules of `project` as saved on disk (the command line reads the project file).
+pub fn upload_project(
+    project: &Project,
+    port: Option<String>,
+    debug: bool,
+) -> Result<String, String> {
     let exe_name = if cfg!(windows) {
         "crablogic.exe"
     } else {

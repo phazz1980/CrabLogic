@@ -59,8 +59,7 @@ pub fn show(app: &EditorApp, ui: &mut Ui) -> Vec<ArrayAction> {
                 let caption = format!("{} <{}[{}]>", array.name, array.ty.name(), array.len);
                 let color = Some(crate::canvas::signal_color(&pal, array.ty.signal()));
                 let cross = (!used(logic, &array.name)).then_some(pal.warning);
-                let resp = ui
-                    .selectable_label(false, row_label(ui, caption, color, cross))
+                let resp = crate::md::row(ui, false, row_label(ui, caption, color, cross))
                     .on_hover_text(crate::i18n::fmt(
                         "{0}\nДвойной щелчок — изменить. Блоки работы с массивом (чтение, запись и другие) — в библиотеке справа, группа «Массивы».",
                         &[&array.description],

@@ -7,11 +7,16 @@
 use std::path::PathBuf;
 
 use crab_core::{check_panel, DeviceKind, Report, SheetId};
-use crab_schematic::{build_document_in, device_kind_name, Document, Format, Lang};
+#[cfg(test)]
+use crab_schematic::device_kind_name;
+use crab_schematic::{build_document_in, Document, Format, Lang};
 use eframe::egui::{Ui, Vec2};
 
 use crate::app::EditorApp;
 use crate::i18n::tr;
+
+// Groups of the device tree and of the palette: the title and the kinds in it (shared).
+use crab_schematic::edit::PALETTE_GROUPS as GROUPS;
 
 /// Mode of the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -22,27 +27,6 @@ pub enum AppMode {
     /// The electrical panel.
     Panel,
 }
-
-/// Groups of the device tree: the title and the kinds in it.
-const GROUPS: [(&str, &[DeviceKind]); 6] = [
-    ("Питание", &[DeviceKind::Feed, DeviceKind::Psu]),
-    (
-        "Защита",
-        &[
-            DeviceKind::Breaker,
-            DeviceKind::Rcd,
-            DeviceKind::Fuse,
-            DeviceKind::Switch,
-        ],
-    ),
-    ("Реле", &[DeviceKind::Relay, DeviceKind::Contactor]),
-    ("Нагрузки", &[DeviceKind::Motor, DeviceKind::Load]),
-    ("Клеммы", &[DeviceKind::Terminal]),
-    (
-        "Датчики и кнопки",
-        &[DeviceKind::Sensor, DeviceKind::Button],
-    ),
-];
 
 /// What the preview was made for; a change of any part makes it again.
 #[derive(PartialEq)]
@@ -72,6 +56,15 @@ enum Drag {
     },
     /// The middle segment of a wire: the wire key.
     Bend { key: String },
+    /// A frame drawn on empty space with Ctrl held: its corner where it started (the group).
+    Band { start: (f32, f32) },
+    /// The vertical segment at the start (or at the end) of a wire, moved sideways.
+    /// `both`: a straight wire moves as a whole, both of its ends.
+    Jog {
+        key: String,
+        start: bool,
+        both: bool,
+    },
     /// A wire being drawn from a terminal: its device and terminal, and where it starts.
     Link {
         from: (String, String),
@@ -90,33 +83,61 @@ enum Drag {
 /// A device dragged from the tree: dropped on a control sheet it is put there.
 struct DevicePayload(String);
 
+/// The entry «Текст» of the palette dragged onto a sheet: a free text is put where it is dropped.
+struct TextPayload;
+
 /// An entry of the palette dragged onto a sheet: a new device of this kind (or its coil, or a
 /// contact of a relay) is made where it is dropped.
 #[derive(Clone, Copy)]
 struct PalettePayload {
     kind: DeviceKind,
     part: crab_schematic::PalettePart,
+    /// For a module: the index of its element in [`PanelView::elements`].
+    element: Option<usize>,
 }
 
-/// The entries of the palette of a kind: the part and its title. A contactor is the device and its
-/// coil; a relay is a coil and its contacts (`specs/panel-palette`).
+/// The entries of the palette of a kind: the part and its title (`crab_schematic::edit::kind_parts`).
+/// A contactor is the device and its coil; a relay is a coil and its contacts (`specs/panel-palette`).
+#[cfg(test)]
 fn palette_entries(kind: DeviceKind) -> Vec<(crab_schematic::PalettePart, String)> {
-    use crab_schematic::PalettePart::{Coil, Contact, Whole};
-    let t = |s: &str| tr(s).to_owned();
-    match kind {
-        DeviceKind::Contactor => vec![(Whole, t("Контактор"))],
-        DeviceKind::Relay => vec![(Coil, t("Катушка")), (Contact, t("Контакт"))],
-        _ => vec![(Whole, kind_title(kind))],
-    }
+    crab_schematic::edit::kind_parts(kind)
+        .into_iter()
+        .map(|(part, name)| (part, tr(name).to_owned()))
+        .collect()
 }
-
 /// A change of the manual layout made by the mouse; applied when the sheet is drawn.
 #[derive(Debug, Clone, PartialEq)]
 enum LayoutEdit {
-    Shift { key: String, dx: f32, dy: f32 },
-    Bend { key: String, y: f32 },
-    ResetBend { key: String },
-    BusTo { index: usize, to: Option<usize> },
+    Shift {
+        key: String,
+        dx: f32,
+        dy: f32,
+    },
+    Bend {
+        key: String,
+        y: f32,
+    },
+    ResetBend {
+        key: String,
+    },
+    Jog {
+        key: String,
+        start: bool,
+        /// The other end too.
+        both: bool,
+        x: Option<f32>,
+    },
+    BusTo {
+        index: usize,
+        /// One line, or all lines of the sheet when `None`.
+        k: Option<usize>,
+        to: Option<usize>,
+    },
+    /// The rows of a supply line device carried on to a sheet (`None`: automatically).
+    LineTo {
+        device: String,
+        to: Option<usize>,
+    },
     End,
 }
 
@@ -152,15 +173,33 @@ pub struct PanelView {
     drag: Option<Drag>,
     /// The end reference of a supply line the menu is open for: the power sheet (from 0) and the
     /// sheet it is carried on to now.
-    bus_edit: Option<(usize, usize)>,
+    bus_edit: Option<(usize, usize, usize)>,
+    /// The supply line device whose rows the menu carries on, and the sheet shown.
+    line_edit: Option<(String, usize)>,
     /// The text picked on the sheet: its layout key and the size of its font as drawn.
     label: Option<(String, f32)>,
+    /// The free text picked on the sheet (`specs/panel-text`): its properties are on the right.
+    text: Option<u32>,
+    /// Where the window of the picked text opens: the lower left corner of the text on the page.
+    label_anchor: (f32, f32),
+    /// The elements of the user in the palette (`library/panel`, `user_library/panel`), and the
+    /// library folder they were read from.
+    pub(crate) elements: Vec<crab_core::panel_element::ElementDef>,
+    /// The pictures of the elements for the palette, made when the library is read.
+    element_previews: Vec<crab_schematic::Preview>,
+    elements_for: Option<std::path::PathBuf>,
+    /// The form of an element being made or changed.
+    element_form: Option<element_form::ElementForm>,
+    /// The module whose element the user asked to change (a double click, the properties).
+    edit_element_of: Option<String>,
     /// The properties shown are those of the coil of the selected contactor or relay.
     coil: bool,
     /// The wire (its key) the right-click menu is open for.
     link_menu: Option<String>,
     /// The wire (its key) picked by a click: it can be deleted or turned into a break.
     wire: Option<String>,
+    /// The group picked by a frame: the devices and the wires (keys) in it.
+    group: (Vec<String>, Vec<String>),
     /// The device put on a sheet by hand that the right-click menu is open for.
     unplace_menu: Option<String>,
     /// Show this sheet at the next frame (a device has just been put on it, or it was just added).
@@ -180,9 +219,15 @@ impl Default for PanelView {
             selected: None,
             sheet: 0,
             started_for: None,
+            elements: Vec::new(),
+            element_previews: Vec::new(),
+            elements_for: None,
+            element_form: None,
+            edit_element_of: None,
             coil: false,
             link_menu: None,
             wire: None,
+            group: Default::default(),
             unplace_menu: None,
             goto: None,
             caption_edit: None,
@@ -201,7 +246,10 @@ impl Default for PanelView {
             pdf_result: None,
             drag: None,
             label: None,
+            text: None,
+            label_anchor: (0.0, 0.0),
             bus_edit: None,
+            line_edit: None,
         }
     }
 }
@@ -223,6 +271,7 @@ fn editor_lang() -> Lang {
 }
 
 /// Name of a kind of device in the language of the editor.
+#[cfg(test)]
 pub fn kind_title(kind: DeviceKind) -> String {
     tr(device_kind_name(kind, Lang::Ru)).to_owned()
 }
@@ -233,6 +282,11 @@ fn refresh(app: &mut EditorApp) {
         app.panel_view.cache = None;
         return;
     };
+    // A project that has just been opened shows the size of sheets it was saved with.
+    if app.panel_view.started_for.as_ref() != Some(&doc.project.path) {
+        app.panel_view.format =
+            Format::from_code(&doc.project.panel_layout.format).unwrap_or_default();
+    }
     let view = &app.panel_view;
     let key = Key {
         path: doc.project.path.clone(),
@@ -286,15 +340,45 @@ fn refresh(app: &mut EditorApp) {
     }
 }
 
-/// The tabs «Логика» / «Щит» above the work area.
-pub fn tabs(app: &mut EditorApp, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut app.mode, AppMode::Logic, tr("Логика"));
-        ui.selectable_value(&mut app.mode, AppMode::Panel, tr("Щит"))
-            .on_hover_text(tr(
-                "Электрический щит: устройства, схемы силовой части и цепей управления, перечни",
-            ));
-    });
+/// The navigation rail at the left edge: the modes «Логика» / «Щит», help at the bottom.
+pub fn rail(app: &mut EditorApp, ui: &mut Ui) {
+    ui.add_space(8.0);
+    ui.spacing_mut().item_spacing.y = 6.0;
+    let modes = [
+        (
+            AppMode::Logic,
+            crate::icons::Icon::Logic,
+            tr("Логика"),
+            tr("Схема контроллера: блоки и связи"),
+        ),
+        (
+            AppMode::Panel,
+            crate::icons::Icon::Panel,
+            tr("Щит"),
+            tr("Электрический щит: устройства, схемы силовой части и цепей управления, перечни"),
+        ),
+    ];
+    for (mode, icon, label, hint) in modes {
+        if crate::md::rail_item(ui, icon, label, app.mode == mode)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            app.mode = mode;
+        }
+    }
+    ui.with_layout(
+        eframe::egui::Layout::bottom_up(eframe::egui::Align::Center),
+        |ui| {
+            ui.add_space(8.0);
+            if crate::md::rail_item(ui, crate::icons::Icon::Help, tr("Справка"), false)
+                .on_hover_text("F1")
+                .clicked()
+            {
+                let target = app.help_target();
+                app.open_help(&target);
+            }
+        },
+    );
 }
 
 /// Whether a diagnostic of the panel speaks of the device (`-K1` or «K1»).
@@ -311,12 +395,14 @@ fn is_about(message: &str, id: &str) -> bool {
 }
 
 mod canvas;
+mod element_form;
+mod grid_editor;
 mod properties;
 mod tree;
 
 #[cfg(test)]
 mod tests;
 
-pub use canvas::sheet;
+pub use canvas::{sheet, sheet_nav};
 pub use properties::properties;
 pub use tree::tree;

@@ -8,16 +8,84 @@
 <style>
 #unpl .un { display: block; width: 100%; text-align: left; margin: 0 0 4px; cursor: grab; }
 #unpl .un span { color: var(--muted); font-size: 11px; }
-#grid { position: relative; margin-bottom: 14px; border-radius: 8px; border: 1px dashed var(--line); }
-.item { position: absolute; background: var(--card); border: 1.5px solid var(--line); border-radius: 7px;
-  padding: 3px 8px; overflow: hidden; cursor: grab; user-select: none; touch-action: none; font-size: 12px; }
-.item.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
-.item b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.item span { color: var(--muted); font-size: 11px; }
-.item .rs { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize;
-  background: linear-gradient(135deg, transparent 50%, var(--accent) 50%); }
-#preview { width: 100%; height: calc(100vh - 150px); min-height: 360px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
-#grid.drop { border-color: var(--accent); }
+/* The page of the board with the editing layer over it: a frame on every widget. */
+#viewRow { margin-bottom: 10px; flex-wrap: wrap; }
+#viewRow .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+#viewRow .width { padding: 3px 6px; line-height: 0; }
+#viewRow .width svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+.switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+.switch input { display: none; }
+.switch span { width: 30px; height: 16px; border-radius: 8px; background: var(--line); position: relative; transition: background .15s; }
+.switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: left .15s; }
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::after { left: 16px; }
+#stage { position: relative; margin: 0 auto; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+  background: #fff; }
+#stage.drop { outline: 2px solid var(--accent); }
+#preview { display: block; width: 100%; height: 480px; border: 0; }
+#overlay { position: absolute; inset: 0; user-select: none; }
+#overlay.off { display: none; }
+.fr { position: absolute; border: 1.5px dashed transparent; border-radius: 8px; cursor: grab; touch-action: none; }
+.fr:hover { border-color: var(--accent); }
+.fr.sel { border: 2px solid var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.fr.moving { cursor: grabbing; background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.fr .cap { position: absolute; left: 2px; top: 2px; display: none; max-width: calc(100% - 4px); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 15px; padding: 0 4px; border-radius: 4px;
+  background: var(--accent); color: #fff; pointer-events: none; }
+.fr:hover .cap, .fr.sel .cap { display: block; }
+.fr .rs { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; display: none;
+  background: linear-gradient(135deg, transparent 50%, var(--accent) 50%); border-bottom-right-radius: 6px; }
+.fr:hover .rs, .fr.sel .rs { display: block; }
+/* Properties of a widget: a window over the constructor, as the properties of a block. */
+.dlg-back { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  background: rgb(0 0 0 / .4); padding: 16px; }
+.dlg { width: 100%; max-width: 420px; max-height: 100%; overflow: auto; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; box-shadow: 0 10px 30px rgb(0 0 0 / .3); }
+.dlg header { all: unset; display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.dlg header h2 { flex: 1; margin: 0; font-size: 14px; text-transform: none; letter-spacing: 0; color: var(--text); }
+.dlg header span { color: var(--muted); font-size: 12px; font-family: monospace; }
+.dlg h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 14px 0 6px; }
+.dlg .foot { display: flex; gap: 6px; justify-content: space-between; margin-top: 14px; }
+.band { position: absolute; border: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+  pointer-events: none; }
+/* Pages as tabs, as the sheets of the logic: «+» at the end, double click renames, right click — menu. */
+#tabs { display: flex; align-items: flex-end; gap: 2px; margin-bottom: 10px; border-bottom: 1px solid var(--line);
+  overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap; }
+#tabs .tab { flex: none; border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0; padding: 4px 12px;
+  font-size: 13px; background: transparent; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+#tabs .tab:hover { color: var(--text); border-color: transparent; background: var(--cell); }
+#tabs .tab.on { background: var(--panel); color: var(--text); border-color: var(--line); font-weight: 600;
+  box-shadow: inset 0 2px 0 var(--accent); }
+#tabs .tab input { width: 130px; padding: 0 4px; font: inherit; }
+#tabs .add { flex: none; border: 0; background: transparent; font-size: 16px; line-height: 1; padding: 4px 8px; color: var(--muted); }
+#tabs .add:hover { color: var(--text); background: var(--cell); }
+.menu { position: fixed; z-index: 60; min-width: 190px; padding: 4px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .25); }
+.menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 5px 10px; font-size: 13px; }
+.menu button:hover:not(:disabled) { background: var(--cell); }
+.menu button:disabled { color: var(--muted); cursor: default; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+/* The widget palette is on the right, above the page settings: narrow tiles, several in a row. */
+body { grid-template-columns: minmax(0, 1fr) 300px; }
+header, #status { grid-column: 1 / 3; }
+#side #palette { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 4px;
+  border: 0; padding: 0; margin-bottom: 6px; }
+#side #palette[hidden] { display: none; }
+#side #palette h2 { grid-column: 1 / -1; margin: 0 0 2px; font-size: 12px; letter-spacing: .05em; }
+#side #palette .pw { width: auto; min-width: 0; margin: 0; padding: 4px 2px; font-size: 10.5px; min-height: 46px;
+  justify-content: center; hyphens: auto; overflow-wrap: anywhere; }
+#side #palette .pw i { font-size: 15px; }
+@media (max-width: 900px) {
+  body { grid-template-columns: 1fr; }
+  header, #status { grid-column: 1; }
+}
+/* Inside the editor (?embed): the page settings, the view switches and the widgets live in its
+   panels, the constructor keeps only the page. */
+body.embed { grid-template-columns: 1fr; }
+body.embed header, body.embed #viewRow, body.embed #side { display: none; }
+body.view #tabs, body.view #status { display: none; }
+body.embed #status { grid-column: 1; }
 </style>
 </head>
 <body>
@@ -28,27 +96,38 @@
   <a class="navlink" href="/screens">Экраны дисплеев →</a>
 </header>
 
-<aside id="palette" hidden></aside>
 
 <main>
-  <div class="row" id="modeRow" style="margin-bottom:10px">
-    <button id="modeEdit" class="mode on">Редактор</button>
-    <button id="modeView" class="mode" title="Та же страница, что в прошивке">Предпросмотр</button>
+  <div class="row" id="viewRow">
+    <label class="switch" title="Включено: щелчок выделяет виджет, мышью его двигают и тянут за угол. Выключено: кнопки и ползунки страницы работают, как на плате">
+      <input type="checkbox" id="editMode" checked><span></span>Правка
+    </label>
+    <span class="sep"></span>
+    <button class="mode width on" data-w="" title="Ширина окна компьютера"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg></button>
+    <button class="mode width" data-w="768" title="Ширина планшета, 768 px"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M11 18h2"/></svg></button>
+    <button class="mode width" data-w="390" title="Ширина телефона, 390 px"><svg viewBox="0 0 24 24"><rect x="7.5" y="3" width="9" height="18" rx="2"/><path d="M11 18h2"/></svg></button>
   </div>
   <div id="tabs"></div>
-  <div id="grid"></div>
-  <iframe id="preview" title="Предпросмотр" hidden></iframe>
+  <div id="stage">
+    <iframe id="preview" title="Страница платы"></iframe>
+    <div id="overlay"></div>
+  </div>
 </main>
 
-<aside id="side"><div id="unpl"></div><div id="props"></div></aside>
+<aside id="side"><div id="palette" hidden></div><div id="unpl"></div><div id="props"></div></aside>
 <div id="status"></div>
 <div id="version">v{{VERSION}}</div>
 
 <script src="/common.js"></script>
 <script>
 const GROUP = "Веб-интерфейс";
-const COLS = 24, CW = 30, CH = 22, GAP = 4;
-let pageHtml = "", curPage = 1, previewMode = false;
+// The grid of the page of the board (crab-blocks web.rs): 24 columns, rows of 24 px, gap 8 px.
+const COLS = 24, GAP = 8, STEP = 24 + GAP;
+let pageHtml = "", curPage = 1, tryMode = false;
+// The «Система» page of the board is shown (its link clicked): it has no widgets to edit.
+let systemShown = false;
+// Widgets in the order of the layout: the number `data-i` of a widget on the page is its index here.
+let order = [];
 
 const isWidget = (b) => b.type.startsWith("web_") && b.type !== "web_ui" && !b.tag;
 const widgetParam = bp;
@@ -58,6 +137,16 @@ function pageNames(host) {
   const n = host ? String(widgetParam(host, "pages", "Главная")).split(";").map((x) => x.trim()) : [];
   return n.length && n.some((x) => x) ? n : ["Главная"];
 }
+// The name of a widget type without «Веб-» («Веб-кнопка» → «Кнопка»): in the constructor every
+// widget is a web widget. The library on the right of the editor keeps the full names.
+function shortName(type) {
+  const n = types[type] ? types[type].name : type;
+  const t = n.replace(/^Веб-\s*/, "");
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : n;
+}
+const layerOf = (b) => num(widgetParam(b, "layer", 0), 0);
+// Stable sort by layer: the order of the page (crab-codegen `web_widgets`).
+const byLayer = (list) => list.map((b, n) => [b, n]).sort((x, y) => layerOf(x[0]) - layerOf(y[0]) || x[1] - y[1]).map((x) => x[0]);
 function rect(b) {
   return {
     c: num(widgetParam(b, "col", 1), 1), r: Math.max(1, num(widgetParam(b, "row", 0), 0)),
@@ -66,32 +155,21 @@ function rect(b) {
 }
 
 function render() {
-  applyVisibility();
   const all = blocksOf().filter(isWidget);
   const host = (schema.logic.block || []).find((b) => b.type === "web_ui");
   const names = pageNames(host);
   if (curPage > names.length) curPage = names.length;
-  const widgets = all.filter((b) => placed(b) && Math.min(pageOf(b), names.length) === curPage);
   const wifi = (schema.logic.block || []).find((b) => b.type === "wifi");
   $("addHost").hidden = !!host;
   $("hostHint").textContent = !wifi
     ? "В схеме нет блока Wi-Fi: без него страница не заработает."
     : (host ? "" : "Страница появится в прошивке после добавления блока «Веб-интерфейс».");
 
-  // grid
-  const g = $("grid");
-  g.textContent = "";
-  const rows = Math.max(16, ...widgets.map((b) => rect(b).r + rect(b).h));
-  g.style.width = COLS * (CW + GAP) - GAP + "px";
-  g.style.height = rows * (CH + GAP) - GAP + "px";
-  g.style.backgroundImage = "linear-gradient(var(--cell) 1px, transparent 1px), linear-gradient(90deg, var(--cell) 1px, transparent 1px)";
-  g.style.backgroundSize = `${CW + GAP}px ${CH + GAP}px`;
-  for (const b of widgets) g.appendChild(itemEl(b));
-
   renderTabs(names, host);
   renderUnplaced(all);
   renderWidgetPalette();
   renderProps();
+  renderDialog();
   renderPreview(all, host);
 }
 
@@ -125,7 +203,7 @@ function renderUnplaced(all) {
     const cap = document.createElement("b");
     cap.textContent = String(widgetParam(b, "caption", b.id));
     const sub = document.createElement("span");
-    sub.textContent = ` ${types[b.type] ? types[b.type].name : b.type} · ${b.id}`;
+    sub.textContent = ` ${shortName(b.type)} · ${b.id}`;
     btn.append(cap, sub);
     btn.onclick = () => putWidget(b, 1, bottomRow() + 1);
     btn.ondragstart = (ev) => { ev.dataTransfer.setData("text/plain", b.id); dragging = true; };
@@ -133,133 +211,635 @@ function renderUnplaced(all) {
     el.appendChild(btn);
   }
 }
-// a drop on the grid: a palette widget type is added at the drop cell, an unplaced widget is moved there
+// ---- editing layer: a frame over every widget of the page ----
+// The page (and the cells under the mouse) are measured inside the iframe: it is a srcdoc of the
+// same origin, so its elements can be read. `geo` is the grid of the current page in overlay pixels.
+let geo = null, frameTimer = 0;
+// Picked widgets of the current page; `selected` (common.js) is the last one, its properties are shown.
+const picked = new Set();
+// id → { fr, el }: the frame and the widget of the page, rebuilt with the frames.
+let frames = new Map();
+const pageDoc = () => $("preview").contentDocument;
+function scheduleFrames() {
+  if (frameTimer) return;
+  // a timer, not requestAnimationFrame: an animation frame never comes while the window is hidden
+  frameTimer = setTimeout(() => { frameTimer = 0; if (!dragging) renderFrames(); }, 16);
+}
+function cellAt(x, y) {
+  return [Math.floor((x - geo.left) / (geo.colW + GAP)) + 1, Math.floor((y - geo.top) / STEP) + 1];
+}
+function cellBox(c, r, w, h) {
+  return {
+    left: geo.left + (c - 1) * (geo.colW + GAP), top: geo.top + (r - 1) * STEP,
+    width: w * (geo.colW + GAP) - GAP, height: h * STEP - GAP,
+  };
+}
+function setBox(el, box) {
+  el.style.left = box.left + "px";
+  el.style.top = box.top + "px";
+  el.style.width = box.width + "px";
+  el.style.height = box.height + "px";
+}
+function renderFrames() {
+  const ov = $("overlay");
+  const d = pageDoc();
+  const pages = d ? [...d.querySelectorAll("#gs>div")] : [];
+  const pg = pages[curPage - 1];
+  ov.textContent = "";
+  frames = new Map();
+  // `selected` set elsewhere (a new widget, a removed one) leads the picked
+  if (!selected) picked.clear();
+  else if (!picked.has(selected)) { picked.clear(); picked.add(selected); }
+  if (!pg || systemShown) { geo = null; return; }
+  if (pg.hidden) {
+    // the page shows its first page; the tab of the constructor chooses another
+    try { $("preview").contentWindow.go(curPage - 1); } catch (e) { /* replaceState of a srcdoc */ }
+  }
+  // the frame grows with the page and keeps a few free rows below it for drops
+  const gs = d.getElementById("gs").getBoundingClientRect();
+  const want = Math.max(480, Math.ceil(gs.bottom + 6 * STEP));
+  const f = $("preview");
+  if (Math.abs(f.offsetHeight - want) > 2) f.style.height = want + "px";
+  const r = pg.getBoundingClientRect();
+  geo = { left: r.left, top: r.top, colW: (r.width - (COLS - 1) * GAP) / COLS };
+  for (const el of pg.querySelectorAll(":scope>[data-i]")) {
+    const b = order[Number(el.getAttribute("data-i"))];
+    if (!b) continue;
+    const fr = frameEl(b, el);
+    frames.set(b.id, { fr, el });
+    ov.appendChild(fr);
+  }
+}
+function frameEl(b, el) {
+  const e = el.getBoundingClientRect();
+  const fr = document.createElement("div");
+  fr.className = "fr" + (picked.has(b.id) ? " sel" : "");
+  fr.dataset.id = b.id;
+  setBox(fr, { left: e.left, top: e.top, width: e.width, height: e.height });
+  const cap = document.createElement("span");
+  cap.className = "cap";
+  cap.textContent = `${shortName(b.type)} · ${b.id}`;
+  const rs = document.createElement("div");
+  rs.className = "rs";
+  rs.title = "Тяните, чтобы изменить размер";
+  fr.append(cap, rs);
+  fr.title = (String(widgetParam(b, "caption", "")) || b.id) + " — двойной щелчок: свойства";
+  fr.addEventListener("dblclick", () => openProps(b.id));
+  drag(fr, rs, b, el);
+  return fr;
+}
+// Picks `ids` (a click, a band); with `add` the click toggles a widget, the band adds to the picked.
+function pick(ids, add = false, toggle = false) {
+  if (!add) picked.clear();
+  for (const id of ids) {
+    if (toggle && picked.has(id)) picked.delete(id);
+    else picked.add(id);
+  }
+  selected = picked.size ? [...picked][picked.size - 1] : null;
+  for (const [id, f] of frames) f.fr.classList.toggle("sel", picked.has(id));
+  renderProps();
+}
+const select = (id) => pick(id ? [id] : []);
+// A band over empty space picks the widgets it touches; a click there clears the picked.
+// The page links and the menu button of the page work in «Правка» too: a link opens its page here.
+function pageLinkAt(ev) {
+  const pv = $("preview"), r = pv.getBoundingClientRect(), doc = pv.contentDocument;
+  const el = doc && doc.elementFromPoint(ev.clientX - r.left, ev.clientY - r.top);
+  return el && el.closest ? el.closest("#n a, #nb") : null;
+}
+// Caught before the frames: the menu of the page lies over the widgets when it is open.
+$("overlay").addEventListener("pointerdown", (ev) => {
+  const link = ev.button === 0 && pageLinkAt(ev);
+  if (!link) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const host = (schema.logic.block || []).find((b) => b.type === "web_ui");
+  const j = [...link.parentNode.children].indexOf(link);
+  if (link.id !== "nb" && j >= 0 && j < pageNames(host).length) return goPage(j + 1);
+  if (link.id !== "nb") { systemShown = true; picked.clear(); }
+  link.click();   // the menu button, the «Система» page
+  scheduleFrames();
+}, true);
+$("overlay").addEventListener("pointerdown", (ev) => {
+  const ov = $("overlay");
+  if (ev.target !== ov || ev.button !== 0) return;
+  ev.preventDefault();
+  const o = ov.getBoundingClientRect();
+  const x0 = ev.clientX - o.left, y0 = ev.clientY - o.top;
+  const band = document.createElement("div");
+  band.className = "band";
+  let box = null;
+  ov.setPointerCapture(ev.pointerId);
+  const move = (e) => {
+    const x = e.clientX - o.left, y = e.clientY - o.top;
+    box = { left: Math.min(x, x0), top: Math.min(y, y0), width: Math.abs(x - x0), height: Math.abs(y - y0) };
+    if (box.width + box.height < 4) return;
+    if (!band.parentNode) ov.appendChild(band);
+    setBox(band, box);
+  };
+  const up = () => {
+    ov.removeEventListener("pointermove", move);
+    ov.removeEventListener("pointerup", up);
+    ov.removeEventListener("pointercancel", up);
+    band.remove();
+    if (!box || box.width + box.height < 4) { if (!ev.shiftKey) pick([]); return; }
+    const hit = [];
+    for (const [id, f] of frames) {
+      const l = f.fr.offsetLeft, t = f.fr.offsetTop, r = l + f.fr.offsetWidth, b = t + f.fr.offsetHeight;
+      if (l < box.left + box.width && r > box.left && t < box.top + box.height && b > box.top) hit.push(id);
+    }
+    pick(hit, ev.shiftKey);
+  };
+  ov.addEventListener("pointermove", move);
+  ov.addEventListener("pointerup", up);
+  ov.addEventListener("pointercancel", up);
+});
+$("preview").addEventListener("load", () => {
+  const d = pageDoc();
+  if (!d) return;
+  // the page builds its widgets after the layout arrives and changes values twice a second
+  new MutationObserver(scheduleFrames).observe(d.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  new ResizeObserver(scheduleFrames).observe(d.documentElement);
+  scheduleFrames();
+  pushSim();
+});
+
+// ---- values of the simulation ----
+// The editor that holds the constructor (Tauri) sends the frames of its simulation:
+// {type: "crab-sim", ports: {"block.port": {value, edit?}}} or ports: null when it stops. Then the
+// page shows what the schema computes, and a switch or a slider of the page sets the simulation:
+// {type: "crab-sim-set", port, value} goes back. Without a simulation the page shows sample values.
+let simPorts = null;
+// Widgets whose own output is set from the page (the simulation keeps it as a manual input).
+const CONTROLS = new Set(["web_switch", "web_slider", "web_input", "web_text_input"]);
+// The value a widget shows in the simulation: a control shows its output, a display widget the
+// output linked to its input `in` (directly or through an image of it on a sheet).
+function simValue(b) {
+  let port = null;
+  if (CONTROLS.has(b.type)) port = `${b.id}.out`;
+  else {
+    const ends = new Set([b.id, ...blocksOf().filter((x) => x.tag === b.id).map((x) => x.id)].map((id) => `${id}.in`));
+    port = ((schema.logic.link || []).find((l) => ends.has(l.to)) || {}).from;
+  }
+  const p = port && simPorts[port];
+  if (!p) return undefined;
+  return typeof p.value === "boolean" ? (p.value ? 1 : 0) : p.value;
+}
+function pushSim() {
+  const w = $("preview").contentWindow;
+  if (!simPorts || !w || !Array.isArray(w.__crabState)) return;
+  order.forEach((b, i) => {
+    const v = simValue(b);
+    if (v !== undefined) w.__crabState[i] = v;
+  });
+}
+window.addEventListener("message", (ev) => {
+  const data = ev.data || {};
+  if (ev.source === window.parent && ev.source !== window && data.type === "crab-designer") {
+    // The editor's panels: the view switches, a widget to add or to place, a project change.
+    if (typeof data.edit === "boolean") setEdit(data.edit);
+    if (data.width !== undefined) setWidth(String(data.width || ""));
+    if (typeof data.add === "string" && types[data.add]) addWidget(data.add);
+    const b = typeof data.place === "string" && blocksOf().find((x) => x.id === data.place && isWidget(x));
+    if (b) putWidget(b, 1, bottomRow() + 1);
+    if (data.reload && !dragging && !pointerDown && !propsOf) reload().catch(() => {});
+  } else if (ev.source === window.parent && ev.source !== window && data.type === "crab-sim") {
+    const had = !!simPorts;
+    simPorts = data.ports || null;
+    if (simPorts) pushSim();
+    else if (had) render();   // the sample values come back
+  } else if (ev.source === $("preview").contentWindow && data.type === "crab-web-set" && simPorts) {
+    const b = order[data.i];
+    if (!b || !CONTROLS.has(b.type)) return;
+    const port = `${b.id}.out`;
+    const kind = simPorts[port]?.edit;
+    if (!kind) return;
+    const value = kind === "bool" ? data.v !== "0" : kind === "number" ? Number(data.v) : String(data.v);
+    window.parent.postMessage({ type: "crab-sim-set", port, value }, "*");
+  }
+});
+
+// a drop on the page: a palette widget type is added at the drop cell, an unplaced widget is moved there
 const dropCell = (ev) => {
-  const box = $("grid").getBoundingClientRect();
-  return [Math.floor((ev.clientX - box.left) / (CW + GAP)) + 1, Math.floor((ev.clientY - box.top) / (CH + GAP)) + 1];
+  const box = $("overlay").getBoundingClientRect();
+  return geo ? cellAt(ev.clientX - box.left, ev.clientY - box.top) : [1, bottomRow() + 1];
 };
-acceptDrops($("grid"), (type, ev) => addWidget(type, ...dropCell(ev)), (ev) => {
+acceptDrops($("stage"), (type, ev) => types[type] && addWidget(type, ...dropCell(ev)), (ev) => {
   const b = blocksOf().find((x) => x.id === ev.dataTransfer.getData("text/plain") && isWidget(x));
   if (b) putWidget(b, ...dropCell(ev));
 });
 
-function renderTabs(names, host) {
-  const t = $("tabs");
-  t.textContent = "";
-  names.forEach((n, i) => {
-    const btn = document.createElement("button");
-    btn.textContent = n || `Страница ${i + 1}`;
-    btn.className = i + 1 === curPage ? "on" : "";
-    btn.onclick = () => { curPage = i + 1; selected = null; render(); };
-    t.appendChild(btn);
-  });
-  const add = document.createElement("button");
-  add.textContent = "＋ страница";
-  add.title = "Добавить страницу: слева на странице устройства появится меню";
-  add.onclick = () => act(async () => {
-    if (!host) await api("add_block", { type: "web_ui", id: "ui" });
-    const id = host ? host.id : "ui";
-    await api("set_params", { id, params: { pages: [...names, `Страница ${names.length + 1}`].join(";") } });
+// ---- page tabs ----
+// The names live in the `pages` parameter of the page block («Главная;Аварии»), a widget keeps the
+// number of its page: renaming touches the names, moving and deleting renumber the widgets too.
+const pageName = (names, i) => names[i] || `Страница ${i + 1}`;
+function goPage(n) {
+  curPage = n;
+  systemShown = false;
+  picked.clear();
+  selected = null;
+  render();
+}
+// The host of the page is created with the first new page (as with the button of the header).
+async function pagesCmd(host, names) {
+  if (!host) await api("add_block", { type: "web_ui", id: "ui" });
+  return setCmd(host ? host.id : "ui", { pages: names.join(";") });
+}
+function addPage(names, host) {
+  act(async () => {
+    await batch([await pagesCmd(host, [...names, `Страница ${names.length + 1}`])]);
     curPage = names.length + 1;
   });
-  t.appendChild(add);
-  if (names.length > 1) {
-    const del = document.createElement("button");
-    del.textContent = "Удалить страницу";
-    del.title = "Виджеты удаляемой страницы переходят на предыдущую";
-    del.onclick = () => act(async () => {
-      const keep = names.filter((_, i) => i + 1 !== curPage);
-      for (const b of (schema.logic.block || []).filter(isWidget)) {
-        const pg = pageOf(b);
-        if (pg >= curPage) await api("set_params", { id: b.id, params: { page: Math.max(1, pg - 1) } });
-      }
-      await api("set_params", { id: host.id, params: { pages: keep.join(";") } });
-      curPage = Math.max(1, curPage - 1);
-    });
-    t.appendChild(del);
+}
+function renamePage(names, host, i, name) {
+  const clean = name.replace(/;/g, ",").trim();
+  if (!clean || clean === names[i]) return render();
+  const next = names.map((n, j) => (j === i ? clean : pageName(names, j)));
+  act(async () => { await batch([await pagesCmd(host, next)]); });
+}
+// Swaps page `i` with its neighbour `i + d`: the names and the widgets of both pages.
+function movePage(names, host, i, d) {
+  const j = i + d;
+  if (j < 0 || j >= names.length) return;
+  const next = names.map((_, k) => pageName(names, k));
+  [next[i], next[j]] = [next[j], next[i]];
+  const cmds = [];
+  for (const b of blocksOf().filter(isWidget)) {
+    const pg = Math.min(pageOf(b), names.length);
+    if (pg === i + 1) cmds.push(setCmd(b.id, { page: j + 1 }));
+    else if (pg === j + 1) cmds.push(setCmd(b.id, { page: i + 1 }));
   }
+  act(async () => {
+    cmds.push(await pagesCmd(host, next));
+    await batch(cmds);
+    curPage = j + 1;
+  });
+}
+// Deletes page `i`: its widgets go to the page before it (to the next one for the first page).
+function deletePage(names, host, i) {
+  if (names.length < 2) return;
+  const keep = names.filter((_, k) => k !== i).map((n, k) => n || `Страница ${k + 1}`);
+  const cmds = [];
+  for (const b of blocksOf().filter(isWidget)) {
+    const pg = Math.min(pageOf(b), names.length);
+    if (pg > i + 1 || (pg === i + 1 && i > 0)) cmds.push(setCmd(b.id, { page: pg - 1 }));
+  }
+  act(async () => {
+    cmds.push(await pagesCmd(host, keep));
+    await batch(cmds);
+    curPage = Math.max(1, Math.min(curPage > i + 1 ? curPage - 1 : curPage, keep.length));
+  });
+}
+function closeMenu() {
+  document.querySelector(".menu")?.remove();
+}
+// A small menu at (x, y): items are [text, action, disabled] or "-" for a line.
+function showMenu(x, y, items) {
+  closeMenu();
+  const m = document.createElement("div");
+  m.className = "menu";
+  m.setAttribute("role", "menu");
+  for (const it of items) {
+    if (it === "-") { m.appendChild(document.createElement("hr")); continue; }
+    const [text, run, disabled] = it;
+    const b = document.createElement("button");
+    b.textContent = text;
+    b.disabled = !!disabled;
+    b.onclick = () => { closeMenu(); run(); };
+    m.appendChild(b);
+  }
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 4) + "px";
+  m.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
+}
+document.addEventListener("pointerdown", (ev) => { if (!ev.target.closest(".menu")) closeMenu(); }, true);
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu(); }, true);
+function startRename(tab, names, host, i) {
+  const inp = document.createElement("input");
+  inp.value = pageName(names, i);
+  tab.textContent = "";
+  tab.appendChild(inp);
+  inp.focus();
+  inp.select();
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    const value = inp.value;
+    // the field goes first: the redraw of the tabs waits while a name is being typed
+    tab.textContent = save && value.trim() ? value.trim() : pageName(names, i);
+    if (save) renamePage(names, host, i, value); else render();
+  };
+  inp.onkeydown = (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") finish(true);
+    else if (ev.key === "Escape") finish(false);
+  };
+  inp.onblur = () => finish(true);
+  inp.onclick = (ev) => ev.stopPropagation();
+}
+function renderTabs(names, host) {
+  const t = $("tabs");
+  if (t.querySelector("input")) return;   // a name is being typed: the redraw waits
+  t.textContent = "";
+  names.forEach((n, i) => {
+    const tab = document.createElement("button");
+    tab.className = "tab" + (i + 1 === curPage ? " on" : "");
+    tab.textContent = pageName(names, i);
+    tab.title = "Двойной щелчок — переименовать, правая кнопка — меню страницы";
+    tab.onclick = () => { if (i + 1 !== curPage) goPage(i + 1); };
+    tab.ondblclick = () => startRename(tab, names, host, i);
+    tab.oncontextmenu = (ev) => {
+      ev.preventDefault();
+      showMenu(ev.clientX, ev.clientY, [
+        ["Переименовать", () => startRename(tab, names, host, i)],
+        ["Сдвинуть влево", () => movePage(names, host, i, -1), i === 0],
+        ["Сдвинуть вправо", () => movePage(names, host, i, 1), i === names.length - 1],
+        "-",
+        ["Добавить страницу", () => addPage(names, host)],
+        ["Удалить страницу", () => deletePage(names, host, i), names.length < 2],
+      ]);
+    };
+    t.appendChild(tab);
+  });
+  const add = document.createElement("button");
+  add.className = "add";
+  add.textContent = "+";
+  add.title = "Добавить страницу (на странице платы слева появится меню страниц)";
+  add.onclick = () => addPage(names, host);
+  t.appendChild(add);
 }
 
-function itemEl(b) {
-  const t = types[b.type];
-  const { c, r, w, h } = rect(b);
-  const el = document.createElement("div");
-  el.className = "item" + (b.id === selected ? " sel" : "");
-  place(el, c, r, w, h);
-  const cap = document.createElement("b");
-  cap.textContent = String(widgetParam(b, "caption", b.id));
-  const sub = document.createElement("span");
-  sub.textContent = `${t ? t.name : b.type} · ${b.id}`;
-  el.append(cap, sub);
-  const rs = document.createElement("div");
-  rs.className = "rs";
-  el.appendChild(rs);
-  drag(el, rs, b);
-  return el;
-}
-function place(el, c, r, w, h) {
-  el.style.left = (c - 1) * (CW + GAP) + "px";
-  el.style.top = (r - 1) * (CH + GAP) + "px";
-  el.style.width = w * (CW + GAP) - GAP + "px";
-  el.style.height = h * (CH + GAP) - GAP + "px";
+// Several edits as one (one undo step in the editor): `batch` of the command set.
+const setCmd = (id, params) => ({ name: "set_params", args: { id, params } });
+const batch = (commands) => (commands.length ? api("batch", { commands }) : Promise.resolve());
+// The cell where the page drew a widget (a widget of row 0 is placed by the page itself).
+function cellOf(fr) {
+  return cellAt(fr.offsetLeft + 2, fr.offsetTop + 2);
 }
 
-function drag(el, handle, b) {
-  el.addEventListener("pointerdown", (ev) => {
+// Moves the picked widgets (or, by the corner, resizes one) by the cells of the page. The widgets
+// on the page follow the frames, so the result is seen while dragging; the edit is saved on release.
+// Shift or Ctrl with a click adds a widget to the picked or takes it away.
+function drag(fr, handle, b, el) {
+  fr.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0 || !geo) return;
+    ev.preventDefault();
+    if (ev.shiftKey || ev.ctrlKey || ev.metaKey) { pick([b.id], true, true); return; }
     const resize = ev.target === handle;
-    const start = { x: ev.clientX, y: ev.clientY, ...rect(b) };
-    let cur = { ...start }, moved = false;
-    el.setPointerCapture(ev.pointerId);
-    if (selected !== b.id) { selected = b.id; renderProps(); document.querySelectorAll(".item").forEach((e) => e.classList.remove("sel")); el.classList.add("sel"); }
+    if (!picked.has(b.id) || resize) pick([b.id]);
+    // what moves: the picked widgets of this page (one when resizing)
+    const ids = resize ? [b.id] : [...picked].filter((id) => frames.has(id));
+    const blocks = new Map(blocksOf().map((x) => [x.id, x]));
+    const items = ids.map((id) => {
+      const f = frames.get(id);
+      const [c, r] = cellOf(f.fr);
+      const rc = rect(blocks.get(id));
+      return { id, ...f, c, r, w: rc.w, h: rc.h, old: { col: f.el.style.gridColumn, row: f.el.style.gridRow } };
+    });
+    // the group stays on the page: its edges limit the shift
+    const minC = Math.min(...items.map((i) => i.c)), maxC = Math.max(...items.map((i) => i.c + i.w - 1));
+    const minR = Math.min(...items.map((i) => i.r));
+    const start = { x: ev.clientX, y: ev.clientY };
+    let dc = 0, dr = 0, dw = 0, dh = 0;
+    fr.setPointerCapture(ev.pointerId);
+    dragging = true;
+    const show = (i, c, r, w, h) => {
+      setBox(i.fr, cellBox(c, r, w, h));
+      i.el.style.gridColumn = c + " / span " + w;
+      i.el.style.gridRow = r + " / span " + h;
+    };
     const move = (e) => {
-      const dc = Math.round((e.clientX - start.x) / (CW + GAP));
-      const dr = Math.round((e.clientY - start.y) / (CH + GAP));
-      if (dc || dr) moved = true;
+      const mc = Math.round((e.clientX - start.x) / (geo.colW + GAP));
+      const mr = Math.round((e.clientY - start.y) / STEP);
       if (resize) {
-        cur = { ...start, w: Math.max(1, Math.min(COLS - start.c + 1, start.w + dc)), h: Math.max(1, start.h + dr) };
-      } else {
-        cur = { ...start, c: Math.max(1, Math.min(COLS - start.w + 1, start.c + dc)), r: Math.max(1, start.r + dr) };
+        const i = items[0];
+        dw = Math.max(1, Math.min(COLS - i.c + 1, i.w + mc)) - i.w;
+        dh = Math.max(1, i.h + mr) - i.h;
+        if (!dw && !dh) return;
+        i.fr.classList.add("moving");
+        show(i, i.c, i.r, i.w + dw, i.h + dh);
+        return;
       }
-      place(el, cur.c, cur.r, cur.w, cur.h);
+      dc = Math.max(1 - minC, Math.min(COLS - maxC, mc));
+      dr = Math.max(1 - minR, mr);
+      for (const i of items) {
+        i.fr.classList.toggle("moving", !!(dc || dr));
+        show(i, i.c + dc, i.r + dr, i.w, i.h);
+      }
     };
     const up = async () => {
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      if (!moved) return;
-      await act(async () => {
-        await api("set_params", { id: b.id, params: { col: cur.c, row: cur.r, w: cur.w, h: cur.h } });
-      });
+      fr.removeEventListener("pointermove", move);
+      fr.removeEventListener("pointerup", up);
+      fr.removeEventListener("pointercancel", up);
+      dragging = false;
+      if (!dc && !dr && !dw && !dh) {
+        for (const i of items) {
+          i.fr.classList.remove("moving");
+          i.el.style.gridColumn = i.old.col;
+          i.el.style.gridRow = i.old.row;
+        }
+        scheduleFrames();
+        return;
+      }
+      await act(() => batch(items.map((i) =>
+        setCmd(i.id, { page: curPage, col: i.c + dc, row: i.r + dr, w: i.w + dw, h: i.h + dh }))));
     };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
+    fr.addEventListener("pointermove", move);
+    fr.addEventListener("pointerup", up);
+    fr.addEventListener("pointercancel", up);
   });
 }
 
+// ---- keyboard: Ctrl+C / Ctrl+X / Ctrl+V, Del, Ctrl+A, Esc, arrows ----
+// Keys of a block that are not parameters (crab-core `Block`): a copy takes only the parameters.
+const NOT_PARAMS = new Set(["id", "type", "tag", "expander", "const", "invert", "invert_in", "param_in", "bind"]);
+let clipboard = [];
+function copyPicked() {
+  const blocks = new Map(blocksOf().map((x) => [x.id, x]));
+  clipboard = [...picked].filter((id) => frames.has(id)).map((id) => {
+    const b = blocks.get(id);
+    const params = {};
+    for (const [k, v] of Object.entries(b)) if (!NOT_PARAMS.has(k)) params[k] = v;
+    const [c, r] = cellOf(frames.get(id).fr);
+    return { type: b.type, base: id.replace(/_?\d+$/, "") || b.type.slice(4), params, c, r, w: rect(b).w, h: rect(b).h };
+  });
+  return clipboard.length;
+}
+const removeCmds = (ids) => ids.map((id) => ({ name: "remove_block", args: { id } }));
+// Pastes on the current page: at the same cells when they are free there, else below the page.
+function paste() {
+  if (!clipboard.length) return;
+  const taken = blocksOf().filter((b) => isWidget(b) && placed(b) && pageOf(b) === curPage).map(rect);
+  const hits = (a, b) => a.c < b.c + b.w && b.c < a.c + a.w && a.r < b.r + b.h && b.r < a.r + a.h;
+  const free = clipboard.every((x) => !taken.some((t) => hits(x, t)));
+  const minR = Math.min(...clipboard.map((x) => x.r));
+  const dr = free ? 0 : bottomRow() + 1 - minR;
+  const used = new Set(blocksOf().map((b) => b.id));
+  const ids = [];
+  const cmds = clipboard.map((x) => {
+    let n = 1, id = x.base;
+    while (used.has(id)) id = x.base + ++n;
+    used.add(id);
+    ids.push(id);
+    return { name: "add_block", args: { type: x.type, id, params: { ...x.params, page: curPage, col: x.c, row: x.r + dr } } };
+  });
+  act(async () => {
+    await batch(cmds);
+    picked.clear();
+    for (const id of ids) picked.add(id);
+    selected = ids[ids.length - 1];
+  });
+}
+function nudge(dc, dr) {
+  const blocks = new Map(blocksOf().map((x) => [x.id, x]));
+  const items = [...picked].filter((id) => frames.has(id)).map((id) => {
+    const [c, r] = cellOf(frames.get(id).fr);
+    return { id, c, r, w: rect(blocks.get(id)).w };
+  });
+  if (!items.length) return;
+  dc = Math.max(1 - Math.min(...items.map((i) => i.c)), Math.min(COLS - Math.max(...items.map((i) => i.c + i.w - 1)), dc));
+  dr = Math.max(1 - Math.min(...items.map((i) => i.r)), dr);
+  if (!dc && !dr) return;
+  act(() => batch(items.map((i) => setCmd(i.id, { page: curPage, col: i.c + dc, row: i.r + dr }))));
+}
+document.addEventListener("keydown", (ev) => {
+  if (tryMode || propsOf || ev.target.closest?.("input, select, textarea, #side")) return;
+  const ctrl = ev.ctrlKey || ev.metaKey;
+  const key = ev.key.toLowerCase();
+  const code = ev.code;
+  if (ctrl && (key === "c" || code === "KeyC")) {
+    if (copyPicked()) { say(`Скопировано виджетов: ${clipboard.length}`); ev.preventDefault(); }
+  } else if (ctrl && (key === "x" || code === "KeyX")) {
+    if (!copyPicked()) return;
+    ev.preventDefault();
+    const ids = [...picked].filter((id) => frames.has(id));
+    act(async () => { await batch(removeCmds(ids)); pick([]); say(`Вырезано виджетов: ${ids.length}`); });
+  } else if (ctrl && (key === "v" || code === "KeyV")) {
+    ev.preventDefault();
+    paste();
+  } else if (ctrl && (key === "a" || code === "KeyA")) {
+    ev.preventDefault();
+    pick([...frames.keys()]);
+  } else if (ev.key === "Delete" || ev.key === "Backspace") {
+    const ids = [...picked].filter((id) => frames.has(id));
+    if (!ids.length) return;
+    ev.preventDefault();
+    act(async () => { await batch(removeCmds(ids)); pick([]); });
+  } else if (ev.key === "Escape") {
+    pick([]);
+  } else if (ev.key === "Enter" && selected) {
+    ev.preventDefault();
+    openProps(selected);
+  } else if (ev.key.startsWith("Arrow") && picked.size) {
+    ev.preventDefault();
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
+    nudge(...d);
+  }
+});
+
+// The panel on the right: the settings of the page (the `web_ui` block); a widget is set up in
+// its properties window (double click).
 function renderProps() {
   const el = $("props");
   el.textContent = "";
-  const b = (schema.logic.block || []).find((x) => x.id === selected && isWidget(x));
   const host = (schema.logic.block || []).find((x) => x.type === "web_ui");
   const h = document.createElement("h2");
-  h.textContent = b ? `${types[b.type]?.name || b.type} · ${b.id}` : "Свойства";
+  h.textContent = "Страница";
   el.appendChild(h);
+  if (host) for (const hp of types.web_ui.params) el.appendChild(paramField(host, hp));
+  const p = document.createElement("p");
+  p.className = "hint";
+  p.textContent = "Двойной щелчок по виджету (или Enter) открывает его свойства: подпись, единицы, цвета, привязку к схеме и слой.";
+  el.appendChild(p);
+}
+
+// ---- properties window of a widget ----
+// Placement is set with the mouse on the page, the layer by the buttons: these are not fields.
+const PLACE_PARAMS = new Set(["page", "col", "row", "w", "h", "layer"]);
+let propsOf = null;
+function openProps(id) {
+  propsOf = id;
+  renderDialog();
+  const first = document.querySelector(".dlg input, .dlg select");
+  if (first) first.focus();
+}
+function closeProps() {
+  propsOf = null;
+  renderDialog();
+}
+// The widget's layer goes above (or below) every other widget of its page.
+function layerCmd(b, top) {
+  const others = blocksOf().filter((x) => isWidget(x) && x.id !== b.id && pageOf(x) === pageOf(b)).map(layerOf);
+  if (!others.length) return null;
+  const edge = top ? Math.max(...others) + 1 : Math.min(...others) - 1;
+  const mine = layerOf(b);
+  if (top ? mine >= edge : mine <= edge) return null;
+  return setCmd(b.id, { layer: edge });
+}
+function renderDialog() {
+  const old = document.querySelector(".dlg-back");
+  const b = propsOf && blocksOf().find((x) => x.id === propsOf && isWidget(x));
   if (!b) {
-    if (host) for (const hp of types.web_ui.params) el.appendChild(paramField(host, hp));
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = "Выберите виджет в палитре слева (щелчок или перетаскивание в сетку). Выделите виджет, чтобы настроить подпись, единицы и привязку к схеме.";
-    el.appendChild(p);
+    propsOf = null;
+    if (old) old.remove();
     return;
   }
-  const t = types[b.type];
-  for (const p of t.params) el.appendChild(paramField(b, p));
+  // the window is rebuilt after every saved field: the focus stays on the same control
+  const focusable = (root) => [...root.querySelectorAll("input, select, button")];
+  const focusAt = old ? focusable(old).indexOf(document.activeElement) : -1;
+  const back = document.createElement("div");
+  back.className = "dlg-back";
+  back.onmousedown = (ev) => { if (ev.target === back) closeProps(); };
+  back.onkeydown = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); closeProps(); } };
+  const dlg = document.createElement("div");
+  dlg.className = "dlg";
+  dlg.setAttribute("role", "dialog");
+  dlg.setAttribute("aria-modal", "true");
+  const head = document.createElement("header");
+  const title = document.createElement("h2");
+  title.textContent = shortName(b.type);
+  const idEl = document.createElement("span");
+  idEl.textContent = b.id;
+  const x = document.createElement("button");
+  x.textContent = "✕";
+  x.title = "Закрыть (Esc)";
+  x.onclick = closeProps;
+  head.append(title, idEl, x);
+  dlg.appendChild(head);
+  for (const p of types[b.type].params) if (!PLACE_PARAMS.has(p.name)) dlg.appendChild(paramField(b, p));
 
-  bindingsSection(el, b);
+  const lh = document.createElement("h2");
+  lh.textContent = `Слой: ${layerOf(b)}`;
+  lh.title = "Виджет с большим слоем рисуется поверх остальных";
+  const layers = document.createElement("div");
+  layers.className = "row";
+  for (const [text, top] of [["На передний план", true], ["На задний план", false]]) {
+    const btn = document.createElement("button");
+    btn.textContent = text;
+    const cmd = layerCmd(b, top);
+    btn.disabled = !cmd;
+    btn.title = cmd ? "" : (top ? "Виджет уже поверх остальных" : "Виджет уже под остальными");
+    btn.onclick = () => act(() => batch([cmd]));
+    layers.appendChild(btn);
+  }
+  dlg.append(lh, layers);
+
+  bindingsSection(dlg, b);
+  const foot = document.createElement("div");
+  foot.className = "foot";
   const del = document.createElement("button");
   del.textContent = "Удалить виджет";
-  del.style.marginTop = "14px";
-  del.onclick = () => act(async () => { await api("remove_block", { id: b.id }); selected = null; });
-  el.appendChild(del);
+  del.onclick = () => act(async () => { await api("remove_block", { id: b.id }); propsOf = null; pick([]); });
+  const close = document.createElement("button");
+  close.textContent = "Закрыть";
+  close.onclick = closeProps;
+  foot.append(del, close);
+  dlg.appendChild(foot);
+  back.appendChild(dlg);
+  if (old) old.replaceWith(back); else document.body.appendChild(back);
+  if (focusAt >= 0) focusable(back)[focusAt]?.focus();
 }
 
 // ---- preview: the device page with its three requests answered locally ----
@@ -269,8 +849,11 @@ function renderPreview(widgets, host) {
     bg: host ? String(widgetParam(host, "bg", "")) : "", y: host && widgetParam(host, "system", true) ? 1 : 0,
   };
   const state = [];
-  for (const b of widgets) {
-    const k = b.type.slice(4);
+  // In the order of layers, as the module hands the layout to the master: a later one is on top.
+  order = byLayer(widgets);
+  for (const b of order) {
+    // As `crab-codegen` names the page kinds: the text input is `textin`.
+    const k = b.type === "web_text_input" ? "textin" : b.type.slice(4);
     const r = rect(b);
     const g = (n, d) => { const x = widgetParam(b, n, d); return x === undefined || x === null ? d : x; };
     const min = num(g("min", 0), 0), max = num(g("max", 0), 0);
@@ -285,6 +868,7 @@ function renderPreview(widgets, host) {
     if (k === "image") { last.u = String(g("url", "")); last.a = g("fit", true) ? 1 : 0; }
     if (k === "clock") { last.a = g("seconds", true) ? 1 : 0; last.b = g("date", true) ? 1 : 0; }
     if (k === "chart") last.s = num(g("period", 5), 5);
+    if (k === "textin") last.a = g("secret", false) ? 1 : 0;
     if (k === "shape") { last.a = num(g("shape", 0), 0); last.b = num(g("thickness", 2), 2); last.l = String(g("caption", "")); }
     let v = 0;
     if (k === "switch") v = g("initial", false) ? 1 : 0;
@@ -293,42 +877,64 @@ function renderPreview(widgets, host) {
     else if (k === "gauge" || k === "tank") v = (min + max) / 2;
     else if (k === "value") v = 12.3;
     else if (k === "text") v = "Текст со входа";
+    else if (k === "textin") v = "";
     else if (k === "net") v = [g("ssid", ""), "", g("dhcp", true) ? "1" : "0", g("ip", ""), g("gateway", ""), g("subnet", ""), g("ap_ssid", ""), "", String(g("init_mode", 0)), String(g("init_ap_delay", 30))].join("\n");
     state.push(v);
   }
+  // The network form of the «Система» page (crab-codegen `web_setup`): with the page password, a
+  // Wi-Fi block and no form widget; it starts from the Wi-Fi block.
+  const wifi = (schema.logic.block || []).find((b) => b.type === "wifi");
+  if (layout.y && host && String(widgetParam(host, "password", "")) && wifi && !widgets.some((b) => b.type === "web_net")) {
+    const f = (n, d) => { const x = wifi[n]; return x === undefined || x === null ? d : x; };
+    layout.i.push({ k: "net", l: "Сеть", u: "", c: 1, r: 1, w: 24, h: 1, g: -1, d: 0, a: 0, b: 0, s: 0, o: "", q: "" });
+    const mode = num(f("wifi_mode", 0), 0);
+    state.push([f("ssid", ""), "", f("dhcp", true) ? "1" : "0", f("ip", ""), f("gateway", ""), f("subnet", ""), f("ap_ssid", ""), "", String(mode <= 2 ? mode : 0), "30"].join("\n"));
+  }
+  // The values live in `__crabState`: the page has its own globals (`S` is its function that sets
+  // a value), so a short name here is overwritten by the page and the values never show.
+  // `history.replaceState` throws in a srcdoc: the page calls it before it starts polling the
+  // values, so the shim makes it harmless.
   const shim = `<script>
-var L=${JSON.stringify(layout)},S=${JSON.stringify(state)};
+var L=${JSON.stringify(layout)},__crabState=${JSON.stringify(state)};
+(function(){var R=history.replaceState;history.replaceState=function(){try{R.apply(history,arguments)}catch(e){}}})();
 window.fetch=function(u){u=String(u);
  if(u.indexOf('/ui/layout')==0)return Promise.resolve({json:function(){return Promise.resolve(L)}});
- if(u.indexOf('/ui/state')==0)return Promise.resolve({json:function(){return Promise.resolve(S)}});
+ if(u.indexOf('/ui/state')==0)return Promise.resolve({json:function(){return Promise.resolve(__crabState)}});
  if(u.indexOf('/ui/hist')==0){var a=[];for(var j=0;j<60;j++)a.push(Math.round(50+30*Math.sin(j/6)+8*Math.sin(j*1.7)));return Promise.resolve({json:function(){return Promise.resolve(a)}})}
  if(u.indexOf('/ui/scan')==0)return Promise.resolve({text:function(){return Promise.resolve('HomeNet'+String.fromCharCode(9)+'-48'+String.fromCharCode(10)+'Guest'+String.fromCharCode(9)+'-71'+String.fromCharCode(10))}});
  if(u.indexOf('/ui/info')==0)return Promise.resolve({json:function(){return Promise.resolve({ip:'192.168.1.50',mac:'AA:BB:CC:DD:EE:FF',rssi:-58,up:93784,chip:'ESP32',cpu:240,heap:210000,heapAll:320000,flash:4194304,sketch:900000,free:1000000,build:'предпросмотр'})}})
- var m=/[?&]i=(\\d+)&v=([^&]*)/.exec(u);if(m)S[+m[1]]=+m[2];
+ var m=/[?&]i=(\\d+)&v=([^&]*)/.exec(u);if(m){__crabState[+m[1]]=+m[2];try{parent.postMessage({type:'crab-web-set',i:+m[1],v:decodeURIComponent(m[2])},'*')}catch(e){}}
  return Promise.resolve({})};
 <\/script>`;
   $("preview").srcdoc = pageHtml.replace("</head>", shim + "</head>");
 }
 
 
-function setMode(preview) {
-  previewMode = preview;
-  applyVisibility();
-  $("modeEdit").classList.toggle("on", !preview);
-  $("modeView").classList.toggle("on", preview);
+// «Правка» on: the editing layer catches the mouse; off: the page works as on the board.
+function setEdit(on) {
+  tryMode = !on;
+  $("editMode").checked = on;
+  $("overlay").classList.toggle("off", tryMode);
 }
-function applyVisibility() {
-  $("grid").hidden = previewMode;
-  $("preview").hidden = !previewMode;
+$("editMode").onchange = (e) => setEdit(e.target.checked);
+// One narrow layout for every device: the width only shows how the page looks there.
+function setWidth(w) {
+  for (const x of document.querySelectorAll("#viewRow .width")) x.classList.toggle("on", x.dataset.w === w);
+  $("stage").style.maxWidth = w ? w + "px" : "";
+  scheduleFrames();
 }
-$("modeEdit").onclick = () => setMode(false);
-$("modeView").onclick = () => setMode(true);
+for (const btn of document.querySelectorAll("#viewRow .width")) btn.onclick = () => setWidth(btn.dataset.w);
+// ?view: the page in an outside browser, for looking only — no panels, no «Правка».
+const VIEW = new URLSearchParams(location.search).has("view");
+if (EMBED || VIEW) document.body.classList.add("embed");
+if (VIEW) { document.body.classList.add("view"); setEdit(false); }
+new ResizeObserver(scheduleFrames).observe($("stage"));
 
 $("addHost").onclick = () => act(async () => { await api("add_block", { type: "web_ui", id: "ui" }); });
 
 function renderWidgetPalette() {
   const items = Object.values(types).filter((x) => x.type.startsWith("web_") && x.type !== "web_ui")
-    .sort((a, b) => a.name.localeCompare(b.name, "ru")).map((t) => ({ key: t.type, name: t.name }));
+    .map((t) => ({ key: t.type, name: shortName(t.type) })).sort((a, b) => a.name.localeCompare(b.name, "ru"));
   buildPalette(items, (type) => addWidget(type), "Виджеты");
 }
 // Adds a widget of `type` to the current page: at cell (col, row) when given (palette drop), else at the end.

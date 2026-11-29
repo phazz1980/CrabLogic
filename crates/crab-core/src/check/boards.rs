@@ -319,3 +319,49 @@ pub(super) fn check_counters(project: &Project, chip: Option<Chip>, report: &mut
         );
     }
 }
+
+/// Blocks and expanders on the shared I2C bus must use the bus pins; a pin of their own that
+/// differs is an error. With no bus set, the board's default bus applies and nothing is checked.
+pub(super) fn check_i2c_bus(project: &Project, report: &mut Report) {
+    let bus = project.config.i2c;
+    if !bus.is_set() {
+        return;
+    }
+    let differs = |sda: i64, scl: i64| sda >= 0 && (sda, scl) != (bus.sda, bus.scl);
+    let text = format!("SDA GPIO{}, SCL GPIO{}", bus.sda, bus.scl);
+    for e in &project.logic.expanders {
+        if differs(e.sda, e.scl) {
+            report.push(
+                DiagKind::I2cBus,
+                Severity::Error,
+                None,
+                None,
+                format!(
+                    "расширитель «{}»: выводы не совпадают с шиной I2C проекта ({text})",
+                    e.id
+                ),
+            );
+        }
+    }
+    for block in project
+        .logic
+        .blocks
+        .iter()
+        .filter(|b| b.tag.is_none() && crate::project::I2C_BLOCKS.contains(&b.kind.as_str()))
+    {
+        let pin = |name: &str| match block.params.get(name) {
+            Some(ParamValue::Int(v)) => *v,
+            _ => -1,
+        };
+        if differs(pin("sda"), pin("scl")) {
+            report.block_error(
+                DiagKind::I2cBus,
+                &block.id,
+                format!(
+                    "блок «{}»: выводы не совпадают с шиной I2C проекта ({text})",
+                    block.id
+                ),
+            );
+        }
+    }
+}

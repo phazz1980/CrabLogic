@@ -248,24 +248,31 @@ fn current_folder(app: &EditorApp, selected: Option<&Selected>) -> String {
 fn toolbar(app: &EditorApp, ui: &mut Ui, selected: Option<&Selected>, actions: &mut Vec<Action>) {
     let folder = current_folder(app, selected);
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .small_button(crate::i18n::tr("+ Набор"))
-            .on_hover_text(crate::i18n::tr(
-                "Новый набор блоков: у всех его блоков одна версия",
-            ))
-            .clicked()
+        if crate::md::icon_button(
+            ui,
+            crate::icons::Icon::Library,
+            crate::i18n::tr("Новый набор блоков: у всех его блоков одна версия"),
+            true,
+            false,
+        )
+        .clicked()
         {
             actions.push(Action::NewPack);
         }
         let in_folder = !folder.is_empty();
-        if ui
-            .add_enabled(
-                in_folder,
-                egui::Button::new(crate::i18n::tr("+ Папка")).small(),
-            )
-            .on_hover_text(crate::i18n::tr("Новая папка в выбранном наборе или папке"))
-            .on_disabled_hover_text(crate::i18n::tr("Сначала выберите набор или папку"))
-            .clicked()
+        let folder_hint = if in_folder {
+            crate::i18n::tr("Новая папка в выбранном наборе или папке")
+        } else {
+            crate::i18n::tr("Сначала выберите набор или папку")
+        };
+        if crate::md::icon_button(
+            ui,
+            crate::icons::Icon::Folder,
+            folder_hint,
+            in_folder,
+            false,
+        )
+        .clicked()
         {
             actions.push(Action::Ask(Prompt {
                 target: folder.clone(),
@@ -273,14 +280,25 @@ fn toolbar(app: &EditorApp, ui: &mut Ui, selected: Option<&Selected>, actions: &
                 name: String::new(),
             }));
         }
-        if ui
-            .small_button(crate::i18n::tr("+ Блок"))
-            .on_hover_text(crate::i18n::tr("Новый блок в выбранном наборе или папке"))
-            .clicked()
+        if crate::md::icon_button(
+            ui,
+            crate::icons::Icon::New,
+            crate::i18n::tr("Новый блок в выбранном наборе или папке"),
+            true,
+            false,
+        )
+        .clicked()
         {
             actions.push(Action::NewBlock(folder.clone()));
         }
-        ui.menu_button(crate::i18n::tr("Импорт"), |ui| {
+        let import = crate::md::icon_button(
+            ui,
+            crate::icons::Icon::Download,
+            crate::i18n::tr("Импорт"),
+            true,
+            false,
+        );
+        egui::Popup::menu(&import).show(|ui| {
             if ui
                 .button(crate::i18n::tr("Набор из файла .crabblocks..."))
                 .clicked()
@@ -304,14 +322,8 @@ fn toolbar(app: &EditorApp, ui: &mut Ui, selected: Option<&Selected>, actions: &
             ),
             None => ("", ""),
         };
-        if ui
-            .add_enabled(
-                selected.is_some(),
-                egui::Button::new(crate::i18n::tr("Изменить")).small(),
-            )
-            .on_hover_text(edit_hint)
-            .clicked()
-        {
+        let any = selected.is_some();
+        if crate::md::icon_button(ui, crate::icons::Icon::Edit, edit_hint, any, false).clicked() {
             match selected {
                 Some(Selected::Block(kind)) => actions.push(Action::Open(kind.clone())),
                 Some(Selected::Folder(path)) => actions.push(Action::Ask(Prompt {
@@ -322,13 +334,7 @@ fn toolbar(app: &EditorApp, ui: &mut Ui, selected: Option<&Selected>, actions: &
                 None => {}
             }
         }
-        if ui
-            .add_enabled(
-                selected.is_some(),
-                egui::Button::new(crate::i18n::tr("Удалить")).small(),
-            )
-            .on_hover_text(delete_hint)
-            .clicked()
+        if crate::md::icon_button(ui, crate::icons::Icon::Delete, delete_hint, any, false).clicked()
         {
             match selected {
                 Some(Selected::Block(kind)) => actions.push(Action::DeleteBlock(kind.clone())),
@@ -385,11 +391,19 @@ fn folder_contents(
         if is_sel {
             text = text.strong().color(ui.visuals().selection.stroke.color);
         }
-        let resp = egui::CollapsingHeader::new(text)
-            .id_salt(("userlib_folder", sub))
-            .show(ui, |ui| {
-                folder_contents(app, ui, sub, folders, selected, actions)
-            });
+        let show = |ui: &mut Ui| {
+            egui::CollapsingHeader::new(text)
+                .id_salt(("userlib_folder", sub))
+                .show(ui, |ui| {
+                    folder_contents(app, ui, sub, folders, selected, actions)
+                })
+        };
+        // A pack (a folder at the top) is a card, like a group of the built-in library.
+        let resp = if path.is_empty() {
+            crate::md::section(ui, show)
+        } else {
+            show(ui)
+        };
         let header = resp.header_response;
         if header.clicked() || header.secondary_clicked() {
             actions.push(Action::Select(Selected::Folder(sub.to_owned())));
@@ -484,7 +498,15 @@ fn block_row(
         ui,
         Id::unique(("lib", kind.as_str())),
         DragItem::Block(kind.clone()),
-        |ui| ui.selectable_label(is_sel, text),
+        |ui| {
+            crate::md::item_row(ui, |ui| {
+                ui.horizontal(|ui| {
+                    crate::blockicon::show(ui, kind, &b.def.info.group, 20.0);
+                    let _ = ui.selectable_label(is_sel, text);
+                });
+            })
+            .response
+        },
     );
     let resp = if cpp {
         resp.on_hover_text(crate::i18n::tr(crab_codegen::CPP_BLOCK_HINT))
@@ -526,12 +548,14 @@ fn block_row(
             }
         });
         let example = b.dir.join(crab_core::blockfile::EXAMPLE_FILE).is_file();
-        if ui
-            .add_enabled(
-                example,
-                egui::Button::new(crate::i18n::tr("Открыть пример")),
-            )
-            .clicked()
+        if crate::md::button(
+            ui,
+            crate::md::Kind::Tonal,
+            None,
+            crate::i18n::tr("Открыть пример"),
+            example,
+        )
+        .clicked()
         {
             actions.push(Action::Example(kind.clone()));
         }
@@ -599,14 +623,19 @@ fn ask_name(app: &EditorApp, ctx: &egui::Context, p: &mut Prompt) -> Option<bool
         }
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(valid, egui::Button::new(crate::i18n::tr("ОК")))
-                .clicked()
+            if crate::md::button(
+                ui,
+                crate::md::Kind::Filled,
+                None,
+                crate::i18n::tr("ОК"),
+                valid,
+            )
+            .clicked()
                 || (enter && valid)
             {
                 answer = Some(true);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(false);
@@ -681,22 +710,26 @@ fn pack_form(app: &EditorApp, ctx: &egui::Context, f: &mut PackForm) -> Option<P
         }
         let ok = valid && !f.name.trim().is_empty();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(ok, egui::Button::new(crate::i18n::tr("ОК")))
+            if crate::md::button(ui, crate::md::Kind::Filled, None, crate::i18n::tr("ОК"), ok)
                 .clicked()
             {
                 answer = Some(PackAnswer::Ok);
             }
-            if ui
-                .add_enabled(ok, egui::Button::new(crate::i18n::tr("ОК и добавить блок")))
-                .on_hover_text(crate::i18n::tr(
-                    "Сохранить набор и сразу создать в нём новый блок",
-                ))
-                .clicked()
+            if crate::md::button(
+                ui,
+                crate::md::Kind::Filled,
+                None,
+                crate::i18n::tr("ОК и добавить блок"),
+                ok,
+            )
+            .on_hover_text(crate::i18n::tr(
+                "Сохранить набор и сразу создать в нём новый блок",
+            ))
+            .clicked()
             {
                 answer = Some(PackAnswer::AddBlock);
             }
-            if ui.button(crate::i18n::tr("Отмена")).clicked()
+            if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked()
                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 answer = Some(PackAnswer::Cancel);
