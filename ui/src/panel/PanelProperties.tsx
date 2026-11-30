@@ -251,7 +251,6 @@ export function PanelProperties({
     };
 
     const kind = device.kind;
-    const isCoil = kind === "contactor" || kind === "relay";
     const isAux = kind === "aux";
     const hasPoles = POLE_KINDS.includes(kind);
     const { lo, hi } = poleRange(supply);
@@ -260,7 +259,6 @@ export function PanelProperties({
     // The device this one hangs under: the one whose load it is.
     const feeder = devices.find((d) => d.load === device.id)?.id ?? device.from ?? "";
     const options = (list: PanelDeviceFull[]) => list.map((d) => ({ value: d.id, label: `−${d.id}` }));
-    const bindTags = (read?.free_tags ?? []).map((t) => ({ value: t.name, label: t.name }));
 
     return (
       <Card className="shadow-none">
@@ -412,16 +410,6 @@ export function PanelProperties({
                 onCommit={(v) => save({ series: v })}
               />
             </>
-          )}
-
-          {!isCoil && !isAux && kind !== "module" && (
-            <ChoiceField
-              label="Привязка"
-              value={device.bind}
-              emptyLabel="не привязано"
-              options={bindTags}
-              onCommit={(v) => save({ bind: v })}
-            />
           )}
 
           {kind !== "line" && kind !== "module" && !isAux && (
