@@ -29,6 +29,18 @@ import { itemIsSelected, selectionOfHit, selectionOfItem, type PanelSelection } 
 
 /** Paper margin shown around the page, where the shadow lies. */
 const MARGIN = 40;
+/**
+ * What a hit of the sheet may be, as the Shift key says: with Shift held only a free text is
+ * taken (it is the only thing moved with Shift); without it a free text and a contact table are not.
+ */
+function allowedHit(hit: PanelHit | null, shift: boolean): PanelHit | null {
+  if (!hit) return null;
+  if (shift) return hit.what === "text" ? hit : null;
+  if (hit.what === "text" || hit.what === "label") return null;
+  if (hit.what === "symbol" && hit.device.endsWith("/table")) return null;
+  return hit;
+}
+
 /** Screen pixels a pointer may move before a press counts as a drag. */
 const DRAG_SLOP = 3;
 /** Screen pixels around the pointer that a hit still counts. */
@@ -184,9 +196,11 @@ export function SheetView({
     const i = p ? hitTest(sheet.items, p.x, p.y) : null;
     if (i === null) return null;
     const item = sheet.items[i];
-    if (!shift && item.kind === "label" && item.key?.startsWith("text:")) return null;
+    const isText = item.kind === "label" && item.key?.startsWith("text:");
+    if (shift) return isText ? i : null;
+    if (isText) return null;
     // A contact table is moved with Shift only, as in the editor.
-    if (!shift && item.device?.endsWith("/table")) return null;
+    if (item.device?.endsWith("/table")) return null;
     return i;
   };
 
@@ -323,7 +337,7 @@ export function SheetView({
           if (dragRef.current !== g) return;
           // A free text takes a press only with Shift; without it the press meets what is under it.
           // A free text or a label of an element takes a press only with Shift (as in the editor).
-          g.hit = (h?.what === "text" || h?.what === "label") && !g.shift ? null : h;
+          g.hit = allowedHit(h ?? null, g.shift);
           update(g, g.last.x, g.last.y);
         },
         () => {
@@ -508,7 +522,8 @@ export function SheetView({
     e.preventDefault();
     const p = toUnitsAt(e.clientX, e.clientY);
     if (!p) return;
-    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit()), e.shiftKey).then((hit) => {
+    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit()), e.shiftKey).then((raw) => {
+      const hit = allowedHit(raw, e.shiftKey);
       if (!hit) return;
       onSelect(selectionOfHit(hit));
       const items = menuItems(hit);
@@ -520,7 +535,8 @@ export function SheetView({
   const onDoubleClick = (e: ReactMouseEvent<SVGSVGElement>) => {
     const p = toUnitsAt(e.clientX, e.clientY);
     if (!p) return;
-    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit()), e.shiftKey).then((hit) => {
+    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit()), e.shiftKey).then((raw) => {
+      const hit = allowedHit(raw, e.shiftKey);
       // An element under the double click opens its settings window.
       if (hit && hit.what !== "ref") onOpenSettings(selectionOfHit(hit));
     }, onError);
