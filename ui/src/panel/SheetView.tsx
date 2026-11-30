@@ -84,6 +84,15 @@ interface Gesture {
   shift: boolean;
 }
 
+interface Guide {
+  axis: "h" | "v";
+  /** The coordinate of the moved segment (y for a bend, x for a jog), in page units. */
+  at: number;
+  /** The extent of the segment along the other axis. */
+  from: number;
+  to: number;
+}
+
 interface Ghost {
   key: string;
   dx: number;
@@ -135,6 +144,9 @@ export function SheetView({
   const [view, setView] = useState<Box>(() => fitBox(sheet.page));
   const [hovered, setHovered] = useState<number | null>(null);
   const [ghost, setGhost] = useState<Ghost | null>(null);
+  // Where a bend (a horizontal segment, moved up and down) or a jog (a vertical one, moved left and
+  // right) of a wire will go while the press is held.
+  const [guide, setGuide] = useState<Guide | null>(null);
   const [rubber, setRubber] = useState<{ from: Point; to: Point } | null>(null);
   const [portTarget, setPortTarget] = useState<PortHit | null>(null);
   const [textAt, setTextAt] = useState<TextAt | null>(null);
@@ -210,6 +222,16 @@ export function SheetView({
       setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
     } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")) {
       setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
+    } else if (g.mode === "drag" && hit && (hit.what === "bend" || hit.what === "jog")) {
+      const wire = sheet.items.find((item) => item.kind === "wire" && item.key === hit.key);
+      if (wire) {
+        const [x, y, w, h] = wire.bbox;
+        setGuide(
+          hit.what === "bend"
+            ? { axis: "h", at: g.cur.y, from: x, to: x + w }
+            : { axis: "v", at: g.cur.x, from: y, to: y + h },
+        );
+      }
     } else if (g.mode === "drag" && hit && hit.what === "text") {
       // A free text is an item of the sheet under the key `text:<id>`, so it moves like a label.
       setGhost({ key: `text:${hit.id}`, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
@@ -352,6 +374,7 @@ export function SheetView({
     const g = dragRef.current;
     dragRef.current = null;
     setGhost(null);
+    setGuide(null);
     setRubber(null);
     setPortTarget(null);
     if (!g) return;
@@ -531,6 +554,30 @@ export function SheetView({
         )}
         {hoverItem && <Highlight item={hoverItem} ops={sheet.ops} strong={false} transform={followGhost(hoverItem)} />}
         {selectedItem && <Highlight item={selectedItem} ops={sheet.ops} strong transform={followGhost(selectedItem)} />}
+        {guide &&
+          (guide.axis === "h" ? (
+            <line
+              x1={guide.from}
+              x2={guide.to}
+              y1={guide.at}
+              y2={guide.at}
+              stroke="var(--primary)"
+              strokeWidth={1.5}
+              strokeDasharray="4 3"
+              pointerEvents="none"
+            />
+          ) : (
+            <line
+              x1={guide.at}
+              x2={guide.at}
+              y1={guide.from}
+              y2={guide.to}
+              stroke="var(--primary)"
+              strokeWidth={1.5}
+              strokeDasharray="4 3"
+              pointerEvents="none"
+            />
+          ))}
         {rubber && (
           <line
             x1={rubber.from.x}
