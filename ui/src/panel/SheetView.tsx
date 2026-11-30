@@ -225,6 +225,9 @@ export function SheetView({
       setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
     } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")) {
       setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
+    } else if (g.mode === "drag" && hit && hit.what === "bus") {
+      // A supply line moves up and down only: its guide runs across the sheet at the pointer.
+      setGuide({ axis: "h", at: g.cur.y, from: 0, to: sheet.page.w });
     } else if (g.mode === "drag" && hit && (hit.what === "bend" || hit.what === "jog")) {
       // A bend or jog belongs to a wire or to a bundle of wires (a bus): both are lines of the sheet.
       const wire = sheet.items.find((item) => (item.kind === "wire" || item.kind === "bus") && item.key === hit.key);
@@ -337,6 +340,14 @@ export function SheetView({
           if (!edit) return;
           await api.panelLayoutEdit(edit);
           onEdited(selectionOfHit(hit));
+          return;
+        }
+        case "bus": {
+          // A supply line (`bus:<sheet>:<line>`) moves up and down; its layout offset is `dy`.
+          const dy = Math.round(g.cur.y - g.start.y);
+          if (dy === 0) return;
+          await api.panelLayoutEdit({ kind: "move", key: hit.key, dx: 0, dy });
+          onEdited(undefined);
           return;
         }
         case "bend":
