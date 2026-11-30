@@ -178,8 +178,9 @@ fn panel_hit(
     x: f32,
     y: f32,
     tol: f32,
+    shift: bool,
 ) -> Result<Option<HitJson>, String> {
-    lock(&state)?.panel_hit(index, x, y, tol)
+    lock(&state)?.panel_hit(index, x, y, tol, shift)
 }
 
 /// The palette of the panel: the groups with their entries and pictures.

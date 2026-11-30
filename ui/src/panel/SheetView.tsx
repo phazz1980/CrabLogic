@@ -185,6 +185,8 @@ export function SheetView({
     if (i === null) return null;
     const item = sheet.items[i];
     if (!shift && item.kind === "label" && item.key?.startsWith("text:")) return null;
+    // A contact table is moved with Shift only, as in the editor.
+    if (!shift && item.device?.endsWith("/table")) return null;
     return i;
   };
 
@@ -281,7 +283,7 @@ export function SheetView({
         g.probing = true;
         const tol = hitTolerance(HIT_PIXELS, screenPerUnit());
         api
-          .panelHit(sheet.index, g.cur.x, g.cur.y, tol)
+          .panelHit(sheet.index, g.cur.x, g.cur.y, tol, g.shift)
           .then((h) => {
             g.probing = false;
             if (dragRef.current === g) setPortTarget(h && h.what === "port" ? h : null);
@@ -316,7 +318,7 @@ export function SheetView({
     e.currentTarget.setPointerCapture(e.pointerId);
     if (e.button === 0) {
       const tol = hitTolerance(HIT_PIXELS, g.scale);
-      api.panelHit(sheet.index, start.x, start.y, tol).then(
+      api.panelHit(sheet.index, start.x, start.y, tol, e.shiftKey).then(
         (h) => {
           if (dragRef.current !== g) return;
           // A free text takes a press only with Shift; without it the press meets what is under it.
@@ -506,7 +508,7 @@ export function SheetView({
     e.preventDefault();
     const p = toUnitsAt(e.clientX, e.clientY);
     if (!p) return;
-    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit())).then((hit) => {
+    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit()), e.shiftKey).then((hit) => {
       if (!hit) return;
       onSelect(selectionOfHit(hit));
       const items = menuItems(hit);
@@ -518,7 +520,7 @@ export function SheetView({
   const onDoubleClick = (e: ReactMouseEvent<SVGSVGElement>) => {
     const p = toUnitsAt(e.clientX, e.clientY);
     if (!p) return;
-    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit())).then((hit) => {
+    api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit()), e.shiftKey).then((hit) => {
       // An element under the double click opens its settings window.
       if (hit && hit.what !== "ref") onOpenSettings(selectionOfHit(hit));
     }, onError);

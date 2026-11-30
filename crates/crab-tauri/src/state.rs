@@ -765,13 +765,14 @@ impl AppState {
         x: f32,
         y: f32,
         tol: f32,
+        shift: bool,
     ) -> Result<Option<HitJson>, String> {
         let project = self.open_project()?;
         let doc = panel::build(project, &self.library)?;
         if index >= doc.sheets.len() {
             return Err(format!("Нет листа {index}"));
         }
-        Ok(hit_at(&doc, index, &project.panel, x, y, tol).map(panel::hit_json))
+        Ok(hit_at(&doc, index, &project.panel, x, y, tol, shift).map(panel::hit_json))
     }
 
     /// The palette of the panel, see [`panel::palette`].

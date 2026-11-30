@@ -1123,9 +1123,10 @@ export interface PanelDropArgs {
 }
 
 /** What is under a point of sheet `index`, or null. `tol` is a tolerance in page units. */
-export function panelHit(index: number, x: number, y: number, tol: number): Promise<PanelHit | null> {
+/** The element under a point of a sheet; `shift` as held: a contact table and a free text need it. */
+export function panelHit(index: number, x: number, y: number, tol: number, shift = false): Promise<PanelHit | null> {
   if (!isTauri()) return mockCall(mockPanelHit(index, x, y, tol));
-  return invoke<PanelHit | null>("panel_hit", { index, x, y, tol });
+  return invoke<PanelHit | null>("panel_hit", { index, x, y, tol, shift });
 }
 
 /** The palette of the panel: elements grouped as in the egui palette. */

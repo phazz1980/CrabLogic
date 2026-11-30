@@ -896,6 +896,7 @@ pub fn hit_at(
     x: f32,
     y: f32,
     tol: f32,
+    shift: bool,
 ) -> Option<Hit> {
     let sheet = doc.sheets.get(index)?;
     let p = (x, y);
@@ -905,10 +906,7 @@ pub fn hit_at(
             zone,
         });
     }
-    let mods = Mods {
-        shift: true,
-        ctrl: false,
-    };
+    let mods = Mods { shift, ctrl: false };
     if let Some(hit) = grab_at(sheet, Some(panel), p, tol, mods) {
         return Some(hit);
     }

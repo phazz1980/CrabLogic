@@ -37,7 +37,7 @@ fn a_symbol_centre_gives_that_symbol() {
                 continue;
             };
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            match hit_at(&doc, index, &project.panel, cx, cy, 1.0) {
+            match hit_at(&doc, index, &project.panel, cx, cy, 1.0, true) {
                 Some(Hit::Symbol {
                     device: hit_device, ..
                 }) if hit_device == *device => found += 1,
@@ -65,7 +65,7 @@ fn a_terminal_gives_the_port() {
             }
             for port in ports {
                 if let Some(Hit::Port { .. }) =
-                    hit_at(&doc, index, &project.panel, port.x, port.y, 1.0)
+                    hit_at(&doc, index, &project.panel, port.x, port.y, 1.0, true)
                 {
                     found += 1;
                 }
@@ -80,7 +80,7 @@ fn empty_paper_gives_nothing() {
     let (project, _, doc) = pump();
     for index in 0..doc.sheets.len() {
         assert_eq!(
-            hit_at(&doc, index, &project.panel, 0.5, 0.5, 1.0),
+            hit_at(&doc, index, &project.panel, 0.5, 0.5, 1.0, true),
             None,
             "sheet {index}"
         );

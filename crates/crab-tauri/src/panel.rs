@@ -669,7 +669,7 @@ mod tests {
                 continue;
             };
             found += 1;
-            match state.panel_hit(index, x, y, 1.0).expect("hit") {
+            match state.panel_hit(index, x, y, 1.0, true).expect("hit") {
                 Some(HitJson::Symbol { device: hit, .. }) => assert_eq!(hit, device),
                 // A reference or a terminal written over the symbol may take the press.
                 other => assert!(
@@ -682,7 +682,7 @@ mod tests {
             }
         }
         assert!(found > 0, "no symbol on the sheets of the pump");
-        assert_eq!(state.panel_hit(1, 0.5, 0.5, 1.0).expect("hit"), None);
+        assert_eq!(state.panel_hit(1, 0.5, 0.5, 1.0, true).expect("hit"), None);
     }
 
     #[test]
