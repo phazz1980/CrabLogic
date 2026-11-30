@@ -573,12 +573,21 @@ export function SheetView({
     ghost && item.key === ghost.key ? `translate(${ghost.dx} ${ghost.dy})` : undefined;
 
   return (
-    <div ref={rootRef} className="relative min-h-0 flex-1 overflow-hidden rounded-md bg-muted/30">
+    <div
+      ref={rootRef}
+      className="relative min-h-0 flex-1 select-none overflow-hidden rounded-md bg-muted/30"
+      style={{ userSelect: "none", WebkitUserSelect: "none" }}
+    >
       <svg
         ref={svgRef}
         viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
         preserveAspectRatio="xMidYMid meet"
-        className="size-full cursor-grab touch-none select-none"
+        className="size-full cursor-default touch-none select-none"
+        style={{ userSelect: "none", WebkitUserSelect: "none" }}
+        // The sheet handles its own drags: the browser must not start selecting text meanwhile.
+        onMouseDown={(e) => {
+          if (!e.shiftKey) e.preventDefault();
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
