@@ -214,7 +214,8 @@ export function PanelProperties({
   schemaOnly = false,
 }: PanelPropertiesProps) {
   const [read, setRead] = useState<PanelRead | null>(null);
-  const wanted = !schemaOnly && selection !== null && selection.kind !== "wire" && selection.kind !== "label";
+  // The schema settings need the supply too, so the document is read when nothing is selected.
+  const wanted = schemaOnly || (selection !== null && selection.kind !== "wire" && selection.kind !== "label");
 
   useEffect(() => {
     if (!wanted) return;

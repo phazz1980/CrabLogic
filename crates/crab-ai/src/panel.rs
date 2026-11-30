@@ -803,7 +803,9 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
         }
         "set_panel_text" => set_text(ctx, args),
         "remove_panel_device" => {
-            let id = need_id()?;
+            // A symbol of a part (`K1/coil`) removes the whole device, as in the editor.
+            let raw = need_id()?;
+            let id = crab_core::split_part(&raw).0.to_owned();
             ctx.edit(&mut |p| {
                 if p.panel.device(&id).is_none() {
                     return Err(format!("в щите нет устройства «{id}»"));
