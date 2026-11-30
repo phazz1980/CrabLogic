@@ -226,8 +226,22 @@ export function SheetView({
     } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")) {
       setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
     } else if (g.mode === "drag" && hit && hit.what === "bus") {
-      // A supply line moves up and down only: it follows the pointer vertically.
-      setGhost({ key: hit.key, dx: 0, dy: g.cur.y - g.start.y });
+      // A supply line moves up and down only: its horizontal moves to the pointer's height and its
+      // vertical parts keep their far end, changing length (as a jog does).
+      const bus = sheet.items.find((item) => item.kind === "bus" && item.key === hit.key);
+      if (bus) {
+        const ys = bus.ops.flatMap((i) => {
+          const op = sheet.ops[i];
+          return op.op === "line" ? op.points.map(([, y]) => y) : [];
+        });
+        const from = ys.reduce<number | null>(
+          (best, y) => (best === null || Math.abs(y - g.start.y) < Math.abs(best - g.start.y) ? y : best),
+          null,
+        );
+        if (from !== null) {
+          setWirePreview(moveWireLines(bus, sheet.ops, { axis: "h", from, to: from + (g.cur.y - g.start.y) }));
+        }
+      }
     } else if (g.mode === "drag" && hit && hit.what === "jog_level") {
       // A horizontal jog moves up and down: its vertical parts keep their far end and change length.
       const wire = sheet.items.find((item) => (item.kind === "wire" || item.kind === "bus") && item.key === hit.key);
