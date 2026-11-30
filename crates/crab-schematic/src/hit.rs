@@ -529,6 +529,57 @@ pub fn wire_any_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<Strin
     })
 }
 
+/// A point on a segment of a wire: a horizontal segment is a bend (it moves up and down), a vertical
+/// segment at an end of the wire is a jog (it moves left and right; a straight wire moves as a whole).
+/// The bends and jogs of [`bend_at`] and [`jog_seg_at`] are the same moves at their own handles.
+pub fn segment_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<Hit> {
+    sheet.items.iter().find_map(|item| {
+        let ItemKind::Wire { key, .. } = &item.kind else {
+            return None;
+        };
+        let points = item.ops.iter().find_map(|&i| match sheet.ops.get(i)? {
+            Op::Line { points, .. } if points.len() >= 2 => Some(points),
+            _ => None,
+        })?;
+        let n = points.len();
+        let within = |lo: f32, hi: f32, v: f32| v >= lo - tolerance && v <= hi + tolerance;
+        for i in 0..n - 1 {
+            let (a, b) = (points[i], points[i + 1]);
+            if (a.1 - b.1).abs() < 0.01
+                && (p.1 - a.1).abs() <= tolerance
+                && within(a.0.min(b.0), a.0.max(b.0), p.0)
+            {
+                return Some(Hit::Bend {
+                    key: key.clone(),
+                    y: a.1,
+                });
+            }
+            if (a.0 - b.0).abs() < 0.01
+                && (p.0 - a.0).abs() <= tolerance
+                && within(a.1.min(b.1), a.1.max(b.1), p.1)
+            {
+                if n == 2 {
+                    return Some(Hit::Jog {
+                        key: key.clone(),
+                        start: false,
+                        both: true,
+                        x: a.0,
+                    });
+                }
+                if i == 0 || i + 2 == n {
+                    return Some(Hit::Jog {
+                        key: key.clone(),
+                        start: i == 0,
+                        both: false,
+                        x: a.0,
+                    });
+                }
+            }
+        }
+        None
+    })
+}
+
 /// The supply line whose horizontal part is under a point of the page: its layout key.
 pub fn bus_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<String> {
     bus_hit(sheet, p, tolerance).map(|(index, k)| bus_key(index, k))
@@ -847,6 +898,9 @@ pub fn hit_at(
     }
     if let Some((index, k, to)) = bus_end_at(sheet, p, doc.page_size().0) {
         return Some(Hit::BusEnd { index, k, to });
+    }
+    if let Some(hit) = segment_at(sheet, p, tol) {
+        return Some(hit);
     }
     wire_any_at(sheet, p, tol).map(|key| Hit::Wire { key })
 }
