@@ -226,7 +226,8 @@ export function SheetView({
     } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")) {
       setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
     } else if (g.mode === "drag" && hit && (hit.what === "bend" || hit.what === "jog")) {
-      const wire = sheet.items.find((item) => item.kind === "wire" && item.key === hit.key);
+      // A bend or jog belongs to a wire or to a bundle of wires (a bus): both are lines of the sheet.
+      const wire = sheet.items.find((item) => (item.kind === "wire" || item.kind === "bus") && item.key === hit.key);
       if (wire) {
         setWirePreview(
           hit.what === "bend"
@@ -689,7 +690,7 @@ function Highlight({
   strong: boolean;
   transform?: string;
 }) {
-  if (item.kind !== "wire") {
+  if (item.kind !== "wire" && item.kind !== "bus") {
     return (
       <g transform={transform}>
         <Outline bbox={item.bbox} strong={strong} />
