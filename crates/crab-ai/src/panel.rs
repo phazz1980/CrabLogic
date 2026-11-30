@@ -146,6 +146,31 @@ pub fn tools() -> Vec<Tool> {
             }, "required": ["id"]}),
         },
         Tool {
+            name: "reset_panel_layout",
+            description: "Сбросить ручную раскладку листов щита: символы и провода встанут по умолчанию. Логику щита и устройства не меняет.",
+            input_schema: json!({"type": "object", "properties": {}}),
+        },
+        Tool {
+            name: "save_panel_element",
+            description: "Сохранить элемент щита в библиотеку проекта (модуль с обозначением и данными). Нужен name; id и prefix (буквенная часть обозначения, по умолчанию A) берутся, если не заданы; group — группа в палитре. Возвращает сохранённый элемент.",
+            input_schema: json!({"type": "object", "properties": {
+                "name": text("название элемента"),
+                "id": text("идентификатор элемента; без него строится из названия"),
+                "prefix": text("буквенная часть обозначения, по умолчанию A"),
+                "group": text("группа в палитре"),
+            }, "required": ["name"]}),
+        },
+        Tool {
+            name: "remove_panel_element",
+            description: "Удалить элемент щита из библиотеки проекта по id. Устройства, которые на него ссылаются, этим не удаляются.",
+            input_schema: json!({"type": "object", "properties": {"id": text("id элемента")}, "required": ["id"]}),
+        },
+        Tool {
+            name: "rename_panel_by_sheets",
+            description: "Переименовать устройства щита по обозначениям листов (как их пишет схема: Q4.1, K1/coil). Меняет имена в проекте; ручную раскладку листов переносит на новые обозначения. Возвращает число переименованных и результат проверки щита.",
+            input_schema: json!({"type": "object", "properties": {}}),
+        },
+        Tool {
             name: "set_panel_text",
             description: "Свободная надпись на листе щита (несколько строк, без поворота): без text_id — новая надпись (нужны sheet, x_mm, y_mm, text), с text_id — изменить указанные поля, remove: true — удалить. Положение — левый верхний угол первой строки в мм от левого верхнего угла листа. Надписи видны в get_panel (texts) и попадают в PDF.",
             input_schema: json!({"type": "object", "properties": {
@@ -509,6 +534,15 @@ fn apply(device: &mut Device, args: &Map<String, Value>) -> Result<(), String> {
             );
         }
     }
+    if let Some(v) = text(args, "via")? {
+        device.via = v;
+    }
+    if args.contains_key("no_pe") {
+        device.no_pe = flag(args, "no_pe")?;
+    }
+    if args.contains_key("main") {
+        device.main = flag(args, "main")?;
+    }
     Ok(())
 }
 
@@ -650,6 +684,12 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                         } else {
                             device.data.insert(key.clone(), value.clone());
                         }
+                    }
+                }
+                // One feed per panel: the main device takes the mark from the others (as the editor does).
+                if panel.devices.iter().any(|d| d.id == id && d.main) {
+                    for other in panel.devices.iter_mut().filter(|d| d.id != id) {
+                        other.main = false;
                     }
                 }
                 // The manual layout of the sheets follows the new designation.
@@ -891,15 +931,14 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                     if name.is_empty() {
                         continue;
                     }
-                    def.fields
-                        .push(crab_core::panel_element::ElementField {
-                            name: name.to_owned(),
-                            caption: f
-                                .get("caption")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                        });
+                    def.fields.push(crab_core::panel_element::ElementField {
+                        name: name.to_owned(),
+                        caption: f
+                            .get("caption")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    });
                 }
             }
             // The grid of terminals: sides, cells, kinds and names of the pins.

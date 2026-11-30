@@ -9,7 +9,7 @@ import {
 } from "react";
 import { Maximize2, Minus, Plus } from "lucide-react";
 import * as api from "@/api";
-import type { PageSize, PanelHit, PanelSheet } from "@/api";
+import type { PageSize, PanelHit, PanelSheet, SheetItem } from "@/api";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { Button } from "@/components/ui/button";
 import { deleteSelection, textPlace } from "@/panel/actions";
@@ -25,12 +25,7 @@ import {
   type Point,
 } from "@/panel/geometry";
 import { hitTest, opToSvg } from "@/panel/ops";
-import {
-  itemIsSelected,
-  selectionOfHit,
-  selectionOfItem,
-  type PanelSelection,
-} from "@/panel/selection";
+import { itemIsSelected, selectionOfHit, selectionOfItem, type PanelSelection } from "@/panel/selection";
 
 /** Paper margin shown around the page, where the shadow lies. */
 const MARGIN = 40;
@@ -85,6 +80,8 @@ interface Gesture {
   mode: "pan" | "drag" | "port" | "none" | null;
   /** A hover probe of a port is in flight. */
   probing: boolean;
+  /** Shift was held at the press: only then a free text is selected and moved. */
+  shift: boolean;
 }
 
 interface Ghost {
@@ -211,11 +208,7 @@ export function SheetView({
     if (!g.moved) return;
     if (g.mode === "pan") {
       setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
-    } else if (
-      g.mode === "drag" &&
-      hit &&
-      (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")
-    ) {
+    } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")) {
       setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
     } else if (g.mode === "port" && hit && hit.what === "port") {
       setRubber({ from: { x: hit.x, y: hit.y }, to: g.cur });
@@ -252,6 +245,7 @@ export function SheetView({
       moved: false,
       mode: e.button === 1 ? "pan" : null,
       probing: false,
+      shift: e.shiftKey,
     };
     dragRef.current = g;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -260,7 +254,8 @@ export function SheetView({
       api.panelHit(sheet.index, start.x, start.y, tol).then(
         (h) => {
           if (dragRef.current !== g) return;
-          g.hit = h;
+          // A free text takes a press only with Shift; without it the press meets what is under it.
+          g.hit = h?.what === "text" && !g.shift ? null : h;
           update(g, g.last.x, g.last.y);
         },
         () => {
@@ -482,10 +477,9 @@ export function SheetView({
       setTextAt({ at: p, left: 0, top: 0 });
       return;
     }
-    api.panelDrop({ palette_id: id, index: sheet.index, x: p.x, y: p.y }).then(
-      (res) => onEdited({ kind: "device", id: res.id }),
-      onError,
-    );
+    api
+      .panelDrop({ palette_id: id, index: sheet.index, x: p.x, y: p.y })
+      .then((res) => onEdited({ kind: "device", id: res.id }), onError);
   };
 
   const selectedIndex = sheet.items.findIndex((item) => itemIsSelected(item, selection));
@@ -495,6 +489,9 @@ export function SheetView({
   // Items under a drag are drawn together, shifted by the drag.
   const ghostItem = ghost ? sheet.items.find((item) => item.key === ghost.key) : undefined;
   const ghostOps = new Set(ghostItem?.ops ?? []);
+  // The frame of an item under the drag moves with it, not only when the press is released.
+  const followGhost = (item: SheetItem) =>
+    ghost && item.key === ghost.key ? `translate(${ghost.dx} ${ghost.dy})` : undefined;
 
   return (
     <div ref={rootRef} className="relative min-h-0 flex-1 overflow-hidden rounded-md bg-muted/30">
@@ -520,14 +517,7 @@ export function SheetView({
           </filter>
         </defs>
         {/* Paper is white in both themes, as a printed PDF is. */}
-        <rect
-          x={0}
-          y={0}
-          width={sheet.page.w}
-          height={sheet.page.h}
-          fill="#ffffff"
-          filter="url(#panel-paper-shadow)"
-        />
+        <rect x={0} y={0} width={sheet.page.w} height={sheet.page.h} fill="#ffffff" filter="url(#panel-paper-shadow)" />
         {sheet.frame.map((op, i) => renderOp(op, `f${i}`))}
         {sheet.ops.map((op, i) => (ghostOps.has(i) ? null : renderOp(op, `o${i}`)))}
         {ghost && ghostItem && (
@@ -535,8 +525,16 @@ export function SheetView({
             {ghostItem.ops.map((i) => renderOp(sheet.ops[i], `g${i}`))}
           </g>
         )}
-        {hoverItem && <Outline bbox={hoverItem.bbox} strong={false} />}
-        {selectedItem && <Outline bbox={selectedItem.bbox} strong />}
+        {hoverItem && (
+          <g transform={followGhost(hoverItem)}>
+            <Outline bbox={hoverItem.bbox} strong={false} />
+          </g>
+        )}
+        {selectedItem && (
+          <g transform={followGhost(selectedItem)}>
+            <Outline bbox={selectedItem.bbox} strong />
+          </g>
+        )}
         {rubber && (
           <line
             x1={rubber.from.x}
@@ -577,9 +575,7 @@ export function SheetView({
         />
       )}
 
-      {menu && (
-        <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />
-      )}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
 
       <div className="absolute right-2 top-2 flex gap-1 rounded-md bg-card/90 p-1 shadow-sm">
         <Button variant="ghost" size="icon-sm" aria-label="По размеру" onClick={() => setView(fitBox(sheet.page))}>

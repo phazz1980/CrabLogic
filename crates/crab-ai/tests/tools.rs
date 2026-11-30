@@ -1375,3 +1375,63 @@ fn variable_block_takes_given_point() {
     assert_eq!(c.project.layout.blocks["limit_r1"].x, 111.0);
     assert_eq!(c.project.layout.blocks["limit_r1"].y, 222.0);
 }
+
+/// The feed mark (`main`), the PE mark (`no_pe`) and the terminal a sensor goes through
+/// (`via`) are set by set_panel_device; one feed per panel: a new main takes the mark away.
+#[test]
+fn panel_marks_are_set_and_the_feed_is_one() {
+    let mut c = ctx("panel_marks");
+    let a = run(&mut c, "add_panel_device", json!({"kind": "breaker"})).unwrap();
+    let first = a["id"].as_str().unwrap().to_owned();
+    let b = run(&mut c, "add_panel_device", json!({"kind": "switch"})).unwrap();
+    let second = b["id"].as_str().unwrap().to_owned();
+    run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": first, "main": true}),
+    )
+    .unwrap();
+    assert!(c.project.panel.device(&first).unwrap().main);
+    run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": second, "main": true}),
+    )
+    .unwrap();
+    assert!(c.project.panel.device(&second).unwrap().main);
+    assert!(
+        !c.project.panel.device(&first).unwrap().main,
+        "one feed per panel"
+    );
+    run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": second, "main": false}),
+    )
+    .unwrap();
+    assert!(!c.project.panel.device(&second).unwrap().main);
+
+    // A breaker takes a bind to a tag of the project like any device does.
+    run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": first, "bind": "button"}),
+    )
+    .unwrap();
+    assert_eq!(c.project.panel.device(&first).unwrap().bind, "button");
+    let t = run(&mut c, "add_panel_device", json!({"kind": "terminal"})).unwrap();
+    let term = t["id"].as_str().unwrap().to_owned();
+    run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": term, "no_pe": true}),
+    )
+    .unwrap();
+    assert!(c.project.panel.device(&term).unwrap().no_pe);
+    assert!(run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": term, "main": "да"})
+    )
+    .is_err());
+}
