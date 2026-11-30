@@ -233,16 +233,15 @@ export function PanelProperties({
     };
   }, [wanted, revision, selection, onError]);
 
-  if (selection && selection.kind === "device" && !schemaOnly) {    const device = read?.devices?.find((d) => d.id === selection.id);
+  if (selection && selection.kind === "device" && !schemaOnly) {
+    const device = read?.devices?.find((d) => d.id === selection.id);
     if (!device) {
       return <p className="text-sm text-muted-foreground">Нет данных об устройстве {selection.id}.</p>;
     }
     const devices = read?.devices ?? [];
     const supply = read?.supply;
     const save = (args: Record<string, unknown>, next?: PanelSelection) => {
-      api
-        .runCommand("set_panel_device", { id: device.id, ...args })
-        .then(() => onEdited(next), onError);
+      api.runCommand("set_panel_device", { id: device.id, ...args }).then(() => onEdited(next), onError);
     };
     /** A real link: the feeder (or a branch), checked by the panel. */
     const connect = (fedBy: string) => {
@@ -260,8 +259,7 @@ export function PanelProperties({
       devices.filter((d) => d.id !== device.id && filter(d));
     // The device this one hangs under: the one whose load it is.
     const feeder = devices.find((d) => d.load === device.id)?.id ?? device.from ?? "";
-    const options = (list: PanelDeviceFull[]) =>
-      list.map((d) => ({ value: d.id, label: `−${d.id}` }));
+    const options = (list: PanelDeviceFull[]) => list.map((d) => ({ value: d.id, label: `−${d.id}` }));
     const bindTags = (read?.free_tags ?? []).map((t) => ({ value: t.name, label: t.name }));
 
     return (
@@ -383,9 +381,7 @@ export function PanelProperties({
                 label="Аппарат"
                 value={device.of}
                 emptyLabel="нет"
-                options={options(
-                  otherIds((d) => ["contactor", "relay", "module", "breaker", "rcd"].includes(d.kind)),
-                )}
+                options={options(otherIds((d) => ["contactor", "relay", "module", "breaker", "rcd"].includes(d.kind)))}
                 onCommit={(v) => save({ of: v })}
               />
               <Field label="Тип контакта">
@@ -435,7 +431,7 @@ export function PanelProperties({
               emptyLabel={device.free && feeder === "" ? "не подключено" : "напрямую от ввода"}
               options={options(
                 otherIds((d) =>
-                  ["breaker", "rcd", "fuse", "switch", "psu", "contactor", "relay", "terminal"].includes(
+                  ["feed", "breaker", "rcd", "fuse", "switch", "psu", "contactor", "relay", "terminal"].includes(
                     d.kind,
                   ),
                 ),
@@ -461,9 +457,7 @@ export function PanelProperties({
               className="rounded-md border border-destructive/50 px-2 py-1 text-xs text-destructive hover:bg-destructive/10"
               onClick={() => {
                 if (!window.confirm(`Удалить «${device.id}» из проекта?`)) return;
-                api
-                  .runCommand("remove_panel_device", { id: device.id })
-                  .then(() => onEdited(null), onError);
+                api.runCommand("remove_panel_device", { id: device.id }).then(() => onEdited(null), onError);
               }}
             >
               Удалить из проекта
@@ -480,9 +474,7 @@ export function PanelProperties({
       return <p className="text-sm text-muted-foreground">Нет данных о надписи {selection.id}.</p>;
     }
     const save = (args: Record<string, unknown>) => {
-      api
-        .runCommand("set_panel_text", { text_id: text.text_id, ...args })
-        .then(() => onEdited(), onError);
+      api.runCommand("set_panel_text", { text_id: text.text_id, ...args }).then(() => onEdited(), onError);
     };
     return (
       <Card className="shadow-none">
@@ -548,9 +540,7 @@ export function PanelProperties({
                 className={INPUT_CLASS}
                 value={supply ?? "ac230"}
                 onChange={(e) =>
-                  api
-                    .runCommand("set_panel_supply", { supply: e.target.value })
-                    .then(() => onEdited(), onError)
+                  api.runCommand("set_panel_supply", { supply: e.target.value }).then(() => onEdited(), onError)
                 }
               >
                 <option value="dc24">24 В постоянного</option>
@@ -564,9 +554,7 @@ export function PanelProperties({
                 className={INPUT_CLASS}
                 value={info.format.toLowerCase()}
                 onChange={(e) =>
-                  api
-                    .runCommand("set_panel_format", { format: e.target.value })
-                    .then(() => onEdited(), onError)
+                  api.runCommand("set_panel_format", { format: e.target.value }).then(() => onEdited(), onError)
                 }
               >
                 <option value="a3">A3 — 420 × 297 мм</option>
@@ -579,11 +567,7 @@ export function PanelProperties({
               <button
                 type="button"
                 className="rounded-md border border-input px-2 py-1 text-[11px] hover:bg-accent/60"
-                onClick={() =>
-                  api
-                    .runCommand("rename_panel_by_sheets", {})
-                    .then(() => onEdited(), onError)
-                }
+                onClick={() => api.runCommand("rename_panel_by_sheets", {}).then(() => onEdited(), onError)}
                 title="Дать устройствам обозначения с номером листа: K17.1, Q2.1…"
               >
                 Обозначения по листам
@@ -593,9 +577,7 @@ export function PanelProperties({
                 className="rounded-md border border-input px-2 py-1 text-[11px] hover:bg-accent/60"
                 onClick={() => {
                   if (!window.confirm("Вернуть все символы и провода на автоматические места?")) return;
-                  api
-                    .runCommand("reset_panel_layout", {})
-                    .then(() => onEdited(), onError);
+                  api.runCommand("reset_panel_layout", {}).then(() => onEdited(), onError);
                 }}
                 title="Вернуть все символы и провода на автоматические места"
               >
