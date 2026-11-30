@@ -693,7 +693,10 @@ pub enum PanelSheetEdit {
 impl AppState {
     /// Gives a panel with no drawing sheets its first free sheet (`Схема 1`). One undo step.
     pub fn ensure_free_sheet(&mut self) -> Result<(), String> {
-        if !panel::build(self.open_project()?, &self.library)?.sheets.is_empty() {
+        if !panel::build(self.open_project()?, &self.library)?
+            .sheets
+            .is_empty()
+        {
             return Ok(());
         }
         self.edit_project(|project| {
@@ -785,7 +788,10 @@ impl AppState {
         y: f32,
     ) -> Result<String, String> {
         // A panel with no sheets gets a first free sheet, so a palette element can be dropped.
-        if panel::build(self.open_project()?, &self.library)?.sheets.is_empty() {
+        if panel::build(self.open_project()?, &self.library)?
+            .sheets
+            .is_empty()
+        {
             self.ensure_free_sheet()?;
         }
         let (doc, elements, entry) = {
