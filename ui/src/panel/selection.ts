@@ -37,7 +37,11 @@ export function selectionOfItem(item: SheetItem): PanelSelection {
     return { kind: "device", id: item.device };
   }
   if (item.kind === "wire" && item.key) return { kind: "wire", key: item.key };
-  if (item.kind === "label" && item.key) return { kind: "label", key: item.key };
+  if (item.kind === "label" && item.key) {
+    // A free text is a label under the key `text:<id>`: it is selected as a text.
+    const id = /^text:(\d+)$/.exec(item.key);
+    return id ? { kind: "text", id: Number(id[1]) } : { kind: "label", key: item.key };
+  }
   return null;
 }
 

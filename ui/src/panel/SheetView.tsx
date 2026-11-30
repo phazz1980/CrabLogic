@@ -210,6 +210,9 @@ export function SheetView({
       setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
     } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")) {
       setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
+    } else if (g.mode === "drag" && hit && hit.what === "text") {
+      // A free text is an item of the sheet under the key `text:<id>`, so it moves like a label.
+      setGhost({ key: `text:${hit.id}`, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
     } else if (g.mode === "port" && hit && hit.what === "port") {
       setRubber({ from: { x: hit.x, y: hit.y }, to: g.cur });
       if (!g.probing) {
