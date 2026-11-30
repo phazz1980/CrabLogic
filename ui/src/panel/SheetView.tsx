@@ -258,7 +258,8 @@ export function SheetView({
         (h) => {
           if (dragRef.current !== g) return;
           // A free text takes a press only with Shift; without it the press meets what is under it.
-          g.hit = h?.what === "text" && !g.shift ? null : h;
+          // A free text or a label of an element takes a press only with Shift (as in the editor).
+          g.hit = (h?.what === "text" || h?.what === "label") && !g.shift ? null : h;
           update(g, g.last.x, g.last.y);
         },
         () => {
@@ -528,16 +529,8 @@ export function SheetView({
             {ghostItem.ops.map((i) => renderOp(sheet.ops[i], `g${i}`))}
           </g>
         )}
-        {hoverItem && (
-          <g transform={followGhost(hoverItem)}>
-            <Outline bbox={hoverItem.bbox} strong={false} />
-          </g>
-        )}
-        {selectedItem && (
-          <g transform={followGhost(selectedItem)}>
-            <Outline bbox={selectedItem.bbox} strong />
-          </g>
-        )}
+        {hoverItem && <Highlight item={hoverItem} ops={sheet.ops} strong={false} transform={followGhost(hoverItem)} />}
+        {selectedItem && <Highlight item={selectedItem} ops={sheet.ops} strong transform={followGhost(selectedItem)} />}
         {rubber && (
           <line
             x1={rubber.from.x}
@@ -598,6 +591,51 @@ export function SheetView({
 function renderOp(op: PanelSheet["ops"][number], key: string) {
   const shape = opToSvg(op);
   return createElement(shape.tag, { key, ...shape.props }, shape.text);
+}
+
+/**
+ * Highlight of an item: a wire is lit along its own lines (a box over the whole wire would cover
+ * the other drawing); other items get the outline of their box.
+ */
+function Highlight({
+  item,
+  ops,
+  strong,
+  transform,
+}: {
+  item: SheetItem;
+  ops: PanelSheet["ops"];
+  strong: boolean;
+  transform?: string;
+}) {
+  if (item.kind !== "wire") {
+    return (
+      <g transform={transform}>
+        <Outline bbox={item.bbox} strong={strong} />
+      </g>
+    );
+  }
+  return (
+    <g pointerEvents="none">
+      {item.ops.map((i) => {
+        const op = ops[i];
+        if (op.op !== "line") return null;
+        return (
+          <polyline
+            key={i}
+            points={op.points.map(([x, y]) => `${x},${y}`).join(" ")}
+            fill="none"
+            stroke="var(--primary)"
+            strokeWidth={strong ? 4 : 3}
+            strokeOpacity={strong ? 0.6 : 0.35}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            pointerEvents="none"
+          />
+        );
+      })}
+    </g>
+  );
 }
 
 /** Translucent primary outline over an item's bbox; strong for the selected one. */
