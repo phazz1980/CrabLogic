@@ -223,7 +223,7 @@ export function SheetView({
     if (!g.moved) return;
     if (g.mode === "pan") {
       setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
-    } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")) {
+    } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label")) {
       setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
     } else if (g.mode === "drag" && hit && hit.what === "bus") {
       // A supply line moves up and down only: its horizontal moves to the pointer's height and its
