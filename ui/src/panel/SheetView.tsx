@@ -177,9 +177,15 @@ export function SheetView({
 
   const screenPerUnit = (): number => svgRef.current?.getScreenCTM()?.a ?? 1;
 
-  const localItemAt = (clientX: number, clientY: number): number | null => {
+  // The item under the pointer, for the hover outline. A free text is outlined only with Shift held:
+  // without it the outline would sit in the way of moving the elements under it.
+  const localItemAt = (clientX: number, clientY: number, shift: boolean): number | null => {
     const p = toUnitsAt(clientX, clientY);
-    return p ? hitTest(sheet.items, p.x, p.y) : null;
+    const i = p ? hitTest(sheet.items, p.x, p.y) : null;
+    if (i === null) return null;
+    const item = sheet.items[i];
+    if (!shift && item.kind === "label" && item.key?.startsWith("text:")) return null;
+    return i;
   };
 
   // Wheel zooms around the cursor; a native listener, so the page does not scroll.
@@ -330,7 +336,7 @@ export function SheetView({
   const onPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
     const g = dragRef.current;
     if (!g) {
-      setHovered(localItemAt(e.clientX, e.clientY));
+      setHovered(localItemAt(e.clientX, e.clientY, e.shiftKey));
       return;
     }
     update(g, e.clientX, e.clientY);
@@ -340,7 +346,7 @@ export function SheetView({
   const click = (g: Gesture, clientX: number, clientY: number) => {
     const hit = g.hit;
     if (hit === undefined) {
-      const i = localItemAt(clientX, clientY);
+      const i = localItemAt(clientX, clientY, g.shift);
       const item = i === null ? undefined : sheet.items[i];
       onSelect(item ? selectionOfItem(item) : null);
       return;
