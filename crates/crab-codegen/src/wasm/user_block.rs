@@ -362,13 +362,13 @@ impl Emitter<'_, '_> {
         let cells_out = self.alloc_aligned(cell * n_out.max(1), cell);
         // Constant parameters are in their cells from the start (a data segment), so the
         // driver's `init` already sees its pins and address.
-        for i in 0..def.params.len() {
-            if def.params[i].kind == ParamKind::Text {
+        for (i, p) in def.params.iter().enumerate() {
+            if p.kind == ParamKind::Text {
                 continue;
             }
             if let Ok(v) = self.const_param(inst, i) {
                 let at = cells_param + cell * i as u32;
-                let bytes = if def.params[i].kind == ParamKind::Float {
+                let bytes = if p.kind == ParamKind::Float {
                     (v as f32).to_le_bytes().to_vec()
                 } else {
                     (v as i32).to_le_bytes().to_vec()
@@ -414,21 +414,21 @@ impl Emitter<'_, '_> {
         }
 
         // Inputs and parameters go to their cells every step (a parameter may come from a tag).
-        for i in 0..def.inputs.len() {
-            if def.inputs[i].ty == SignalType::String {
+        for (i, p) in def.inputs.iter().enumerate() {
+            if p.ty == SignalType::String {
                 continue;
             }
             self.c_i((cells_in + cell * i as u32) as i32);
             let ty = self.input(inst, i);
             self.store_cell(ty);
         }
-        for i in 0..def.params.len() {
-            if def.params[i].kind == ParamKind::Text {
+        for (i, p) in def.params.iter().enumerate() {
+            if p.kind == ParamKind::Text {
                 continue;
             }
             self.c_i((cells_param + cell * i as u32) as i32);
             let ty = self.param(inst, i);
-            let want = Ty::of_kind(def.params[i].kind);
+            let want = Ty::of_kind(p.kind);
             self.coerce(ty, want);
             self.store_cell(want);
         }
