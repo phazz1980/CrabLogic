@@ -226,8 +226,8 @@ export function SheetView({
     } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")) {
       setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
     } else if (g.mode === "drag" && hit && hit.what === "bus") {
-      // A supply line moves up and down only: its guide runs across the sheet at the pointer.
-      setGuide({ axis: "h", at: g.cur.y, from: 0, to: sheet.page.w });
+      // A supply line moves up and down only: it follows the pointer vertically.
+      setGhost({ key: hit.key, dx: 0, dy: g.cur.y - g.start.y });
     } else if (g.mode === "drag" && hit && (hit.what === "bend" || hit.what === "jog")) {
       // A bend or jog belongs to a wire or to a bundle of wires (a bus): both are lines of the sheet.
       const wire = sheet.items.find((item) => (item.kind === "wire" || item.kind === "bus") && item.key === hit.key);

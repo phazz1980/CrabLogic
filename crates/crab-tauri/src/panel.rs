@@ -308,7 +308,11 @@ fn item_json(item: &Item, ops: &[Op]) -> ItemJson {
             json.kind = "label";
             json.key = Some(key.clone());
         }
-        ItemKind::Bus { .. } => json.kind = "bus",
+        ItemKind::Bus { index, k } => {
+            json.kind = "bus";
+            // The layout key the line moves by, as the hit reports it (`bus:<sheet>:<line>`).
+            json.key = Some(crab_core::panel_layout::bus_key(*index, *k));
+        }
         ItemKind::LineRow { device } => {
             json.kind = "line_row";
             json.device = Some(device.clone());
