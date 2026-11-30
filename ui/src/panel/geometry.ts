@@ -63,6 +63,7 @@ export function isDragHit(hit: PanelHit): boolean {
     hit.what === "symbol" ||
     hit.what === "label" ||
     hit.what === "bend" ||
+    hit.what === "jog_level" ||
     hit.what === "jog" ||
     hit.what === "text" ||
     hit.what === "bus"

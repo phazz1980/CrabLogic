@@ -612,7 +612,11 @@ fn draw_stub(
                 .from
                 .or(jogs.to)
                 .filter(|x| (rail.from..=rail.to).contains(x));
-            let jogs = crab_core::WireJogs { from: x, to: None };
+            let jogs = crab_core::WireJogs {
+                from: x,
+                to: None,
+                ..Default::default()
+            };
             let to = (x.unwrap_or(point.0), rail.y);
             let moved = x.is_some_and(|x| (x - point.0).abs() > 0.01);
             // The line may be above or below the terminal.

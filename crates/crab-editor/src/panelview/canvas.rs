@@ -423,7 +423,9 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                     key, start, both, ..
                 } => Some(Drag::Jog { key, start, both }),
                 // Picks: they do not start a drag.
-                Hit::Wire { .. } | Hit::BusEnd { .. } | Hit::Ref { .. } => None,
+                Hit::Wire { .. } | Hit::BusEnd { .. } | Hit::Ref { .. } | Hit::JogLevel { .. } => {
+                    None
+                }
             }
         });
     }

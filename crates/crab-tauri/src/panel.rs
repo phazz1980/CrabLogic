@@ -393,6 +393,11 @@ pub enum HitJson {
         key: String,
         y: f32,
     },
+    JogLevel {
+        key: String,
+        start: bool,
+        y: f32,
+    },
     Jog {
         key: String,
         start: bool,
@@ -439,6 +444,7 @@ pub fn hit_json(hit: Hit) -> HitJson {
     match hit {
         Hit::Port { device, port, x, y } => HitJson::Port { device, port, x, y },
         Hit::Bend { key, y } => HitJson::Bend { key, y },
+        Hit::JogLevel { key, start, y } => HitJson::JogLevel { key, start, y },
         Hit::Jog {
             key,
             start,

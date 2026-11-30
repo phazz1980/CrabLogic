@@ -39,7 +39,9 @@ pub fn with_jogs(
     };
     let level = p1.1;
     let sign = |down: bool| if down { 1.0 } else { -1.0 };
-    let (ja, jb) = (a.1 + JOG * sign(down_a), b.1 + JOG * sign(down_b));
+    // A jog stands JOG below (or above) its terminal, unless the user moved it up or down by hand.
+    let ja = jogs.level_from.unwrap_or(a.1 + JOG * sign(down_a));
+    let jb = jogs.level_to.unwrap_or(b.1 + JOG * sign(down_b));
     // A jog needs room between the terminal and the level.
     let fits = |j: f32, end: f32| (level - end).abs() > JOG * 1.5 && (level - j) * (j - end) >= 0.0;
     let mut out = vec![a];
@@ -125,6 +127,7 @@ mod tests {
         let jogs = crab_core::WireJogs {
             from: Some(60.0),
             to: None,
+            ..Default::default()
         };
         let r = drop_with((100.0, 10.0), (140.0, 93.0), Some(50.0), 0.0, jogs);
         assert_eq!(
@@ -143,6 +146,7 @@ mod tests {
         let both = crab_core::WireJogs {
             from: Some(60.0),
             to: Some(180.0),
+            ..Default::default()
         };
         let r = drop_with((100.0, 10.0), (140.0, 93.0), Some(50.0), 0.0, both);
         assert_eq!(r.points.len(), 8);
@@ -158,6 +162,7 @@ mod tests {
         let jogs = crab_core::WireJogs {
             from: None,
             to: Some(130.0),
+            ..Default::default()
         };
         let r = drop_with((100.0, 10.0), (100.0, 110.0), None, 0.0, jogs);
         assert!(r.points.len() > 2);

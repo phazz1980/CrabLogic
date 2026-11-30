@@ -1081,6 +1081,7 @@ export function panelSheet(index: number): Promise<PanelSheet> {
 export type PanelHit =
   | { what: "port"; device: string; port: string; x: number; y: number }
   | { what: "bend"; key: string; y: number }
+  | { what: "jog_level"; key: string; start: boolean; y: number }
   | { what: "jog"; key: string; start: number; both: boolean; x: number }
   | { what: "label"; key: string }
   | { what: "text"; id: number }
@@ -1095,6 +1096,7 @@ export type PanelHit =
 export type PanelLayoutEdit =
   | { kind: "move"; key: string; dx: number; dy: number }
   | { kind: "bend"; key: string; y: number }
+  | { kind: "jog_level"; key: string; start: boolean; y: number }
   | { kind: "jog"; key: string; start: number; both: boolean; x: number }
   | { kind: "reset"; key: string };
 

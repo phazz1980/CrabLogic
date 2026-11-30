@@ -228,6 +228,14 @@ export function SheetView({
     } else if (g.mode === "drag" && hit && hit.what === "bus") {
       // A supply line moves up and down only: it follows the pointer vertically.
       setGhost({ key: hit.key, dx: 0, dy: g.cur.y - g.start.y });
+    } else if (g.mode === "drag" && hit && hit.what === "jog_level") {
+      // A horizontal jog moves up and down: its vertical parts keep their far end and change length.
+      const wire = sheet.items.find((item) => (item.kind === "wire" || item.kind === "bus") && item.key === hit.key);
+      if (wire) {
+        setWirePreview(moveWireLines(wire, sheet.ops, { axis: "h", from: hit.y, to: g.cur.y }));
+        const [x, , w] = wire.bbox;
+        setGuide({ axis: "h", at: g.cur.y, from: x, to: x + w });
+      }
     } else if (g.mode === "drag" && hit && (hit.what === "bend" || hit.what === "jog")) {
       // A bend or jog belongs to a wire or to a bundle of wires (a bus): both are lines of the sheet.
       const wire = sheet.items.find((item) => (item.kind === "wire" || item.kind === "bus") && item.key === hit.key);
@@ -350,6 +358,15 @@ export function SheetView({
           onEdited(undefined);
           return;
         }
+        case "jog_level":
+          await api.panelLayoutEdit({
+            kind: "jog_level",
+            key: hit.key,
+            start: hit.start,
+            y: Math.round(g.cur.y),
+          });
+          onEdited(undefined);
+          return;
         case "bend":
           await api.panelLayoutEdit({ kind: "bend", key: hit.key, y: Math.round(g.cur.y) });
           onEdited(selectionOfHit(hit));

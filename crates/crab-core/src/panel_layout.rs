@@ -248,6 +248,12 @@ pub struct WireShape {
     /// The same at the end of the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_to: Option<f32>,
+    /// Height of the short horizontal jog at the start of the wire, moved up and down by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jog_y_from: Option<f32>,
+    /// The same at the end of the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jog_y_to: Option<f32>,
 }
 
 /// The vertical segments of a wire moved sideways by hand.
@@ -255,6 +261,9 @@ pub struct WireShape {
 pub struct WireJogs {
     pub from: Option<f32>,
     pub to: Option<f32>,
+    /// Height of the horizontal jog at the start and at the end, if moved by hand.
+    pub level_from: Option<f32>,
+    pub level_to: Option<f32>,
 }
 
 /// Key of a device symbol on a view: `"<view>:<device id>"`. The view name must not contain
@@ -561,6 +570,8 @@ impl PanelLayout {
             broken: false,
             x_from: None,
             x_to: None,
+            jog_y_from: None,
+            jog_y_to: None,
         });
         change(w);
         if w.bend.is_none() && !w.broken && w.x_from.is_none() && w.x_to.is_none() {
@@ -580,6 +591,8 @@ impl PanelLayout {
             .map_or_else(WireJogs::default, |w| WireJogs {
                 from: w.x_from,
                 to: w.x_to,
+                level_from: w.jog_y_from,
+                level_to: w.jog_y_to,
             })
     }
 
@@ -592,6 +605,19 @@ impl PanelLayout {
                 w.x_from = x;
             } else {
                 w.x_to = x;
+            }
+        });
+    }
+
+    /// Moves the horizontal jog at the start (`at_start`) or at the end of the wire to height `y`,
+    /// snapped to the grid; `None` puts it back.
+    pub fn set_jog_level(&mut self, key: &str, at_start: bool, y: Option<f32>) {
+        let y = y.map(snap);
+        self.shape(key, |w| {
+            if at_start {
+                w.jog_y_from = y;
+            } else {
+                w.jog_y_to = y;
             }
         });
     }

@@ -540,7 +540,7 @@ export function mockPanelLayoutEdit(edit: PanelLayoutEdit): { ok: true } {
   if (!p) throw new Error(`На листах нет элемента «${edit.key}»`);
   if (edit.kind === "reset") {
     p.shift = { x: 0, y: 0 };
-  } else {
+  } else if (edit.kind === "move") {
     // Page units, like the backend.
     p.shift = { x: p.shift.x + edit.dx, y: p.shift.y + edit.dy };
   }

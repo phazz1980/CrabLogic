@@ -679,6 +679,8 @@ pub enum PanelEdit {
         both: bool,
         x: f32,
     },
+    /// The horizontal jog at the start (`start`) or at the end of the wire `key` moved to height `y`.
+    JogLevel { key: String, start: bool, y: f32 },
     /// The automatic place of `key` is back: its offset, its bend and its jogs.
     Reset { key: String },
 }
@@ -827,6 +829,9 @@ impl AppState {
                     layout.set_shift(key, x, y);
                 }
                 PanelEdit::Bend { key, y } => layout.set_bend(key, Some(*y)),
+                PanelEdit::JogLevel { key, start, y } => {
+                    layout.set_jog_level(key, *start, Some(*y))
+                }
                 PanelEdit::Jog {
                     key,
                     start,

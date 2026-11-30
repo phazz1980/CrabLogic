@@ -101,6 +101,9 @@ pub enum Hit {
     },
     /// The middle segment of a wire, at the height `y`.
     Bend { key: String, y: f32 },
+    /// The horizontal jog at the start (`start`) or at the end of a wire, at the height `y`: it
+    /// moves up and down by hand.
+    JogLevel { key: String, start: bool, y: f32 },
     /// The vertical segment at one end of a wire (`start`), or both ends (`both`), at `x`.
     Jog {
         key: String,
@@ -543,12 +546,25 @@ pub fn segment_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<Hit> {
         })?;
         let n = points.len();
         let within = |lo: f32, hi: f32, v: f32| v >= lo - tolerance && v <= hi + tolerance;
+        // A jog stands one JOG from its terminal: a route of six or more points with a jog at an end
+        // has its horizontal jog as the first segment (start) or as the third from the end (end).
+        let jog_start =
+            n >= 6 && ((points[1].1 - points[0].1).abs() - crate::route::JOG).abs() < 0.01;
+        let jog_end =
+            n >= 6 && ((points[n - 1].1 - points[n - 2].1).abs() - crate::route::JOG).abs() < 0.01;
         for i in 0..n - 1 {
             let (a, b) = (points[i], points[i + 1]);
             if (a.1 - b.1).abs() < 0.01
                 && (p.1 - a.1).abs() <= tolerance
                 && within(a.0.min(b.0), a.0.max(b.0), p.0)
             {
+                if (jog_start && i == 1) || (jog_end && i + 3 == n - 1) {
+                    return Some(Hit::JogLevel {
+                        key: key.clone(),
+                        start: jog_start && i == 1,
+                        y: a.1,
+                    });
+                }
                 return Some(Hit::Bend {
                     key: key.clone(),
                     y: a.1,
