@@ -1,7 +1,9 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import * as api from "@/api";
-import type { BlockInfo, ParamInfo } from "@/api";
+import type { BlockInfo, I2cTree, ParamInfo } from "@/api";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { I2cDialog } from "@/components/I2cDialog";
 import { cn } from "@/lib/utils";
 import { durationMs, durationParts, durationText, joinParts } from "@/logic/duration";
 
@@ -191,10 +193,12 @@ function TextField({ param, onCommit }: { param: ParamInfo; onCommit: (v: string
  */
 export function ParamField({
   param,
+  blockKind,
   onCommit,
   stacked = false,
 }: {
   param: ParamInfo;
+  blockKind?: string;
   onCommit: (v: unknown) => void;
   stacked?: boolean;
 }) {
@@ -218,27 +222,40 @@ export function ParamField({
     );
   } else if (param.pins) {
     const chosen = param.pins.find((c) => c.gpio === param.value);
-    // A taken pin can still be chosen (two blocks on purpose), but it is orange and warned about.
-    control = (
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <select
-          aria-label={param.label}
-          className={cn(INPUT_CLASS, chosen && !chosen.free && "text-(--md-warning)")}
-          value={String(param.value)}
-          onChange={(e) => onCommit(Number(e.target.value))}
-        >
-          {!chosen && <option value={String(param.value)}>GPIO{String(param.value)} — нет на плате</option>}
-          {param.pins.map((c) => (
-            <option key={c.gpio} value={c.gpio} className={c.free ? "text-foreground" : "text-(--md-warning)"}>
-              {c.text}
-            </option>
-          ))}
-        </select>
-        {chosen && !chosen.free && (
-          <span className="text-[11px] text-(--md-warning)">⚠ Вывод уже занят другим блоком.</span>
-        )}
-      </div>
-    );
+    const isDisplay = blockKind === "oled" || blockKind === "lcd";
+    if (isDisplay) {
+      control = (
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-xs text-foreground">
+            {param.value === -1 || param.value === undefined
+              ? "не используется"
+              : `GPIO${String(param.value)}`}
+          </span>
+        </div>
+      );
+    } else {
+      // A taken pin can still be chosen (two blocks on purpose), but it is orange and warned about.
+      control = (
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <select
+            aria-label={param.label}
+            className={cn(INPUT_CLASS, chosen && !chosen.free && "text-(--md-warning)")}
+            value={String(param.value)}
+            onChange={(e) => onCommit(Number(e.target.value))}
+          >
+            {!chosen && <option value={String(param.value)}>GPIO{String(param.value)} — нет на плате</option>}
+            {param.pins.map((c) => (
+              <option key={c.gpio} value={c.gpio} className={c.free ? "text-foreground" : "text-(--md-warning)"}>
+                {c.text}
+              </option>
+            ))}
+          </select>
+          {chosen && !chosen.free && (
+            <span className="text-[11px] text-(--md-warning)">⚠ Вывод уже занят другим блоком.</span>
+          )}
+        </div>
+      );
+    }
   } else if (param.kind === "bool") {
     control = <BoolField value={param.value === true} onCommit={onCommit} />;
   } else if (param.kind === "int" || param.kind === "float" || param.kind === "pin") {
@@ -280,9 +297,31 @@ export interface PropertiesPanelProps {
 }
 
 /** Properties of the selected block: its name, description and parameters. */
+/** Blocks that stand on the project's shared I²C bus: their pins come from it, not from the block. */
+const I2C_KINDS = ["lcd", "oled", "pcf8574_in", "pcf8574_out"];
+
 export function PropertiesPanel({ blockId, revision, onEdited, onError }: PropertiesPanelProps) {
   const [info, setInfo] = useState<BlockInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [bus, setBus] = useState<I2cTree | null>(null);
+  const [busOpen, setBusOpen] = useState(false);
+  const onBus = info !== null && I2C_KINDS.includes(info.kind);
+
+  useEffect(() => {
+    if (!onBus) return;
+    let cancelled = false;
+    api
+      .projectTree()
+      .then((t) => {
+        if (!cancelled) setBus(t.i2c);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) onError(e);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onBus, revision, onError]);
 
   useEffect(() => {
     if (!blockId) {
@@ -345,6 +384,35 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
 
   return (
     <div className="space-y-1.5">
+      {onBus && bus && (
+        <Card className="shadow-none">
+          <CardContent className="flex items-center justify-between gap-2 p-1.5 text-xs">
+            <span className="min-w-0 truncate">
+              {bus.set
+                ? `Шина I²C: SDA GPIO${bus.sda} · SCL GPIO${bus.scl}`
+                : bus.sda >= 0
+                  ? `Шина I²C платы по умолчанию: SDA GPIO${bus.sda} · SCL GPIO${bus.scl}`
+                  : "Шина I²C не задана"}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-6 shrink-0"
+              onClick={() => setBusOpen(true)}
+              title="Настроить шину…"
+            >
+              <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12.5 3H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6.5" />
+                <path d="M15 7v3" />
+                <path d="M15 14v3" />
+                <path d="M20 7v3" />
+                <path d="M20 14v3" />
+              </svg>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
       <Card className="shadow-none">
         <CardHeader className="flex-row items-baseline gap-2 space-y-0 px-2.5 py-1.5">
           <CardTitle className="truncate text-sm">{info.name}</CardTitle>
@@ -361,11 +429,17 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
             <div className="px-1 text-xs text-muted-foreground">У блока нет параметров.</div>
           ) : (
             info.params.map((p) => (
-              <ParamField key={`${p.name}:${revision}`} param={p} onCommit={(v) => void setParam(p.name, v)} />
+              <ParamField
+                key={`${p.name}:${revision}`}
+                param={p}
+                blockKind={info.kind}
+                onCommit={(v) => void setParam(p.name, v)}
+              />
             ))
           )}
         </CardContent>
       </Card>
+      {busOpen && bus && <I2cDialog bus={bus} onClose={() => setBusOpen(false)} onSaved={onEdited} />}
     </div>
   );
 }

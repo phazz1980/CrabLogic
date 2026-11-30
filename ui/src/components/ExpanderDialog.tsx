@@ -125,8 +125,28 @@ export function ExpanderDialog({ expander, bus, onClose, onSaved }: ExpanderDial
                     ? `Шина I²C платы по умолчанию: SDA GPIO${bus.sda} · SCL GPIO${bus.scl}`
                     : "Шина I²C не задана"}
               </span>
-              <Button type="button" variant="outline" size="sm" onClick={() => setBusOpen(true)}>
-                Настроить шину…
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-6 shrink-0"
+                onClick={() => setBusOpen(true)}
+                title="Редактировать шину I²C"
+                aria-label="Редактировать шину I²C"
+              >
+                <svg
+                  className="size-4"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M12.5 3H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6.5" />
+                  <path d="m15 5 4 4" />
+                  <path d="m14 19 5-5 2 2-5 5-3 1z" />
+                </svg>
               </Button>
             </div>
             <label className="flex flex-col gap-1">

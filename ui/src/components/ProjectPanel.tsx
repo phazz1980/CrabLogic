@@ -8,6 +8,7 @@ import type {
   IoPoint,
   LibraryItem,
   ProjectBlockItem,
+  PanelSheets,
   StructItem,
   Tree,
   VariableInfo,
@@ -34,7 +35,8 @@ import {
 } from "@/components/BusesTree";
 import { VariableDialog } from "@/components/VariableDialog";
 import type { Mode } from "@/components/NavRail";
-import { PanelPalette } from "@/panel/PanelPalette";
+import type { PanelSelection } from "@/panel/selection";
+import { PanelProperties } from "@/panel/PanelProperties";
 import { WebPagePanel } from "@/components/WebPagePanel";
 import { DisplaySettings } from "@/components/ScreensPanels";
 import { designerView, onDesignerView, sendToDesigner } from "@/components/designerLink";
@@ -208,33 +210,17 @@ export interface ProjectPanelProps {
   onNotice: (text: string) => void;
   onError: (e: unknown) => void;
   /** Selects a device of the panel (and finds it on the sheet, when it is there). */
-  onFindDevice: (id: string) => void;
   /** Changes after every edit (the settings of the web page are read again). */
   revision: number;
+  panelSelection: PanelSelection;
+  onPanelEdited: (next?: PanelSelection) => void;
+  /** The panel document (format, language, errors) for «Свойства схемы». */
+  panelInfo: PanelSheets | null;
   /** The view switcher (Логика, Щит…): it hides together with the panel. */
   rail: ReactNode;
   /** Docked (true) or collapsed to a strip that opens as an overlay (false). */
   pinned: boolean;
   onPinnedChange: (pinned: boolean) => void;
-}
-
-/** A device of the panel: a click finds it on the sheet. */
-function DeviceRow({ name, detail, onClick }: { name: string; detail: string; onClick: () => void }) {
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      title="Щелчок — найти на листе"
-      onClick={onClick}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") onClick();
-      }}
-      className="flex cursor-default items-center justify-between gap-2 rounded-md px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <span className="min-w-0 truncate">{name}</span>
-      <span className="shrink-0 text-[11px] text-muted-foreground">{detail}</span>
-    </div>
-  );
 }
 
 /** Left panel: in the panel view the palette and the device list, in the logic view the tree. */
@@ -248,8 +234,10 @@ export function ProjectPanel({
   onReload,
   onNotice,
   onError,
-  onFindDevice,
   revision,
+  panelSelection,
+  onPanelEdited,
+  panelInfo,
   rail,
   pinned,
   onPinnedChange,
@@ -730,7 +718,24 @@ export function ProjectPanel({
           </div>
         )}
 
-        {mode === "panel" && <PanelPalette />}
+        {mode === "panel" && (
+          <>
+            <PanelProperties
+              info={panelInfo}
+              selection={null}
+              revision={revision}
+              onEdited={onPanelEdited}
+              onError={onError}
+              schemaOnly
+            />
+            {panelSelection && (
+              <p className="px-1 text-xs text-muted-foreground">
+                Настройки элемента открыты в отдельном окне.
+              </p>
+            )}
+          </>
+        )}
+
         {mode === "web" && <WebPagePanel revision={revision} onEdited={onReload} onError={onError} />}
         {mode === "screens" && tree && (
           <DisplaysFolder
@@ -796,13 +801,6 @@ export function ProjectPanel({
               ))}
             </Group>
 
-            {mode === "panel" && (
-              <Section title="Устройства щита" count={tree.panel_devices.length}>
-                {tree.panel_devices.map((d) => (
-                  <DeviceRow key={d.id} name={d.id} detail={d.kind} onClick={() => onFindDevice(d.id)} />
-                ))}
-              </Section>
-            )}
 
             <Section title="Листы" count={tree.sheets.length}>
               {tree.sheets.map((s) => (

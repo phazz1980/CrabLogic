@@ -683,6 +683,53 @@ pub enum PanelEdit {
     Reset { key: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PanelSheetEdit {
+    AddFree,
+    DeleteFree { index: usize },
+}
+
+impl AppState {
+    /// Gives a panel with no drawing sheets its first free sheet (`Схема 1`). One undo step.
+    pub fn ensure_free_sheet(&mut self) -> Result<(), String> {
+        if !panel::build(self.open_project()?, &self.library)?.sheets.is_empty() {
+            return Ok(());
+        }
+        self.edit_project(|project| {
+            project
+                .panel_layout
+                .set_caption(crab_core::SheetId::Free(0), "Схема 1");
+            Ok(())
+        })
+    }
+
+    pub fn panel_sheet_edit(&mut self, edit: PanelSheetEdit) -> Result<(), String> {
+        self.open_project()?;
+        self.edit_project(|project| {
+            match edit {
+                PanelSheetEdit::AddFree => {
+                    let next = project
+                        .panel_layout
+                        .captions
+                        .keys()
+                        .filter_map(|key| key.strip_prefix("free:")?.parse::<usize>().ok())
+                        .max()
+                        .map_or(0, |n| n + 1);
+                    project.panel_layout.set_caption(
+                        crab_core::SheetId::Free(next),
+                        &format!("Схема {}", next + 1),
+                    );
+                }
+                PanelSheetEdit::DeleteFree { index } => {
+                    project.panel_layout.remove_free_sheet(index);
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 impl AppState {
     /// The elements the modules of the palette are made from, as the editor finds them: the copies
     /// kept in the project first, then the user's library and the built-in one (the first one with
@@ -737,6 +784,10 @@ impl AppState {
         x: f32,
         y: f32,
     ) -> Result<String, String> {
+        // A panel with no sheets gets a first free sheet, so a palette element can be dropped.
+        if panel::build(self.open_project()?, &self.library)?.sheets.is_empty() {
+            self.ensure_free_sheet()?;
+        }
         let (doc, elements, entry) = {
             let project = self.open_project()?;
             let doc = panel::build(project, &self.library)?;

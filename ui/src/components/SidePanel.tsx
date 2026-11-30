@@ -7,7 +7,7 @@ import type { PanelSheets } from "@/api";
 import { LibraryPanel } from "@/logic/LibraryPanel";
 import { WebWidgets } from "@/components/WebWidgets";
 import { ScreenPalette } from "@/components/ScreensPanels";
-import { PanelProperties } from "@/panel/PanelProperties";
+import { PanelPalette } from "@/panel/PanelPalette";
 import type { PanelSelection } from "@/panel/selection";
 
 const MAIN_TAB: Record<Mode, { value: string; label: string } | null> = {
@@ -42,11 +42,7 @@ export interface SidePanelProps {
 export function SidePanel({
   mode,
   revision,
-  onError,
   onAddBlock,
-  panelInfo,
-  panelSelection,
-  onPanelEdited,
   pinned,
   onPinnedChange,
 }: SidePanelProps) {
@@ -95,13 +91,7 @@ export function SidePanel({
 
           {mode === "panel" && (
             <TabsContent value="properties" className="min-h-0 flex-1 overflow-y-auto">
-              <PanelProperties
-                info={panelInfo}
-                selection={panelSelection}
-                revision={revision}
-                onEdited={onPanelEdited}
-                onError={onError}
-              />
+              <PanelPalette />
             </TabsContent>
           )}
 

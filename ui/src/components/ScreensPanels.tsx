@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import * as api from "@/api";
 import type { BlockInfo } from "@/api";
+import type { I2cTree } from "@/api";
+import { I2cDialog } from "@/components/I2cDialog";
 import { SubGroup } from "@/components/treeParts";
 import {
   designerView,
@@ -11,6 +13,8 @@ import {
 } from "@/components/designerLink";
 import { ParamField } from "@/logic/PropertiesPanel";
 import { WidgetName } from "@/components/WebWidgets";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 
 const useView = () => useSyncExternalStore(onDesignerView, designerView);
 
@@ -26,10 +30,13 @@ export function DisplaySettings({
 }) {
   const { display } = useView();
   const [info, setInfo] = useState<BlockInfo | null>(null);
+  const [bus, setBus] = useState<I2cTree | null>(null);
+  const [busOpen, setBusOpen] = useState(false);
 
   useEffect(() => {
     if (!display) {
       setInfo(null);
+      setBus(null);
       return;
     }
     let cancelled = false;
@@ -37,6 +44,18 @@ export function DisplaySettings({
     Promise.resolve()
       .then(() => api.blockInfo(display))
       .then((v) => !cancelled && setInfo(v))
+      .catch((e: unknown) => !cancelled && onError(e));
+    return () => {
+      cancelled = true;
+    };
+  }, [display, revision, onError]);
+
+  useEffect(() => {
+    if (!display) return;
+    let cancelled = false;
+    api
+      .projectTree()
+      .then((tree) => !cancelled && setBus(tree.i2c))
       .catch((e: unknown) => !cancelled && onError(e));
     return () => {
       cancelled = true;
@@ -60,11 +79,54 @@ export function DisplaySettings({
   };
   return (
     <SubGroup card title={`Дисплей ${info.id}`}>
+      {bus && (
+        <Card className="mb-1 shadow-none">
+          <CardContent className="flex items-center justify-between gap-2 p-1.5 text-xs">
+            <span className="min-w-0 truncate">
+              {bus.set
+                ? `Шина I²C: SDA GPIO${bus.sda} · SCL GPIO${bus.scl}`
+                : bus.sda >= 0
+                  ? `Шина I²C платы по умолчанию: SDA GPIO${bus.sda} · SCL GPIO${bus.scl}`
+                  : "Шина I²C не задана"}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-6 shrink-0"
+              onClick={() => setBusOpen(true)}
+              title="Редактировать шину I²C"
+              aria-label="Редактировать шину I²C"
+            >
+              <svg
+                className="size-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12.5 3H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6.5" />
+                <path d="m15 5 4 4" />
+                <path d="m14 19 5-5 2 2-5 5-3 1z" />
+              </svg>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
       <div className="space-y-0.5">
-        {info.params.map((p) => (
-          <ParamField key={`${p.name}:${revision}`} param={p} stacked onCommit={(v) => void commit(p.name, v)} />
+        {info.params.filter((p) => p.name !== "sda" && p.name !== "scl").map((p) => (
+          <ParamField
+            key={`${p.name}:${revision}`}
+            param={p}
+            blockKind={info.kind}
+            stacked
+            onCommit={(v) => void commit(p.name, v)}
+          />
         ))}
       </div>
+      {busOpen && bus && <I2cDialog bus={bus} onClose={() => setBusOpen(false)} onSaved={onEdited} />}
     </SubGroup>
   );
 }

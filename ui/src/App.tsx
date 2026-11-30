@@ -110,6 +110,7 @@ function CentreArea({
       index={panelIndex}
       onIndexChange={onPanelIndexChange}
       selection={panelSelected}
+      revision={revision}
       onSelect={onPanelSelect}
       onEdited={onPanelEdited}
       onError={onPanelError}
@@ -254,29 +255,6 @@ export default function App() {
 
   /** A failed panel edit goes to a toast, as a failed job does. */
   const onPanelError = useCallback((e: unknown) => setToast({ text: errorText(e) }), []);
-
-  /** Selects a device of the panel; when it stands on another sheet, that sheet is shown. */
-  const findPanelDevice = useCallback(
-    async (id: string) => {
-      setPanelSelected({ kind: "device", id });
-      if (panel.sheet?.items.some((item) => item.device === id)) return;
-      for (const s of panel.info?.sheets ?? []) {
-        if (s.index === panelIndex) continue;
-        try {
-          const other = await api.panelSheet(s.index);
-          if (other.items.some((item) => item.device === id)) {
-            setPanelIndex(s.index);
-            setPanelSelected({ kind: "device", id });
-            return;
-          }
-        } catch {
-          // A sheet that cannot be read is skipped.
-        }
-      }
-      showInfo(`Устройство ${id} не стоит на листах`);
-    },
-    [panel.sheet, panel.info, panelIndex, showInfo],
-  );
 
   const closeToast = useCallback(() => setToast(null), []);
   const closeReport = useCallback(() => setReport(null), []);
@@ -501,7 +479,9 @@ export default function App() {
           onReload={reload}
           onNotice={showInfo}
           onError={showError}
-          onFindDevice={findPanelDevice}
+          panelSelection={panelSelected}
+          onPanelEdited={onPanelEdited}
+          panelInfo={panel.info}
           pinned={leftPinned}
           onPinnedChange={setLeftPinned}
         />

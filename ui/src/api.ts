@@ -1086,7 +1086,8 @@ export type PanelHit =
   | { what: "text"; id: number }
   | { what: "symbol"; device: string; view: string; key: string }
   | { what: "wire"; key: string }
-  | { what: "bus_end"; index: number; k: number }
+  | { what: "bus"; index: number; k: number; key: string }
+  | { what: "bus_end"; index: number; k: number; to: number }
   | { what: "line_row"; device: string }
   | { what: "ref"; sheet: string };
 
@@ -1140,7 +1141,13 @@ export function panelDrop(args: PanelDropArgs): Promise<{ id: string }> {
       return Promise.reject(e);
     }
   }
-  return invoke<{ id: string }>("panel_drop", { ...args });
+  // Tauri expects the command arguments in camelCase.
+  return invoke<{ id: string }>("panel_drop", {
+    paletteId: args.palette_id,
+    index: args.index,
+    x: args.x,
+    y: args.y,
+  });
 }
 
 /** A move, bend, jog or reset of a symbol, label, wire or bend of the layout. */
@@ -1153,6 +1160,13 @@ export function panelLayoutEdit(edit: PanelLayoutEdit): Promise<unknown> {
     }
   }
   return invoke<unknown>("panel_layout_edit", { edit });
+}
+
+export type PanelSheetEdit = { kind: "add_free" } | { kind: "delete_free"; index: number };
+
+export function panelSheetEdit(edit: PanelSheetEdit): Promise<unknown> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke<unknown>("panel_sheet_edit", { edit });
 }
 
 /** Deletes a wire: a manual one is removed, an automatic one is cut. */

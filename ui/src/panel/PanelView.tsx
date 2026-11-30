@@ -1,9 +1,10 @@
-import { useEffect } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Plus, Trash2 } from "lucide-react";
 import * as api from "@/api";
 import type { PanelSheetInfo, PanelSheets } from "@/api";
 import { Button } from "@/components/ui/button";
 import { deleteSelection } from "@/panel/actions";
+import { PanelDialog } from "@/panel/PanelDialog";
 import { SheetView } from "@/panel/SheetView";
 import type { PanelSelection } from "@/panel/selection";
 import type { PanelData } from "@/panel/usePanel";
@@ -15,6 +16,8 @@ export interface PanelViewProps {
   onIndexChange: (index: number) => void;
   /** The selected element of the panel, or null. */
   selection: PanelSelection;
+  /** Bumped after every change; the settings window reads the device again. */
+  revision: number;
   onSelect: (sel: PanelSelection) => void;
   /** After an edit: the selection to show next; undefined keeps the current one. */
   onEdited: (next?: PanelSelection) => void;
@@ -28,51 +31,53 @@ function SheetBar({
   index,
   onChange,
   onBuild,
+  onSheetEdit,
 }: {
   sheets: PanelSheetInfo[];
   index: number;
   onChange: (index: number) => void;
   onBuild: () => void;
+  onSheetEdit: (edit: { kind: "add_free" } | { kind: "delete_free"; index: number }) => void;
 }) {
   const pos = sheets.findIndex((s) => s.index === index);
-  const step = (delta: number) => {
-    const next = sheets[pos + delta];
-    if (next) onChange(next.index);
-  };
   return (
-    <div className="flex items-center gap-2 border-b border-border bg-card px-2 py-1.5">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Предыдущий лист"
-        onClick={() => step(-1)}
-        disabled={pos <= 0}
-      >
-        <ChevronLeft />
-      </Button>
-      <select
-        aria-label="Лист"
-        value={index}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm text-foreground"
-      >
+    <div className="flex h-8 shrink-0 items-end border-b border-border bg-card pl-1">
+      <div role="tablist" aria-label="Листы щита" className="flex min-w-0 items-end gap-0.5 overflow-x-auto [scrollbar-width:none]">
         {sheets.map((s) => (
-          <option key={s.index} value={s.index}>
-            {`${s.index + 1}. ${s.title}`}
-          </option>
+          <button
+            key={s.index}
+            type="button"
+            role="tab"
+            aria-selected={s.index === index}
+            onClick={() => onChange(s.index)}
+            className={`flex h-7 max-w-48 shrink-0 items-center rounded-t-md border border-b-0 px-3 text-xs ${
+              s.index === index
+                ? "border-border bg-background font-semibold text-foreground"
+                : "border-transparent text-muted-foreground hover:bg-accent/60"
+            }`}
+          >
+            <span className="truncate">{`${s.index + 1}. ${s.title}`}</span>
+          </button>
         ))}
-      </select>
-      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-        {pos < 0 ? "" : `${pos + 1} / ${sheets.length}`}
-      </span>
+      </div>
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="Следующий лист"
-        onClick={() => step(1)}
-        disabled={pos < 0 || pos >= sheets.length - 1}
+        aria-label="Добавить свободный лист"
+        title="Добавить свободный лист"
+        onClick={() => onSheetEdit({ kind: "add_free" })}
       >
-        <ChevronRight />
+        <Plus />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Удалить свободный лист"
+        title="Удалить текущий свободный лист"
+        disabled={sheets[pos]?.kind !== "free"}
+        onClick={() => onSheetEdit({ kind: "delete_free", index: Number(sheets[pos]?.sheet_id?.split(":")[1]) })}
+      >
+        <Trash2 />
       </Button>
       <Button variant="ghost" size="sm" aria-label="Собрать PDF" onClick={onBuild}>
         PDF
@@ -87,6 +92,7 @@ export function PanelView({
   index,
   onIndexChange,
   selection,
+  revision,
   onSelect,
   onEdited,
   onError,
@@ -95,6 +101,8 @@ export function PanelView({
   const info: PanelSheets | null = data.info;
   const sheets = info?.sheets ?? [];
   const current = sheets.find((s) => s.index === index);
+  /** The window with the settings of an element: open while it is not null. */
+  const [settings, setSettings] = useState<PanelSelection>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -144,8 +152,30 @@ export function PanelView({
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {sheets.length > 0 && (
-        <SheetBar sheets={sheets} index={index} onChange={onIndexChange} onBuild={build} />
+      <SheetBar
+        sheets={sheets}
+        index={index}
+        onChange={onIndexChange}
+        onBuild={build}
+        onSheetEdit={(edit) =>
+          api
+            .panelSheetEdit(edit)
+            .then(() => {
+              // Removing the shown sheet leaves the index past the end: step back to the last one.
+              if (edit.kind === "delete_free") {
+                const rest = sheets.filter((s) => s.sheet_id !== `free:${edit.index}`);
+                const last = rest[rest.length - 1];
+                if (last && last.index < index) onIndexChange(last.index);
+              }
+              onEdited();
+            })
+            .catch(onError)
+        }
+      />
+      {sheets.length === 0 && (
+        <p className="px-3 py-2 text-xs text-muted-foreground">
+          Листов пока нет. Нажмите «+» или перетащите элемент из палитры — лист появится сам.
+        </p>
       )}
       <div className="flex min-h-0 flex-1 flex-col p-2">
         {data.sheet ? (
@@ -158,6 +188,7 @@ export function PanelView({
             onEdited={onEdited}
             onError={onError}
             onOpenSheet={openRef}
+            onOpenSettings={(sel) => setSettings(sel)}
           />
         ) : (
           <p className="p-4 text-sm text-muted-foreground">
@@ -165,6 +196,19 @@ export function PanelView({
           </p>
         )}
       </div>
+      {settings && (
+        <PanelDialog
+          info={info}
+          selection={settings}
+          revision={revision}
+          onEdited={(next) => {
+            onEdited(next);
+            if (next !== undefined) setSettings(next);
+          }}
+          onError={onError}
+          onClose={() => setSettings(null)}
+        />
+      )}
     </main>
   );
 }

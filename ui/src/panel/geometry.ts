@@ -59,5 +59,12 @@ export function linkArgs(
 
 /** Whether a hit starts a drag that changes the layout or a text. */
 export function isDragHit(hit: PanelHit): boolean {
-  return hit.what === "symbol" || hit.what === "label" || hit.what === "bend" || hit.what === "jog" || hit.what === "text";
+  return (
+    hit.what === "symbol" ||
+    hit.what === "label" ||
+    hit.what === "bend" ||
+    hit.what === "jog" ||
+    hit.what === "text" ||
+    hit.what === "bus"
+  );
 }

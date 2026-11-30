@@ -24,7 +24,7 @@ use crate::jobs::{Jobs, Kind, PortItem};
 use crate::newproject::{CreateArgs, NewProjectOptions};
 use crate::panel::{HitJson, PaletteGroupJson, PanelSheet, PanelSheets};
 use crate::sim::{Action as SimAction, SimFrame, SimHandle};
-use crate::state::{AppState, PanelEdit, SheetEdit, Status, Tree};
+use crate::state::{AppState, PanelEdit, PanelSheetEdit, SheetEdit, Status, Tree};
 use crate::view::{BlockInfo, LogicView};
 
 type Shared<'a> = State<'a, Mutex<AppState>>;
@@ -205,6 +205,11 @@ fn panel_drop(
 #[tauri::command]
 fn panel_layout_edit(state: Shared<'_>, edit: PanelEdit) -> Result<(), String> {
     lock(&state)?.panel_layout_edit(edit)
+}
+
+#[tauri::command]
+fn panel_sheet_edit(state: Shared<'_>, edit: PanelSheetEdit) -> Result<(), String> {
+    lock(&state)?.panel_sheet_edit(edit)
 }
 
 /// Deletes the wire `key` of the panel (a hand-drawn one is removed, an automatic one is cut).
@@ -452,6 +457,7 @@ pub fn run() {
             panel_palette,
             panel_drop,
             panel_layout_edit,
+            panel_sheet_edit,
             panel_delete_wire,
             build_modules,
             list_ports,

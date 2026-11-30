@@ -13,6 +13,7 @@ import type { PageSize, PanelHit, PanelSheet } from "@/api";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { Button } from "@/components/ui/button";
 import { deleteSelection, textPlace } from "@/panel/actions";
+import { TEXT_PALETTE_ID } from "@/panel/PanelPalette";
 import {
   PALETTE_DRAG_TYPE,
   deltaMm,
@@ -37,7 +38,7 @@ const MARGIN = 40;
 const DRAG_SLOP = 3;
 /** Screen pixels around the pointer that a hit still counts. */
 const HIT_PIXELS = 6;
-const ZOOM_STEP = 1.25;
+const ZOOM_STEP = 1.1;
 
 type PortHit = Extract<PanelHit, { what: "port" }>;
 
@@ -117,6 +118,8 @@ export interface SheetViewProps {
   onError: (e: unknown) => void;
   /** A click on a reference opens its sheet. */
   onOpenSheet: (ref: string) => void;
+  /** A double click on an element opens its settings window. */
+  onOpenSettings: (sel: PanelSelection) => void;
 }
 
 /** One sheet of the panel as SVG: pan, zoom, select, drag, link terminals, drop, texts. */
@@ -128,6 +131,7 @@ export function SheetView({
   onEdited,
   onError,
   onOpenSheet,
+  onOpenSettings,
 }: SheetViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -207,7 +211,11 @@ export function SheetView({
     if (!g.moved) return;
     if (g.mode === "pan") {
       setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
-    } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label")) {
+    } else if (
+      g.mode === "drag" &&
+      hit &&
+      (hit.what === "symbol" || hit.what === "label" || hit.what === "bus")
+    ) {
       setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
     } else if (g.mode === "port" && hit && hit.what === "port") {
       setRubber({ from: { x: hit.x, y: hit.y }, to: g.cur });
@@ -380,6 +388,18 @@ export function SheetView({
         ];
       case "label":
         return [{ label: "Вернуть на место", onSelect: () => reset(hit.key) }];
+      case "bus":
+        return [
+          { label: "Вернуть на место", onSelect: () => reset(hit.key) },
+          ...(hit.what === "bus" && hit.key
+            ? [
+                {
+                  label: "Вернуть линию на место",
+                  onSelect: () => reset(hit.key),
+                },
+              ]
+            : []),
+        ];
       case "wire":
         return [
           { label: "Вернуть на место", onSelect: () => reset(hit.key) },
@@ -414,15 +434,13 @@ export function SheetView({
     }, onError);
   };
 
-  /** A double click on empty paper of a drawing sheet starts a new text there. */
+  /** A double click on an element opens its settings window; empty paper does nothing. */
   const onDoubleClick = (e: ReactMouseEvent<SVGSVGElement>) => {
-    if (!sheetId) return;
     const p = toUnitsAt(e.clientX, e.clientY);
-    const box = rootRef.current?.getBoundingClientRect();
-    if (!p || !box) return;
+    if (!p) return;
     api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit())).then((hit) => {
-      if (hit) return;
-      setTextAt({ at: p, left: e.clientX - box.left, top: e.clientY - box.top });
+      // An element under the double click opens its settings window.
+      if (hit && hit.what !== "ref") onOpenSettings(selectionOfHit(hit));
     }, onError);
   };
 
@@ -458,6 +476,12 @@ export function SheetView({
     e.preventDefault();
     const p = toUnitsAt(e.clientX, e.clientY);
     if (!p) return;
+    // «Текст» from «Оформление»: a free text put where it is dropped, edited at once.
+    if (id === TEXT_PALETTE_ID) {
+      if (!sheetId) return;
+      setTextAt({ at: p, left: 0, top: 0 });
+      return;
+    }
     api.panelDrop({ palette_id: id, index: sheet.index, x: p.x, y: p.y }).then(
       (res) => onEdited({ kind: "device", id: res.id }),
       onError,

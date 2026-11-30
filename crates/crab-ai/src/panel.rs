@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use crate::{Context, Tool};
 
 /// Names of the panel commands.
-pub const NAMES: [&str; 13] = [
+pub const NAMES: [&str; 18] = [
     "get_panel",
     "list_panel_elements",
     "add_panel_module",
@@ -26,6 +26,11 @@ pub const NAMES: [&str; 13] = [
     "set_panel_text",
     "remove_panel_device",
     "set_panel_supply",
+    "set_panel_format",
+    "rename_panel_by_sheets",
+    "reset_panel_layout",
+    "save_panel_element",
+    "remove_panel_element",
     "build_panel",
 ];
 
@@ -167,6 +172,13 @@ pub fn tools() -> Vec<Tool> {
             }, "required": ["supply"]}),
         },
         Tool {
+            name: "set_panel_format",
+            description: "Формат листов щита: a3 (420 × 297 мм, по умолчанию) или a4 (297 × 210 мм).",
+            input_schema: json!({"type": "object", "properties": {
+                "format": {"type": "string", "enum": ["a3", "a4"]}
+            }, "required": ["format"]}),
+        },
+        Tool {
             name: "build_panel",
             description: "Собрать документацию щита в PDF: титульный лист, силовая часть, цепи управления, перечень клемм, перечень проводов, спецификация. Номера проводов запоминаются в проекте. Файл по умолчанию `<имя проекта>_panel.pdf` рядом с проектом. Ошибки щита перечислены в ответе, но сборку не останавливают.",
             input_schema: json!({"type": "object", "properties": {
@@ -215,6 +227,11 @@ fn read(project: &Project, lib: &Library) -> Value {
         .collect();
     json!({
         "supply": panel.supply,
+        "format": if project.panel_layout.format.is_empty() {
+            "a3"
+        } else {
+            project.panel_layout.format.as_str()
+        },
         "devices": panel.devices,
         "wire_numbers": panel.wire_numbers,
         "free_tags": free,
@@ -805,6 +822,138 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                 Ok(())
             })?;
             Ok(json!({"ok": true, "check": report(ctx.project(), &lib)}))
+        }
+        "set_panel_format" => {
+            let text = text(args, "format")?.ok_or("нужен аргумент «format»")?;
+            if Format::from_code(&text).is_none() {
+                return Err("формат: a3 или a4".to_owned());
+            }
+            ctx.edit(&mut |p| {
+                p.panel_layout.format = text.to_ascii_lowercase();
+                Ok(())
+            })?;
+            Ok(json!({"ok": true, "check": report(ctx.project(), &lib)}))
+        }
+        "rename_panel_by_sheets" => {
+            let lib = ctx.library().clone();
+            let project = ctx.project();
+            let format = Format::from_code(&project.panel_layout.format).unwrap_or_default();
+            let (doc, _) =
+                build_document_in(project, &lib, Lang::Ru, format).map_err(|e| e.to_string())?;
+            let names = crab_schematic::sheet_designations(&doc, &project.panel);
+            let count = names.len();
+            ctx.edit(&mut |p| crab_core::rename_devices(p, &names))?;
+            Ok(json!({"ok": true, "renamed": count, "check": report(ctx.project(), &lib)}))
+        }
+        "reset_panel_layout" => {
+            ctx.edit(&mut |p| {
+                p.panel_layout.clear_all();
+                p.panel_layout.placed.clear();
+                Ok(())
+            })?;
+            Ok(json!({"ok": true, "check": report(ctx.project(), &lib)}))
+        }
+        "save_panel_element" => {
+            let name = text(args, "name")?.unwrap_or_default();
+            if name.is_empty() {
+                return Err("нужен аргумент «name»".to_owned());
+            }
+            let mut id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if id.is_empty() {
+                id = name
+                    .to_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect();
+            }
+            if !crab_core::ident::is_valid_ident(&id) {
+                return Err(format!("id элемента «{id}» не годится"));
+            }
+            let prefix = text(args, "prefix")?.unwrap_or_else(|| "A".to_owned());
+            let group = text(args, "group")?.unwrap_or_default();
+            let mut def = crab_core::panel_element::ElementDef {
+                id: id.clone(),
+                name,
+                prefix,
+                group,
+                ..Default::default()
+            };
+            if let Some(fields) = args.get("fields").and_then(Value::as_array) {
+                for f in fields {
+                    let name = f.get("name").and_then(Value::as_str).unwrap_or_default();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    def.fields
+                        .push(crab_core::panel_element::ElementField {
+                            name: name.to_owned(),
+                            caption: f
+                                .get("caption")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                        });
+                }
+            }
+            // The grid of terminals: sides, cells, kinds and names of the pins.
+            let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(6) as u16;
+            let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(4) as u16;
+            let mut pins: Vec<crab_core::panel_grid::GridPin> = Vec::new();
+            if let Some(list) = args.get("pins").and_then(Value::as_array) {
+                for p in list {
+                    let side = match p.get("side").and_then(Value::as_str).unwrap_or("top") {
+                        "left" => crab_core::panel_element::Side::Left,
+                        "right" => crab_core::panel_element::Side::Right,
+                        "bottom" => crab_core::panel_element::Side::Bottom,
+                        _ => crab_core::panel_element::Side::Top,
+                    };
+                    let kind = match p.get("kind").and_then(Value::as_str).unwrap_or("plain") {
+                        "power" => crab_core::panel_element::GroupKind::Power,
+                        "bus" => crab_core::panel_element::GroupKind::Bus,
+                        "inputs" => crab_core::panel_element::GroupKind::Inputs,
+                        "outputs" => crab_core::panel_element::GroupKind::Outputs,
+                        _ => crab_core::panel_element::GroupKind::Plain,
+                    };
+                    pins.push(crab_core::panel_grid::GridPin {
+                        side,
+                        cell: p.get("cell").and_then(Value::as_u64).unwrap_or(0) as u16,
+                        kind,
+                        name: p
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        caption: p
+                            .get("caption")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    });
+                }
+            }
+            crab_core::panel_grid::apply(&mut def, cols, rows, &pins);
+            let root = ctx.library_dir();
+            let dir = crab_core::panel_element::elements_dir(&root).join(&id);
+            def.write(&dir).map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "id": id}))
+        }
+        "remove_panel_element" => {
+            let id = need_id()?;
+            if !crab_core::ident::is_valid_ident(&id) {
+                return Err(format!("id элемента «{id}» не годится"));
+            }
+            let root = ctx.library_dir();
+            let dir = crab_core::panel_element::elements_dir(&root).join(&id);
+            if !dir.join(crab_core::panel_element::ELEMENT_FILE).is_file() {
+                return Err(format!("нет своего элемента «{id}»"));
+            }
+            std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true}))
         }
         "build_panel" => build(ctx, &lib, args),
         _ => unreachable!("checked by NAMES"),
