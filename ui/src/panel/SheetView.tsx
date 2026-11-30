@@ -147,6 +147,9 @@ export function SheetView({
   // Where a bend (a horizontal segment, moved up and down) or a jog (a vertical one, moved left and
   // right) of a wire will go while the press is held.
   const [guide, setGuide] = useState<Guide | null>(null);
+  // The lines of a wire as they will be after the drag, by operation index: shown while a bend
+  // or a jog is held, the sheet's own lines of the wire are hidden meanwhile.
+  const [wirePreview, setWirePreview] = useState<Record<number, PanelSheet["ops"][number]> | null>(null);
   const [rubber, setRubber] = useState<{ from: Point; to: Point } | null>(null);
   const [portTarget, setPortTarget] = useState<PortHit | null>(null);
   const [textAt, setTextAt] = useState<TextAt | null>(null);
@@ -225,6 +228,11 @@ export function SheetView({
     } else if (g.mode === "drag" && hit && (hit.what === "bend" || hit.what === "jog")) {
       const wire = sheet.items.find((item) => item.kind === "wire" && item.key === hit.key);
       if (wire) {
+        setWirePreview(
+          hit.what === "bend"
+            ? moveWireLines(wire, sheet.ops, { axis: "h", from: hit.y, to: g.cur.y })
+            : moveWireLines(wire, sheet.ops, { axis: "v", from: hit.x, to: g.cur.x }),
+        );
         const [x, y, w, h] = wire.bbox;
         setGuide(
           hit.what === "bend"
@@ -375,6 +383,7 @@ export function SheetView({
     dragRef.current = null;
     setGhost(null);
     setGuide(null);
+    setWirePreview(null);
     setRubber(null);
     setPortTarget(null);
     if (!g) return;
@@ -546,7 +555,8 @@ export function SheetView({
         {/* Paper is white in both themes, as a printed PDF is. */}
         <rect x={0} y={0} width={sheet.page.w} height={sheet.page.h} fill="#ffffff" filter="url(#panel-paper-shadow)" />
         {sheet.frame.map((op, i) => renderOp(op, `f${i}`))}
-        {sheet.ops.map((op, i) => (ghostOps.has(i) ? null : renderOp(op, `o${i}`)))}
+        {sheet.ops.map((op, i) => (ghostOps.has(i) || wirePreview?.[i] ? null : renderOp(op, `o${i}`)))}
+        {wirePreview && Object.entries(wirePreview).map(([i, op]) => renderOp(op, `w${i}`))}
         {ghost && ghostItem && (
           <g transform={`translate(${ghost.dx} ${ghost.dy})`}>
             {ghostItem.ops.map((i) => renderOp(sheet.ops[i], `g${i}`))}
@@ -638,6 +648,30 @@ export function SheetView({
 function renderOp(op: PanelSheet["ops"][number], key: string) {
   const shape = opToSvg(op);
   return createElement(shape.tag, { key, ...shape.props }, shape.text);
+}
+
+/**
+ * The lines of a wire after a bend (its horizontal segment at `from` goes to `to`, up or down) or a
+ * jog (its vertical segment at `from` goes to `to`, left or right). The backend recalculates the wire
+ * on release; this is the same movement shown while the press is held.
+ */
+function moveWireLines(
+  wire: SheetItem,
+  ops: PanelSheet["ops"],
+  move: { axis: "h" | "v"; from: number; to: number },
+): Record<number, PanelSheet["ops"][number]> {
+  const eps = 0.5;
+  const out: Record<number, PanelSheet["ops"][number]> = {};
+  for (const i of wire.ops) {
+    const op = ops[i];
+    if (op.op !== "line") continue;
+    const points = op.points.map(([x, y]): [number, number] => {
+      if (move.axis === "h") return Math.abs(y - move.from) < eps ? [x, move.to] : [x, y];
+      return Math.abs(x - move.from) < eps ? [move.to, y] : [x, y];
+    });
+    out[i] = { ...op, points };
+  }
+  return out;
 }
 
 /**
