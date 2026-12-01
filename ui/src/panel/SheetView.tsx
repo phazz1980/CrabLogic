@@ -94,6 +94,8 @@ interface Gesture {
   probing: boolean;
   /** Shift was held at the press: only then a free text is selected and moved. */
   shift: boolean;
+  /** Shift was held and an element was under the press: it is neither moved nor panned over. */
+  blocked: boolean;
 }
 
 interface Guide {
@@ -175,6 +177,20 @@ export function SheetView({
     setTextAt(null);
   }, [sheet.index, sheet.page.w, sheet.page.h]);
 
+  // Pressing or releasing Shift drops the hover outline: with Shift only texts are outlined, and
+  // the next pointer move sets the outline again.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Shift") setHovered(null);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
+    };
+  }, []);
+
   /** Page units under a screen point, from the current transform of the SVG. */
   const toUnitsAt = (clientX: number, clientY: number): Point | null => {
     const svg = svgRef.current;
@@ -237,7 +253,8 @@ export function SheetView({
     if (cur) g.cur = cur;
     const hit = g.hit;
     if (g.moved && g.mode === null && hit !== undefined) {
-      if (g.button === 1 || hit === null) g.mode = "pan";
+      if (g.button === 1 || (hit === null && !g.blocked)) g.mode = "pan";
+      else if (hit === null) g.mode = "none";
       else if (hit.what === "port") g.mode = "port";
       else if (isDragHit(hit)) g.mode = "drag";
       else g.mode = "none";
@@ -327,6 +344,7 @@ export function SheetView({
       mode: e.button === 1 ? "pan" : null,
       probing: false,
       shift: e.shiftKey,
+      blocked: false,
     };
     dragRef.current = g;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -338,6 +356,7 @@ export function SheetView({
           // A free text takes a press only with Shift; without it the press meets what is under it.
           // A free text or a label of an element takes a press only with Shift (as in the editor).
           g.hit = allowedHit(h ?? null, g.shift);
+          g.blocked = g.shift && g.hit === null && !!h;
           update(g, g.last.x, g.last.y);
         },
         () => {
@@ -609,9 +628,8 @@ export function SheetView({
         className="size-full cursor-default touch-none select-none"
         style={{ userSelect: "none", WebkitUserSelect: "none" }}
         // The sheet handles its own drags: the browser must not start selecting text meanwhile.
-        onMouseDown={(e) => {
-          if (!e.shiftKey) e.preventDefault();
-        }}
+        // Also with Shift: a Shift press would start the browser's own selection and cancel the drag.
+        onMouseDown={(e) => e.preventDefault()}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}

@@ -83,7 +83,7 @@ impl Bounds {
 /// Modifier keys held during a press.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Mods {
-    /// A text and a contact table move on a press (otherwise a press on a text is a pick).
+    /// Only a free text answers a press: it is taken and moved. Nothing else is grabbed.
     pub shift: bool,
     /// The end of a wire is taken to another terminal.
     pub ctrl: bool,
@@ -805,8 +805,8 @@ fn symbol_view(item: &Item) -> &'static str {
 }
 
 /// What a press on a sheet grabs when it starts a drag, checked in the order of the egui editor:
-/// a text (with Shift, or a free text), the end of a wire (with Ctrl), a terminal, a bend, a jog,
-/// the rows of a supply line, a supply line, a contact table (with Shift), a symbol. `None`:
+/// a free text, the end of a wire (with Ctrl), a terminal, a bend, a jog,
+/// the rows of a supply line, a supply line, a symbol. With Shift only a free text. `None`:
 /// nothing to drag, or the symbol under the point is not movable (the board). `panel` is `None`
 /// when the project is not open: no terminal is grabbed then.
 ///
@@ -819,13 +819,12 @@ pub fn grab_at(
     tolerance: f32,
     mods: Mods,
 ) -> Option<Hit> {
-    if let Some(key) = label_at(sheet, p).filter(|k| mods.shift || text_id(k).is_some()) {
-        return Some(match text_id(key) {
-            Some(id) => Hit::Text { id },
-            None => Hit::Label {
-                key: key.to_owned(),
-            },
-        });
+    // With Shift held only a free text is taken: nothing else on the sheet is grabbed or moved.
+    if mods.shift {
+        return label_at(sheet, p).and_then(text_id).map(|id| Hit::Text { id });
+    }
+    if let Some(id) = label_at(sheet, p).and_then(text_id) {
+        return Some(Hit::Text { id });
     }
     if mods.ctrl {
         if let Some((key, end, (x, y))) = wire_end_at(sheet, p, tolerance * 1.5) {
@@ -860,17 +859,6 @@ pub fn grab_at(
             k,
             key: bus_key(index, k),
         });
-    }
-    if mods.shift {
-        if let Some(item) = table_at(sheet, p) {
-            if let Some((device, key)) = movable(item) {
-                return Some(Hit::Symbol {
-                    device: device.to_owned(),
-                    view: symbol_view(item),
-                    key,
-                });
-            }
-        }
     }
     let item = symbol_at(sheet, p)?;
     let (device, key) = movable(item)?;
@@ -909,6 +897,10 @@ pub fn hit_at(
     let mods = Mods { shift, ctrl: false };
     if let Some(hit) = grab_at(sheet, Some(panel), p, tol, mods) {
         return Some(hit);
+    }
+    // With Shift held nothing but a text answers the press: no wire or supply line is picked.
+    if shift {
+        return None;
     }
     if let Some((index, k, to)) = bus_end_at(sheet, p, doc.page_size().0) {
         return Some(Hit::BusEnd { index, k, to });
