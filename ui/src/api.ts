@@ -20,6 +20,7 @@ import {
   mockPanelDeviceList,
   mockPanelDelete,
   mockPanelDrop,
+  mockPanelGroup,
   mockPanelHit,
   mockPanelLayoutEdit,
   mockPanelPalette,
@@ -1098,7 +1099,13 @@ export type PanelLayoutEdit =
   | { kind: "bend"; key: string; y: number }
   | { kind: "jog_level"; key: string; start: boolean; y: number }
   | { kind: "jog"; key: string; start: number; both: boolean; x: number }
-  | { kind: "reset"; key: string };
+  | { kind: "reset"; key: string }
+  /** Moves several items by one shift (page units, as `move`); the arrow keys send it. */
+  | { kind: "move_many"; keys: string[]; dx: number; dy: number }
+  /** Carries a supply line on to sheet `to` (null: automatically); `k` null means all lines of the sheet. */
+  | { kind: "bus_to"; index: number; k: number | null; to: number | null }
+  /** Carries a supply line device (`L2.1`) on to sheet `to` (null: automatically). */
+  | { kind: "line_to"; device: string; to: number | null };
 
 export interface PaletteItem {
   /** Id for `panel_drop`, such as `breaker/whole`. */
@@ -1170,6 +1177,21 @@ export type PanelSheetEdit = { kind: "add_free" } | { kind: "delete_free"; index
 export function panelSheetEdit(edit: PanelSheetEdit): Promise<unknown> {
   if (!isTauri()) return Promise.resolve();
   return invoke<unknown>("panel_sheet_edit", { edit });
+}
+
+/**
+ * The devices and wires inside a rubber-band frame of sheet `index` (page units, any corner order).
+ * The frame is drawn with the left button over empty sheet area.
+ */
+export function panelGroup(
+  index: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): Promise<{ devices: string[]; wires: string[] }> {
+  if (!isTauri()) return mockCall(mockPanelGroup(index, x0, y0, x1, y1));
+  return invoke<{ devices: string[]; wires: string[] }>("panel_group", { index, x0, y0, x1, y1 });
 }
 
 /** Deletes a wire: a manual one is removed, an automatic one is cut. */

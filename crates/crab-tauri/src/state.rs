@@ -668,6 +668,8 @@ pub enum PanelEdit {
     /// The symbol, the text, the rows or the supply line `key` moved by `(dx, dy)`, along the axes
     /// it can move (`edit::move_axes`).
     Move { key: String, dx: f32, dy: f32 },
+    /// Every item of `keys` moved by `(dx, dy)` as `Move` does, in one undo step.
+    MoveMany { keys: Vec<String>, dx: f32, dy: f32 },
     /// The middle segment of the wire `key` put at the height `y`.
     Bend { key: String, y: f32 },
     /// The vertical segment at the start (`start`) or the end of the wire `key` put at `x`; `both`:
@@ -683,6 +685,22 @@ pub enum PanelEdit {
     JogLevel { key: String, start: bool, y: f32 },
     /// The automatic place of `key` is back: its offset, its bend and its jogs.
     Reset { key: String },
+    /// The supply line `k` of the power sheet `index` carried on to the document sheet `to`; without
+    /// `k` the whole sheet. `None` takes the setting back.
+    BusTo {
+        index: usize,
+        #[serde(default)]
+        k: Option<usize>,
+        #[serde(default)]
+        to: Option<usize>,
+    },
+    /// The rows of the supply line device `device` carried on to the document sheet `to`; `None`
+    /// takes the setting back.
+    LineTo {
+        device: String,
+        #[serde(default)]
+        to: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -775,6 +793,25 @@ impl AppState {
         Ok(hit_at(&doc, index, &project.panel, x, y, tol, shift).map(panel::hit_json))
     }
 
+    /// The devices and wires a rubber-band frame from `(x0, y0)` to `(x1, y1)` takes on the sheet
+    /// `index`, see [`panel::group`].
+    pub fn panel_group(
+        &self,
+        index: usize,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    ) -> Result<panel::PanelGroup, String> {
+        let project = self.open_project()?;
+        let doc = panel::build(project, &self.library)?;
+        let sheet = doc
+            .sheets
+            .get(index)
+            .ok_or_else(|| format!("Нет листа {index}"))?;
+        Ok(panel::group(sheet, x0, y0, x1, y1))
+    }
+
     /// The palette of the panel, see [`panel::palette`].
     pub fn panel_palette(&self) -> Result<Vec<PaletteGroupJson>, String> {
         let project = self.open_project()?;
@@ -829,6 +866,12 @@ impl AppState {
                     let (x, y) = edit::moved_shift(layout, key, *dx, *dy);
                     layout.set_shift(key, x, y);
                 }
+                PanelEdit::MoveMany { keys, dx, dy } => {
+                    for key in keys {
+                        let (x, y) = edit::moved_shift(layout, key, *dx, *dy);
+                        layout.set_shift(key, x, y);
+                    }
+                }
                 PanelEdit::Bend { key, y } => layout.set_bend(key, Some(*y)),
                 PanelEdit::JogLevel { key, start, y } => {
                     layout.set_jog_level(key, *start, Some(*y))
@@ -845,6 +888,11 @@ impl AppState {
                     }
                 }
                 PanelEdit::Reset { key } => edit::reset_layout(layout, key),
+                PanelEdit::BusTo { index, k, to } => match k {
+                    Some(k) => layout.set_bus_line_to(*index, *k, *to),
+                    None => layout.set_bus_to(*index, *to),
+                },
+                PanelEdit::LineTo { device, to } => layout.set_line_to(device, *to),
             }
             Ok(())
         })
@@ -1124,6 +1172,31 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("crab-tauri-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir.join("saved.crab")
+    }
+
+    #[test]
+    fn bus_and_line_carry_on_are_set_and_taken_back() {
+        let mut state = open_pump();
+        let bus = |k: Option<usize>, to: Option<usize>| PanelEdit::BusTo { index: 0, k, to };
+        state
+            .panel_layout_edit(bus(Some(1), Some(3)))
+            .expect("bus line set");
+        assert_eq!(current(&state).panel_layout.bus_line_to(0, 1), Some(3));
+        state
+            .panel_layout_edit(bus(Some(1), None))
+            .expect("bus line taken back");
+        assert_eq!(current(&state).panel_layout.bus_line_to(0, 1), None);
+
+        let line = |to: Option<usize>| PanelEdit::LineTo {
+            device: "L2.1".to_owned(),
+            to,
+        };
+        state.panel_layout_edit(line(Some(2))).expect("line set");
+        assert_eq!(current(&state).panel_layout.line_to("L2.1"), Some(2));
+        state
+            .panel_layout_edit(line(None))
+            .expect("line taken back");
+        assert_eq!(current(&state).panel_layout.line_to("L2.1"), None);
     }
 
     #[test]

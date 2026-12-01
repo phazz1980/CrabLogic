@@ -11,6 +11,7 @@ import {
 } from "@/panel/mock";
 import { deltaMm, linkArgs, moveEdit, toMm, toUnits, hitTolerance } from "@/panel/geometry";
 import { selectionOfHit } from "@/panel/selection";
+import { supplyActions } from "@/panel/supplyEdit";
 
 beforeEach(() => resetPanelMock());
 
@@ -64,6 +65,42 @@ describe("drag commands", () => {
       kind: "device",
       id: "K1",
     });
+  });
+});
+
+describe("supply lines", () => {
+  it("offers the carry-on entries for a supply line and its end", () => {
+    const bus = supplyActions({ what: "bus", index: 1, k: 0, key: "bus:1:0" });
+    expect(bus.map((a) => a.label)).toEqual([
+      "Продлить линию питания до листа…",
+      "Все линии этого листа…",
+      "Автоматически",
+    ]);
+    expect(supplyActions({ what: "bus_end", index: 1, k: 0, to: 3 }).map((a) => a.label)).toEqual(bus.map((a) => a.label));
+  });
+
+  it("builds the bus_to payloads: one line, all lines, automatic", () => {
+    const [one, all, auto] = supplyActions({ what: "bus", index: 1, k: 0, key: "bus:1:0" });
+    expect(one.edit(4)).toEqual({ kind: "bus_to", index: 1, k: 0, to: 4 });
+    expect(all.edit(4)).toEqual({ kind: "bus_to", index: 1, k: null, to: 4 });
+    expect(auto.edit(null)).toEqual({ kind: "bus_to", index: 1, k: 0, to: null });
+  });
+
+  it("builds the line_to payloads for a supply line row", () => {
+    const [ask, auto] = supplyActions({ what: "line_row", device: "L2.1" });
+    expect(ask.ask).toBe(true);
+    expect(ask.edit(5)).toEqual({ kind: "line_to", device: "L2.1", to: 5 });
+    expect(auto.ask).toBe(false);
+    expect(auto.edit(null)).toEqual({ kind: "line_to", device: "L2.1", to: null });
+  });
+
+  it("offers nothing for other hits", () => {
+    expect(supplyActions({ what: "ref", sheet: "power:0" })).toEqual([]);
+  });
+
+  it("accepts the new edits in the mock", () => {
+    expect(mockPanelLayoutEdit({ kind: "bus_to", index: 1, k: null, to: 3 })).toEqual({ ok: true });
+    expect(mockPanelLayoutEdit({ kind: "line_to", device: "L2.1", to: null })).toEqual({ ok: true });
   });
 });
 

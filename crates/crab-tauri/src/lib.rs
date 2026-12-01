@@ -22,7 +22,7 @@ use tauri::{AppHandle, State};
 
 use crate::jobs::{Jobs, Kind, PortItem};
 use crate::newproject::{CreateArgs, NewProjectOptions};
-use crate::panel::{HitJson, PaletteGroupJson, PanelSheet, PanelSheets};
+use crate::panel::{HitJson, PaletteGroupJson, PanelGroup, PanelSheet, PanelSheets};
 use crate::sim::{Action as SimAction, SimFrame, SimHandle};
 use crate::state::{AppState, PanelEdit, PanelSheetEdit, SheetEdit, Status, Tree};
 use crate::view::{BlockInfo, LogicView};
@@ -181,6 +181,19 @@ fn panel_hit(
     shift: bool,
 ) -> Result<Option<HitJson>, String> {
     lock(&state)?.panel_hit(index, x, y, tol, shift)
+}
+
+/// The devices and wires the rubber-band frame from `(x0, y0)` to `(x1, y1)` takes on the sheet `index`.
+#[tauri::command]
+fn panel_group(
+    state: Shared<'_>,
+    index: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) -> Result<PanelGroup, String> {
+    lock(&state)?.panel_group(index, x0, y0, x1, y1)
 }
 
 /// The palette of the panel: the groups with their entries and pictures.
@@ -455,6 +468,7 @@ pub fn run() {
             panel_sheets,
             panel_sheet,
             panel_hit,
+            panel_group,
             panel_palette,
             panel_drop,
             panel_layout_edit,

@@ -4,9 +4,10 @@ import * as api from "@/api";
 import type { PanelSheetInfo, PanelSheets } from "@/api";
 import { Button } from "@/components/ui/button";
 import { deleteSelection } from "@/panel/actions";
+import { toUnits } from "@/panel/geometry";
 import { PanelDialog } from "@/panel/PanelDialog";
 import { SheetView } from "@/panel/SheetView";
-import type { PanelSelection } from "@/panel/selection";
+import { deleteTargets, nudgeKeys, type PanelGroup, type PanelSelection } from "@/panel/selection";
 import type { PanelData } from "@/panel/usePanel";
 
 export interface PanelViewProps {
@@ -16,6 +17,9 @@ export interface PanelViewProps {
   onIndexChange: (index: number) => void;
   /** The selected element of the panel, or null. */
   selection: PanelSelection;
+  /** The group of the last frame, or null. */
+  group: PanelGroup | null;
+  onGroup: (group: PanelGroup | null) => void;
   /** Bumped after every change; the settings window reads the device again. */
   revision: number;
   onSelect: (sel: PanelSelection) => void;
@@ -92,6 +96,8 @@ export function PanelView({
   index,
   onIndexChange,
   selection,
+  group,
+  onGroup,
   revision,
   onSelect,
   onEdited,
@@ -113,11 +119,27 @@ export function PanelView({
         return;
       }
       if (e.key === "Delete") {
-        if (!selection) return;
+        const targets = deleteTargets(selection, group);
+        if (targets.length === 0) return;
         e.preventDefault();
-        deleteSelection(selection).then((done) => {
+        // Sequential: each device asks its own confirmation.
+        (async () => {
+          let done = false;
+          for (const t of targets) if (await deleteSelection(t)) done = true;
           if (done) onEdited(null);
-        }, onError);
+        })().catch(onError);
+        return;
+      }
+      if (e.key.startsWith("Arrow")) {
+        // 5 mm per press, 50 mm with Shift; layout edits take page units.
+        e.preventDefault();
+        const keys = nudgeKeys(data.sheet?.items ?? [], selection, group);
+        if (keys.length === 0) return;
+        const step = toUnits(e.shiftKey ? 50 : 5);
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        if (dx === 0 && dy === 0) return;
+        api.panelLayoutEdit({ kind: "move_many", keys, dx, dy }).then(() => onEdited(), onError);
         return;
       }
       if (e.key !== "PageUp" && e.key !== "PageDown") return;
@@ -128,7 +150,7 @@ export function PanelView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sheets, index, selection, onIndexChange, onSelect, onEdited, onError]);
+  }, [sheets, index, selection, group, data.sheet, onIndexChange, onSelect, onEdited, onError]);
 
   const build = () => {
     if (!info) return;
@@ -185,6 +207,8 @@ export function PanelView({
             sheetId={current?.sheet_id ?? null}
             selection={selection}
             onSelect={onSelect}
+            group={group}
+            onGroup={onGroup}
             onEdited={onEdited}
             onError={onError}
             onOpenSheet={openRef}

@@ -69,3 +69,11 @@ export function isDragHit(hit: PanelHit): boolean {
     hit.what === "bus"
   );
 }
+
+/**
+ * Whether a press starts the group frame: the left button over nothing on the sheet (not blocked by
+ * Shift over an element). The middle button pans; a press over an element keeps its own drag.
+ */
+export function frameStarts(button: number, overNothing: boolean, blocked: boolean): boolean {
+  return button === 0 && overNothing && !blocked;
+}

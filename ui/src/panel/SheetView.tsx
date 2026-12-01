@@ -9,15 +9,17 @@ import {
 } from "react";
 import { Maximize2, Minus, Plus } from "lucide-react";
 import * as api from "@/api";
-import type { PageSize, PanelHit, PanelSheet, SheetItem } from "@/api";
+import type { PageSize, PanelHit, PanelLayoutEdit, PanelSheet, SheetItem } from "@/api";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { deleteSelection, textPlace } from "@/panel/actions";
 import { TEXT_PALETTE_ID } from "@/panel/PanelPalette";
 import {
   PALETTE_DRAG_TYPE,
   deltaMm,
   hitTolerance,
+  frameStarts,
   isDragHit,
   linkArgs,
   moveEdit,
@@ -25,7 +27,15 @@ import {
   type Point,
 } from "@/panel/geometry";
 import { hitTest, opToSvg } from "@/panel/ops";
-import { itemIsSelected, selectionOfHit, selectionOfItem, type PanelSelection } from "@/panel/selection";
+import { supplyActions } from "@/panel/supplyEdit";
+import {
+  itemInGroup,
+  itemIsSelected,
+  selectionOfHit,
+  selectionOfItem,
+  type PanelGroup,
+  type PanelSelection,
+} from "@/panel/selection";
 
 /** Paper margin shown around the page, where the shadow lies. */
 const MARGIN = 40;
@@ -127,12 +137,86 @@ interface MenuState {
   items: MenuItem[];
 }
 
+/** A pending question of the sheet number of a supply line. */
+interface SheetAsk {
+  title: string;
+  min: number;
+  max: number;
+  initial: number;
+  onSubmit: (to: number) => void;
+}
+
+/** Small window asking a whole sheet number within `min`..`max`; «Применить» sends it. */
+function SheetNumberDialog({
+  title,
+  min,
+  max,
+  initial,
+  onSubmit,
+  onClose,
+}: SheetAsk & { onClose: () => void }) {
+  const [text, setText] = useState(String(initial));
+  const n = Number(text);
+  const valid = Number.isInteger(n) && n >= min && n <= max;
+  const submit = () => {
+    if (!valid) return;
+    onSubmit(n);
+    onClose();
+  };
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <Card role="dialog" aria-modal="true" className="w-full max-w-xs">
+        <CardHeader className="px-4 pb-2 pt-3">
+          <CardTitle className="text-sm">{title}</CardTitle>
+        </CardHeader>
+        <CardContent className="px-4 pb-2 pt-0">
+          <label className="flex items-center gap-2 text-xs">
+            Номер листа
+            <input
+              type="number"
+              min={min}
+              max={max}
+              autoFocus
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") submit();
+              }}
+              className="h-7 w-20 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            />
+          </label>
+          <p className="mt-1 text-[11px] text-muted-foreground">от {min} до {max}</p>
+        </CardContent>
+        <div className="flex justify-end gap-2 px-4 pb-3">
+          <Button type="button" size="sm" variant="outline" onClick={onClose}>
+            Отмена
+          </Button>
+          <Button type="button" size="sm" disabled={!valid} onClick={submit}>
+            Применить
+          </Button>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
 export interface SheetViewProps {
   sheet: PanelSheet;
   /** Sheet id for new texts (`power:0`); null where texts cannot be added (title, tables). */
   sheetId: string | null;
   selection: PanelSelection;
   onSelect: (sel: PanelSelection) => void;
+  /** The group of the last frame (right-button drag), or null. */
+  group: PanelGroup | null;
+  onGroup: (group: PanelGroup | null) => void;
   /** After an edit: the selection to show next; undefined keeps the current one. */
   onEdited: (next?: PanelSelection) => void;
   onError: (e: unknown) => void;
@@ -148,6 +232,8 @@ export function SheetView({
   sheetId,
   selection,
   onSelect,
+  group,
+  onGroup,
   onEdited,
   onError,
   onOpenSheet,
@@ -165,9 +251,12 @@ export function SheetView({
   // or a jog is held, the sheet's own lines of the wire are hidden meanwhile.
   const [wirePreview, setWirePreview] = useState<Record<number, PanelSheet["ops"][number]> | null>(null);
   const [rubber, setRubber] = useState<{ from: Point; to: Point } | null>(null);
+  // The group frame drawn by a right-button drag.
+  const [frame, setFrame] = useState<{ from: Point; to: Point } | null>(null);
   const [portTarget, setPortTarget] = useState<PortHit | null>(null);
   const [textAt, setTextAt] = useState<TextAt | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [ask, setAsk] = useState<SheetAsk | null>(null);
   const dragRef = useRef<Gesture | null>(null);
 
   // A new sheet is shown whole.
@@ -253,13 +342,18 @@ export function SheetView({
     if (cur) g.cur = cur;
     const hit = g.hit;
     if (g.moved && g.mode === null && hit !== undefined) {
-      if (g.button === 1 || (hit === null && !g.blocked)) g.mode = "pan";
+      if (g.button === 1) g.mode = "pan";
+      else if (frameStarts(g.button, hit === null, g.blocked)) g.mode = "frame";
       else if (hit === null) g.mode = "none";
       else if (hit.what === "port") g.mode = "port";
       else if (isDragHit(hit)) g.mode = "drag";
       else g.mode = "none";
     }
     if (!g.moved) return;
+    if (g.mode === "frame") {
+      setFrame({ from: g.start, to: g.cur });
+      return;
+    }
     if (g.mode === "pan") {
       setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
     } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label")) {
@@ -462,6 +556,12 @@ export function SheetView({
     }
   };
 
+  /** A frame released: the devices and wires inside it become the group (none clears it). */
+  const selectInFrame = async (from: Point, to: Point) => {
+    const res = await api.panelGroup(sheet.index, from.x, from.y, to.x, to.y);
+    onGroup(res.devices.length > 0 || res.wires.length > 0 ? res : null);
+  };
+
   const onPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
     const g = dragRef.current;
     dragRef.current = null;
@@ -469,8 +569,13 @@ export function SheetView({
     setGuide(null);
     setWirePreview(null);
     setRubber(null);
+    setFrame(null);
     setPortTarget(null);
     if (!g) return;
+    if (g.mode === "frame") {
+      selectInFrame(g.start, toUnitsAt(e.clientX, e.clientY) ?? g.cur).catch(onError);
+      return;
+    }
     if (!g.moved) {
       if (g.button === 0) click(g, e.clientX, e.clientY);
       return;
@@ -489,6 +594,26 @@ export function SheetView({
       if (done) onEdited(null);
     }, onError);
   };
+
+  const runLayoutEdit = (edit: PanelLayoutEdit) => {
+    api.panelLayoutEdit(edit).then(() => onEdited(), onError);
+  };
+
+  /** Asks the sheet number of a supply line: the sheets from the next one to the sheet count plus 8. */
+  const askSheet = (title: string, initial: number, onSubmit: (to: number) => void) => {
+    api.panelSheets().then((info) => {
+      const min = sheet.index + 2;
+      setAsk({ title, min, max: info.sheets.length + 8, initial: Math.max(min, initial), onSubmit });
+    }, onError);
+  };
+
+  const supplyItems = (hit: PanelHit): MenuItem[] =>
+    supplyActions(hit).map((a) => ({
+      label: a.label,
+      onSelect: a.ask
+        ? () => askSheet(a.label, hit.what === "bus_end" ? hit.to : sheet.index + 2, (to) => runLayoutEdit(a.edit(to)))
+        : () => runLayoutEdit(a.edit(null)),
+    }));
 
   const menuItems = (hit: PanelHit): MenuItem[] => {
     switch (hit.what) {
@@ -514,7 +639,11 @@ export function SheetView({
                 },
               ]
             : []),
+          ...supplyItems(hit),
         ];
+      case "bus_end":
+      case "line_row":
+        return supplyItems(hit);
       case "wire":
         return [
           { label: "Вернуть на место", onSelect: () => reset(hit.key) },
@@ -658,6 +787,12 @@ export function SheetView({
         )}
         {hoverItem && <Highlight item={hoverItem} ops={sheet.ops} strong={false} transform={followGhost(hoverItem)} />}
         {selectedItem && <Highlight item={selectedItem} ops={sheet.ops} strong transform={followGhost(selectedItem)} />}
+        {group &&
+          sheet.items.map((item, i) =>
+            itemInGroup(item, group) ? (
+              <Highlight key={`grp${i}`} item={item} ops={sheet.ops} strong transform={followGhost(item)} />
+            ) : null,
+          )}
         {guide &&
           (guide.axis === "h" ? (
             <line
@@ -694,6 +829,21 @@ export function SheetView({
             pointerEvents="none"
           />
         )}
+        {frame && (
+          <rect
+            x={Math.min(frame.from.x, frame.to.x)}
+            y={Math.min(frame.from.y, frame.to.y)}
+            width={Math.abs(frame.to.x - frame.from.x)}
+            height={Math.abs(frame.to.y - frame.from.y)}
+            fill="var(--primary)"
+            fillOpacity={0.12}
+            stroke="var(--primary)"
+            strokeOpacity={0.6}
+            strokeWidth={2}
+            strokeDasharray="6 4"
+            pointerEvents="none"
+          />
+        )}
         {portTarget && (
           <circle
             cx={portTarget.x}
@@ -723,6 +873,7 @@ export function SheetView({
       )}
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+      {ask && <SheetNumberDialog {...ask} onClose={() => setAsk(null)} />}
 
       <div className="absolute right-2 top-2 flex gap-1 rounded-md bg-card/90 p-1 shadow-sm">
         <Button variant="ghost" size="icon-sm" aria-label="По размеру" onClick={() => setView(fitBox(sheet.page))}>

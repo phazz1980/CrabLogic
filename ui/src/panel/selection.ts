@@ -65,3 +65,41 @@ export function itemIsSelected(item: SheetItem, selection: PanelSelection): bool
   if (!selection) return false;
   return sameSelection(selectionOfItem(item), selection);
 }
+
+/** A group of the panel: the devices and wires inside a rubber-band frame (keys as the items have them). */
+export interface PanelGroup {
+  devices: string[];
+  wires: string[];
+}
+
+/** Whether a sheet item is a member of the group: its device, or its wire key. */
+export function itemInGroup(item: SheetItem, group: PanelGroup): boolean {
+  if (item.kind === "wire") return !!item.key && group.wires.includes(item.key);
+  return (item.kind === "symbol" || item.kind === "line_row") && !!item.device && group.devices.includes(item.device);
+}
+
+/**
+ * Layout keys a nudge (arrow keys) moves: the symbols of the selected device or group, without
+ * contact tables; a selected free text or label moves by its own key. Each key once.
+ */
+export function nudgeKeys(items: SheetItem[], selection: PanelSelection, group: PanelGroup | null): string[] {
+  if (!group && selection?.kind === "text") return [`text:${selection.id}`];
+  if (!group && selection?.kind === "label") return [selection.key];
+  const devices = group ? group.devices : selection?.kind === "device" ? [selection.id] : [];
+  const keys = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== "symbol" && item.kind !== "line_row") continue;
+    if (!item.key || !item.device || item.device.endsWith("/table")) continue;
+    if (devices.includes(item.device)) keys.add(item.key);
+  }
+  return [...keys];
+}
+
+/** What Delete removes, in order: a group's wires first (a device removal may cut them), then its devices. */
+export function deleteTargets(selection: PanelSelection, group: PanelGroup | null): PanelSelection[] {
+  if (!group) return selection ? [selection] : [];
+  return [
+    ...group.wires.map((key): PanelSelection => ({ kind: "wire", key })),
+    ...group.devices.map((id): PanelSelection => ({ kind: "device", id })),
+  ];
+}

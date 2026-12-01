@@ -533,9 +533,11 @@ function findPart(key: string): MockPart | undefined {
   return undefined;
 }
 
-/** Layout edit of the mock: moves add to the shift, reset clears it; bends and jogs do nothing. */
+/** Layout edit of the mock: moves add to the shift, reset clears it; bends, jogs and supply lines do nothing. */
 export function mockPanelLayoutEdit(edit: PanelLayoutEdit): { ok: true } {
-  if (edit.kind === "bend" || edit.kind === "jog") return { ok: true };
+  if (edit.kind === "bend" || edit.kind === "jog" || edit.kind === "bus_to" || edit.kind === "line_to") {
+    return { ok: true };
+  }
   const p = findPart(edit.key);
   if (!p) throw new Error(`На листах нет элемента «${edit.key}»`);
   if (edit.kind === "reset") {
@@ -543,8 +545,39 @@ export function mockPanelLayoutEdit(edit: PanelLayoutEdit): { ok: true } {
   } else if (edit.kind === "move") {
     // Page units, like the backend.
     p.shift = { x: p.shift.x + edit.dx, y: p.shift.y + edit.dy };
+  } else if (edit.kind === "move_many") {
+    for (const key of edit.keys) {
+      const q = findPart(key);
+      if (q) q.shift = { x: q.shift.x + edit.dx, y: q.shift.y + edit.dy };
+    }
   }
   return { ok: true };
+}
+
+/**
+ * Devices of the symbols and wires of sheet `index` whose boxes lie inside the frame (page units,
+ * any corner order), as the frame of the egui editor takes them.
+ */
+export function mockPanelGroup(
+  index: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): { devices: string[]; wires: string[] } {
+  const left = Math.min(x0, x1);
+  const right = Math.max(x0, x1);
+  const top = Math.min(y0, y1);
+  const bottom = Math.max(y0, y1);
+  const devices = new Set<string>();
+  const wires: string[] = [];
+  for (const item of mockPanelSheet(index).items) {
+    const [x, y, w, h] = item.bbox;
+    if (x < left || y < top || x + w > right || y + h > bottom) continue;
+    if (item.kind === "wire" && item.key) wires.push(item.key);
+    else if (item.kind === "symbol" && item.device) devices.add(item.device);
+  }
+  return { devices: [...devices], wires };
 }
 
 /** Removes a wire of the mock by its key. */
