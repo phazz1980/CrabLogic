@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import * as api from "@/api";
-import type { PanelSheetInfo, PanelSheets } from "@/api";
+import * as api from "@crab/shared/api";
+import type { PanelSheetInfo, PanelSheets } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
-import { deleteSelection } from "@/panel/actions";
-import { toUnits } from "@/panel/geometry";
+import { deleteSelection } from "@crab/shared/panel/actions";
+import { toUnits } from "@crab/shared/panel/geometry";
 import { PanelDialog } from "@/panel/PanelDialog";
 import { SheetView } from "@/panel/SheetView";
-import { deleteTargets, nudgeKeys, type PanelGroup, type PanelSelection } from "@/panel/selection";
+import { deleteTargets, nudgeKeys, type PanelGroup, type PanelSelection } from "@crab/shared/panel/selection";
 import type { PanelData } from "@/panel/usePanel";
 
 export interface PanelViewProps {

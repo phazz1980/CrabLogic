@@ -12,7 +12,7 @@ import {
   Wifi,
   type LucideIcon,
 } from "lucide-react";
-import type { Glyph, IconName } from "@/logic/glyphs";
+import type { Glyph, IconName } from "@crab/shared/logic/glyphs";
 
 const ICONS: Record<IconName, LucideIcon> = {
   save: Save,

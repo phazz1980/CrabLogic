@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import * as api from "@/api";
+import * as api from "@crab/shared/api";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";

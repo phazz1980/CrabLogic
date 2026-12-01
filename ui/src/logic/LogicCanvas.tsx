@@ -26,15 +26,15 @@ import {
   type OnNodeDrag,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import * as api from "@/api";
-import type { LogicView, SheetEdit, SimAction, SimFrame, ViewBlock, ViewPort } from "@/api";
+import * as api from "@crab/shared/api";
+import type { LogicView, SheetEdit, SimAction, SimFrame, ViewBlock, ViewPort } from "@crab/shared/api";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { BlockNode, type BlockFlowNode } from "@/logic/BlockNode";
-import { blockMenu, linkMenu, portMenu, type CanvasMenuEntry } from "@/logic/canvasMenu";
+import { blockMenu, linkMenu, portMenu, type CanvasMenuEntry } from "@crab/shared/logic/canvasMenu";
 import { ConstDialog } from "@/logic/ConstDialog";
 import { PortMenuContext, type PortMenuFn } from "@/logic/portMenuContext";
 import { SimSetContext, type SimSetFn } from "@/logic/simContext";
-import { handlePort, inHandle, LIBRARY_DRAG_TYPE, linkColor, outHandle, snapToGrid } from "@/logic/ports";
+import { handlePort, inHandle, LIBRARY_DRAG_TYPE, linkColor, outHandle, snapToGrid } from "@crab/shared/logic/ports";
 import { LinkSheetDialog } from "@/logic/LinkSheetDialog";
 import { SheetDialog, type SheetDialogValues } from "@/logic/SheetDialog";
 import {
@@ -45,13 +45,13 @@ import {
   SheetRefMenuContext,
   type SheetRef,
 } from "@/logic/sheetRefs";
-import { neighbour, nextSheet, sheetHasContent, sheetNumbers, swapExtra } from "@/logic/sheets";
+import { neighbour, nextSheet, sheetHasContent, sheetNumbers, swapExtra } from "@crab/shared/logic/sheets";
 import { SHEET_TAB_ATTR, SheetTabs } from "@/logic/SheetTabs";
 import { SimBar } from "@/logic/SimBar";
 import { SimEdge } from "@/logic/SimEdge";
-import { groupSimPorts, sameSimPorts } from "@/logic/simFormat";
+import { groupSimPorts, sameSimPorts } from "@crab/shared/logic/simFormat";
 import { simFrame, useSimFrame } from "@/logic/simStore";
-import { findFocusBlock, STRUCT_DRAG_TYPE, TAG_DRAG_TYPE, VAR_DRAG_TYPE, type FocusRequest } from "@/logic/tags";
+import { findFocusBlock, STRUCT_DRAG_TYPE, TAG_DRAG_TYPE, VAR_DRAG_TYPE, type FocusRequest } from "@crab/shared/logic/tags";
 
 const nodeTypes = { block: BlockNode };
 /** Links are smooth steps whose width follows the simulation value of their source (SimEdge). */

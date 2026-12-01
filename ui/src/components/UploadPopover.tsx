@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Cpu, Upload } from "lucide-react";
-import * as api from "@/api";
-import type { PortInfo } from "@/api";
+import * as api from "@crab/shared/api";
+import type { PortInfo } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip } from "@/components/ui/tooltip";

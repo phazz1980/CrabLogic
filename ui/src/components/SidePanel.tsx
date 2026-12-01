@@ -3,12 +3,12 @@ import { AutoHidePanel } from "@/components/AutoHidePanel";
 import { Card, CardContent } from "@/components/ui/card";
 import { TabsContent, TabsList, TabsTrigger, Tabs } from "@/components/ui/tabs";
 import type { Mode } from "@/components/NavRail";
-import type { PanelSheets } from "@/api";
+import type { PanelSheets } from "@crab/shared/api";
 import { LibraryPanel } from "@/logic/LibraryPanel";
 import { WebWidgets } from "@/components/WebWidgets";
 import { ScreenPalette } from "@/components/ScreensPanels";
 import { PanelPalette } from "@/panel/PanelPalette";
-import type { PanelSelection } from "@/panel/selection";
+import type { PanelSelection } from "@crab/shared/panel/selection";
 
 const MAIN_TAB: Record<Mode, { value: string; label: string } | null> = {
   logic: { value: "library", label: "Библиотека" },

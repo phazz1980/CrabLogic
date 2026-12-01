@@ -25,3 +25,6 @@
 
 # Tauri: generated schemas
 /crates/crab-tauri/gen/
+
+# npm workspace (ui, ui-shared)
+node_modules/

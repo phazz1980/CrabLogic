@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react";
-import * as api from "@/api";
-import type { BlockRow, BusEdit, DisplayGroup, I2cTree, RoleGroup, TagItem, UartItem, UartTree } from "@/api";
+import * as api from "@crab/shared/api";
+import type { BlockRow, BusEdit, DisplayGroup, I2cTree, RoleGroup, TagItem, UartItem, UartTree } from "@crab/shared/api";
 import type { MenuItem } from "@/components/ContextMenu";
 import { Switch } from "@/components/Switch";
 import { Empty, SubGroup, TreeRow } from "@/components/treeParts";
 import { UartDialog } from "@/components/UartDialog";
 import { I2cDialog } from "@/components/I2cDialog";
 import { cn } from "@/lib/utils";
-import { TAG_DRAG_TYPE } from "@/logic/tags";
+import { TAG_DRAG_TYPE } from "@crab/shared/logic/tags";
 
 const NOT_ON_SHEET = "Не стоит на листе";
 

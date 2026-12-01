@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from "react";
-import * as api from "@/api";
-import type { ArrayVar, ElemType } from "@/api";
+import * as api from "@crab/shared/api";
+import type { ArrayVar, ElemType } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ELEM_TYPES, parseItems, scalarText } from "@/logic/arrays";
+import { ELEM_TYPES, parseItems, scalarText } from "@crab/shared/logic/arrays";
 
 export interface ArrayDialogProps {
   /** The array being changed; null for a new one. */

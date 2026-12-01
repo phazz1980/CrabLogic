@@ -1,11 +1,11 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
-import * as api from "@/api";
-import type { BlockInfo, I2cTree, ParamInfo } from "@/api";
+import * as api from "@crab/shared/api";
+import type { BlockInfo, I2cTree, ParamInfo } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { I2cDialog } from "@/components/I2cDialog";
 import { cn } from "@/lib/utils";
-import { durationMs, durationParts, durationText, joinParts } from "@/logic/duration";
+import { durationMs, durationParts, durationText, joinParts } from "@crab/shared/logic/duration";
 
 function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;

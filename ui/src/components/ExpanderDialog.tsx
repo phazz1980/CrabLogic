@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
-import * as api from "@/api";
-import type { ExpanderItem, I2cTree } from "@/api";
+import * as api from "@crab/shared/api";
+import type { ExpanderItem, I2cTree } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { I2cDialog } from "@/components/I2cDialog";

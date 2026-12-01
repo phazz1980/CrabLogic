@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { LogicView, ViewBlock, ViewPort } from "@/api";
+import type { LogicView, ViewBlock, ViewPort } from "@crab/shared/api";
 import { crossSheetRefs, linkCandidates, refInput, refLabel } from "@/logic/sheetRefs";
 
 const block = (id: string, sheet: number): ViewBlock => ({ id, sheet }) as ViewBlock;

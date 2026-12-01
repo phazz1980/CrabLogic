@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as api from "@/api";
-import type { JobEvent, Status, Tree } from "@/api";
-import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@/checkreport";
+import * as api from "@crab/shared/api";
+import type { JobEvent, Status, Tree } from "@crab/shared/api";
+import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@crab/shared/checkreport";
 import { AppBar } from "@/components/AppBar";
 import { usePanelPins } from "@/components/panelPins";
 import { NavRail, type Mode } from "@/components/NavRail";
@@ -17,9 +17,9 @@ import { setSimFrame } from "@/logic/simStore";
 import { BlockDialog } from "@/logic/BlockDialog";
 import { CheckPanel } from "@/logic/CheckPanel";
 import { LogicCanvas } from "@/logic/LogicCanvas";
-import type { FocusRequest, FocusTarget } from "@/logic/tags";
+import type { FocusRequest, FocusTarget } from "@crab/shared/logic/tags";
 import { PanelView } from "@/panel/PanelView";
-import type { PanelGroup, PanelSelection } from "@/panel/selection";
+import type { PanelGroup, PanelSelection } from "@crab/shared/panel/selection";
 import { usePanelData, type PanelData } from "@/panel/usePanel";
 import { useTheme } from "@/theme/useTheme";
 

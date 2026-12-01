@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import { Plus } from "lucide-react";
-import type { SheetInfo } from "@/api";
+import type { SheetInfo } from "@crab/shared/api";
 import { cn } from "@/lib/utils";
-import { tabLabel } from "@/logic/sheets";
+import { tabLabel } from "@crab/shared/logic/sheets";
 
 /** Attribute of a tab: a block dropped on it moves to that sheet (LogicCanvas). */
 export const SHEET_TAB_ATTR = "data-sheet-tab";

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import * as api from "@/api";
-import type { PanelSheet, PanelSheets } from "@/api";
+import * as api from "@crab/shared/api";
+import type { PanelSheet, PanelSheets } from "@crab/shared/api";
 
 export interface PanelData {
   /** The document: format, language, sheet list, error count. */

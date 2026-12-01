@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
-import type { LogicView, ViewPort } from "@/api";
+import type { LogicView, ViewPort } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { signalColor } from "@/logic/ports";
+import { signalColor } from "@crab/shared/logic/ports";
 import { linkCandidates, type LinkCandidate } from "@/logic/sheetRefs";
-import { tabLabel } from "@/logic/sheets";
+import { tabLabel } from "@crab/shared/logic/sheets";
 
 export interface LinkSheetDialogProps {
   view: LogicView;

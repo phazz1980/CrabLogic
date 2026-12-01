@@ -1,8 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { PanelSheets } from "@/api";
+import type { PanelSheets } from "@crab/shared/api";
 import { PanelProperties } from "@/panel/PanelProperties";
-import type { PanelSelection } from "@/panel/selection";
+import type { PanelSelection } from "@crab/shared/panel/selection";
 
 export interface PanelDialogProps {
   info: PanelSheets | null;

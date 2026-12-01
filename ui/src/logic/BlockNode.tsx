@@ -1,11 +1,11 @@
 import { useContext, useState, type CSSProperties } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
-import type { SimPort, ViewBlock, ViewPort } from "@/api";
+import type { SimPort, ViewBlock, ViewPort } from "@crab/shared/api";
 import { cn } from "@/lib/utils";
-import { HEADER_H, inHandle, outHandle, portY, ROW_H, signalColor } from "@/logic/ports";
+import { HEADER_H, inHandle, outHandle, portY, ROW_H, signalColor } from "@crab/shared/logic/ports";
 import { PortMenuContext } from "@/logic/portMenuContext";
 import { SimSetContext } from "@/logic/simContext";
-import { formatSimLabel, normalizeSimNumber, simHzTitle } from "@/logic/simFormat";
+import { formatSimLabel, normalizeSimNumber, simHzTitle } from "@crab/shared/logic/simFormat";
 import { GoToBlockContext, OpenPageContext, refLabel, SheetRefMenuContext, type SheetRef } from "@/logic/sheetRefs";
 
 export interface BlockNodeData extends Record<string, unknown> {

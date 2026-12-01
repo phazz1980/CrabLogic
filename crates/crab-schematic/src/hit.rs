@@ -821,7 +821,21 @@ pub fn grab_at(
 ) -> Option<Hit> {
     // With Shift held only a free text is taken: nothing else on the sheet is grabbed or moved.
     if mods.shift {
-        return label_at(sheet, p).and_then(text_id).map(|id| Hit::Text { id });
+        // Only free texts count: a designation lying over a text must not hide it.
+        return sheet
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| {
+                let ItemKind::Label { key } = &item.kind else {
+                    return None;
+                };
+                let id = text_id(key)?;
+                item_bounds(sheet, item)
+                    .is_some_and(|r| r.expand(3.0).contains(p))
+                    .then_some(id)
+            })
+            .map(|id| Hit::Text { id });
     }
     if let Some(id) = label_at(sheet, p).and_then(text_id) {
         return Some(Hit::Text { id });
@@ -888,7 +902,8 @@ pub fn hit_at(
 ) -> Option<Hit> {
     let sheet = doc.sheets.get(index)?;
     let p = (x, y);
-    if let Some((target, zone)) = ref_at(sheet, p) {
+    // With Shift only a text answers, so a reference does not take the press.
+    if let Some((target, zone)) = ref_at(sheet, p).filter(|_| !shift) {
         return Some(Hit::Ref {
             sheet: target.map_or(index, |n| n.saturating_sub(1)),
             zone,

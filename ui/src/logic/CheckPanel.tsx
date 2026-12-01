@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp, CircleX, TriangleExclamationPoint, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { reportRows, reportSummary, type CheckReport } from "@/checkreport";
+import { reportRows, reportSummary, type CheckReport } from "@crab/shared/checkreport";
 import { cn } from "@/lib/utils";
 
 export interface CheckPanelProps {

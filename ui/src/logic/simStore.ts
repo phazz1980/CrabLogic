@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { SimFrame } from "@/api";
+import type { SimFrame } from "@crab/shared/api";
 
 /**
  * The latest simulation frame, outside React state: frames come ten times a second, and only the

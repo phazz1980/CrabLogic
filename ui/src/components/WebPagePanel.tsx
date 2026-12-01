@@ -1,10 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ExternalLink, Monitor, Smartphone, Tablet, type LucideIcon } from "lucide-react";
-import * as api from "@/api";
-import type { BlockInfo } from "@/api";
+import * as api from "@crab/shared/api";
+import type { BlockInfo } from "@crab/shared/api";
 import { Switch } from "@/components/Switch";
 import { SubGroup } from "@/components/treeParts";
-import { designerView, onDesignerView, setDesignerView, type Width } from "@/components/designerLink";
+import { designerView, onDesignerView, setDesignerView, type Width } from "@crab/shared/components/designerLink";
 import { ParamField } from "@/logic/PropertiesPanel";
 import { cn } from "@/lib/utils";
 

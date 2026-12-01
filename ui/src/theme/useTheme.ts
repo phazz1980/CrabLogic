@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { applyTheme, loadThemeChoice, saveThemeChoice, type ThemeChoice } from "./apply";
+import { applyTheme, loadThemeChoice, saveThemeChoice, type ThemeChoice } from "@crab/shared/theme/apply";
 
 export interface ThemeControls extends ThemeChoice {
   toggleDark: () => void;

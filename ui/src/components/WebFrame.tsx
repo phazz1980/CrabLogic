@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { isTauri, simSet } from "@/api";
+import { isTauri, simSet } from "@crab/shared/api";
 import { onSimFrame, simFrame } from "@/logic/simStore";
-import { currentPageBase } from "@/webbase";
+import { currentPageBase } from "@crab/shared/webbase";
 import {
   designerView,
   onPanelDrag,
@@ -12,7 +12,7 @@ import {
   setDesignerTarget,
   setFromDesigner,
   type PaletteItem,
-} from "@/components/designerLink";
+} from "@crab/shared/components/designerLink";
 
 type Reach = "checking" | "ok" | "down";
 

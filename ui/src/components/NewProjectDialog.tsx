@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Cpu } from "lucide-react";
-import * as api from "@/api";
-import type { NewProjectOptions, ProjectExists, Status } from "@/api";
+import * as api from "@crab/shared/api";
+import type { NewProjectOptions, ProjectExists, Status } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
@@ -13,7 +13,7 @@ import {
   type LinkMode,
   type NewProjectForm,
   type StartMode,
-} from "@/newproject";
+} from "@crab/shared/newproject";
 
 function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;

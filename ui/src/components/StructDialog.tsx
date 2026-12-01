@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { Plus, X } from "lucide-react";
-import * as api from "@/api";
-import type { ElemType, StructField, StructVar } from "@/api";
+import * as api from "@crab/shared/api";
+import type { ElemType, StructField, StructVar } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ELEM_TYPES, parseScalar, scalarText } from "@/logic/arrays";
+import { ELEM_TYPES, parseScalar, scalarText } from "@crab/shared/logic/arrays";
 
 export interface StructDialogProps {
   /** The structure being changed; null for a new one. */

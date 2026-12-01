@@ -10,8 +10,8 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
-import * as api from "@/api";
-import type { LibItem, LibraryView, UserBlock, UserFolder, UserLibEdit } from "@/api";
+import * as api from "@crab/shared/api";
+import type { LibItem, LibraryView, UserBlock, UserFolder, UserLibEdit } from "@crab/shared/api";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -20,7 +20,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { BlockGlyph } from "@/logic/BlockGlyph";
-import { glyphFor } from "@/logic/glyphs";
+import { glyphFor } from "@crab/shared/logic/glyphs";
 import {
   blocksIn,
   currentFolder,
@@ -29,8 +29,8 @@ import {
   itemText,
   leaf,
   subfolders,
-} from "@/logic/libraryTree";
-import { LIBRARY_DRAG_TYPE } from "@/logic/ports";
+} from "@crab/shared/logic/libraryTree";
+import { LIBRARY_DRAG_TYPE } from "@crab/shared/logic/ports";
 
 function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;

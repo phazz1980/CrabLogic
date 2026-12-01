@@ -8,12 +8,12 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Maximize2, Minus, Plus } from "lucide-react";
-import * as api from "@/api";
-import type { PageSize, PanelHit, PanelLayoutEdit, PanelSheet, SheetItem } from "@/api";
+import * as api from "@crab/shared/api";
+import type { PageSize, PanelHit, PanelLayoutEdit, PanelSheet, SheetItem } from "@crab/shared/api";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { deleteSelection, textPlace } from "@/panel/actions";
+import { deleteSelection, textPlace } from "@crab/shared/panel/actions";
 import { TEXT_PALETTE_ID } from "@/panel/PanelPalette";
 import {
   PALETTE_DRAG_TYPE,
@@ -27,9 +27,9 @@ import {
   portRef,
   toMm,
   type Point,
-} from "@/panel/geometry";
-import { hitTest, opToSvg } from "@/panel/ops";
-import { supplyActions } from "@/panel/supplyEdit";
+} from "@crab/shared/panel/geometry";
+import { hitTest, opToSvg } from "@crab/shared/panel/ops";
+import { supplyActions } from "@crab/shared/panel/supplyEdit";
 import {
   itemInGroup,
   itemIsSelected,
@@ -39,7 +39,7 @@ import {
   toggleInGroup,
   type PanelGroup,
   type PanelSelection,
-} from "@/panel/selection";
+} from "@crab/shared/panel/selection";
 
 /** Paper margin shown around the page, where the shadow lies. */
 const MARGIN = 40;
@@ -101,7 +101,7 @@ interface Gesture {
   /** What is under the press; undefined while `panel_hit` runs. */
   hit: PanelHit | null | undefined;
   moved: boolean;
-  mode: "pan" | "drag" | "port" | "none" | null;
+  mode: "pan" | "drag" | "port" | "frame" | "none" | null;
   /** A hover probe of a port is in flight. */
   probing: boolean;
   /** Ctrl (or Cmd) was held at the press: the pick joins the group instead of replacing the selection. */
@@ -303,12 +303,18 @@ export function SheetView({
   // without it the outline would sit in the way of moving the elements under it.
   const localItemAt = (clientX: number, clientY: number, shift: boolean): number | null => {
     const p = toUnitsAt(clientX, clientY);
+    if (shift) {
+      // Only free texts count with Shift: a smaller item over a text must not hide it.
+      if (!p) return null;
+      const texts = sheet.items.filter((it) => it.kind === "label" && it.key?.startsWith("text:"));
+      const found = hitTest(texts, p.x, p.y);
+      return found === null ? null : sheet.items.indexOf(texts[found]);
+    }
     const i = p ? hitTest(sheet.items, p.x, p.y) : null;
     if (i === null) return null;
     const item = sheet.items[i];
-    const isText = item.kind === "label" && item.key?.startsWith("text:");
-    if (shift) return isText ? i : null;
-    if (isText) return null;
+    // Labels (designations) are outlined and taken like texts: not without Shift, as in allowedHit.
+    if (item.kind === "label") return null;
     // A contact table is moved with Shift only, as in the editor.
     if (item.device?.endsWith("/table")) return null;
     return i;
