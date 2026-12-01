@@ -21,8 +21,10 @@ import {
   hitTolerance,
   frameStarts,
   isDragHit,
-  linkArgs,
+  busKey,
   moveEdit,
+  onTerminal,
+  portRef,
   toMm,
   type Point,
 } from "@/panel/geometry";
@@ -33,6 +35,8 @@ import {
   itemIsSelected,
   selectionOfHit,
   selectionOfItem,
+  mergeGroups,
+  toggleInGroup,
   type PanelGroup,
   type PanelSelection,
 } from "@/panel/selection";
@@ -56,8 +60,6 @@ const DRAG_SLOP = 3;
 /** Screen pixels around the pointer that a hit still counts. */
 const HIT_PIXELS = 6;
 const ZOOM_STEP = 1.1;
-
-type PortHit = Extract<PanelHit, { what: "port" }>;
 
 interface Box {
   x: number;
@@ -102,6 +104,8 @@ interface Gesture {
   mode: "pan" | "drag" | "port" | "none" | null;
   /** A hover probe of a port is in flight. */
   probing: boolean;
+  /** Ctrl (or Cmd) was held at the press: the pick joins the group instead of replacing the selection. */
+  ctrl: boolean;
   /** Shift was held at the press: only then a free text is selected and moved. */
   shift: boolean;
   /** Shift was held and an element was under the press: it is neither moved nor panned over. */
@@ -253,7 +257,8 @@ export function SheetView({
   const [rubber, setRubber] = useState<{ from: Point; to: Point } | null>(null);
   // The group frame drawn by a right-button drag.
   const [frame, setFrame] = useState<{ from: Point; to: Point } | null>(null);
-  const [portTarget, setPortTarget] = useState<PortHit | null>(null);
+  // What is under the pointer while a wire is dragged from a terminal: a port or a supply line.
+  const [dropTarget, setDropTarget] = useState<PanelHit | null>(null);
   const [textAt, setTextAt] = useState<TextAt | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [ask, setAsk] = useState<SheetAsk | null>(null);
@@ -411,7 +416,7 @@ export function SheetView({
           .panelHit(sheet.index, g.cur.x, g.cur.y, tol, g.shift)
           .then((h) => {
             g.probing = false;
-            if (dragRef.current === g) setPortTarget(h && h.what === "port" ? h : null);
+            if (dragRef.current === g) setDropTarget(h);
           })
           .catch(() => {
             g.probing = false;
@@ -438,6 +443,7 @@ export function SheetView({
       mode: e.button === 1 ? "pan" : null,
       probing: false,
       shift: e.shiftKey,
+      ctrl: e.ctrlKey || e.metaKey,
       blocked: false,
     };
     dragRef.current = g;
@@ -471,20 +477,27 @@ export function SheetView({
     update(g, e.clientX, e.clientY);
   };
 
+  /** A click picks `sel`; with Ctrl a device or a wire joins the group (or leaves it). */
+  const pick = (g: Gesture, sel: PanelSelection) => {
+    const grouped = g.ctrl ? toggleInGroup(selection, group, sel) : null;
+    if (g.ctrl && (sel?.kind === "device" || sel?.kind === "wire")) onGroup(grouped);
+    else onSelect(sel);
+  };
+
   /** A press without a move: select what is under it, or nothing; a reference opens its sheet. */
   const click = (g: Gesture, clientX: number, clientY: number) => {
     const hit = g.hit;
     if (hit === undefined) {
       const i = localItemAt(clientX, clientY, g.shift);
       const item = i === null ? undefined : sheet.items[i];
-      onSelect(item ? selectionOfItem(item) : null);
+      pick(g, item ? selectionOfItem(item) : null);
       return;
     }
     if (hit?.what === "ref") {
       onOpenSheet(hit.sheet);
       return;
     }
-    onSelect(selectionOfHit(hit));
+    pick(g, selectionOfHit(hit));
   };
 
   /** Commits a drag on release: one layout edit, a text move, or a link between terminals. */
@@ -548,18 +561,18 @@ export function SheetView({
     }
     if (g.mode === "port" && hit.what === "port") {
       const tol = hitTolerance(HIT_PIXELS, screenPerUnit());
-      const dest = await api.panelHit(sheet.index, g.cur.x, g.cur.y, tol);
-      const args = dest?.what === "port" ? linkArgs(hit, dest) : null;
-      if (!args) return;
-      await api.runCommand("link_panel_terminals", args);
+      if (onTerminal(hit, g.cur, tol)) return;
+      // The command decides what the release point means: a terminal, a supply line or nothing.
+      await api.panelConnect(sheet.index, portRef(hit.device, hit.port), g.cur.x, g.cur.y, tol);
       onEdited({ kind: "device", id: hit.device });
     }
   };
 
   /** A frame released: the devices and wires inside it become the group (none clears it). */
-  const selectInFrame = async (from: Point, to: Point) => {
+  const selectInFrame = async (from: Point, to: Point, merge: boolean) => {
     const res = await api.panelGroup(sheet.index, from.x, from.y, to.x, to.y);
-    onGroup(res.devices.length > 0 || res.wires.length > 0 ? res : null);
+    const found = merge ? mergeGroups(selection, group, res) : res;
+    onGroup(found.devices.length > 0 || found.wires.length > 0 ? found : null);
   };
 
   const onPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -570,10 +583,10 @@ export function SheetView({
     setWirePreview(null);
     setRubber(null);
     setFrame(null);
-    setPortTarget(null);
+    setDropTarget(null);
     if (!g) return;
     if (g.mode === "frame") {
-      selectInFrame(g.start, toUnitsAt(e.clientX, e.clientY) ?? g.cur).catch(onError);
+      selectInFrame(g.start, toUnitsAt(e.clientX, e.clientY) ?? g.cur, g.ctrl).catch(onError);
       return;
     }
     if (!g.moved) {
@@ -793,6 +806,13 @@ export function SheetView({
               <Highlight key={`grp${i}`} item={item} ops={sheet.ops} strong transform={followGhost(item)} />
             ) : null,
           )}
+        {/* While a wire is dragged from a terminal every supply line is lit; the one under the pointer brightly. */}
+        {rubber &&
+          sheet.items.map((item, i) =>
+            item.kind === "bus" ? (
+              <Highlight key={`sup${i}`} item={item} ops={sheet.ops} strong={item.key === busKey(dropTarget)} />
+            ) : null,
+          )}
         {guide &&
           (guide.axis === "h" ? (
             <line
@@ -844,10 +864,10 @@ export function SheetView({
             pointerEvents="none"
           />
         )}
-        {portTarget && (
+        {dropTarget?.what === "port" && (
           <circle
-            cx={portTarget.x}
-            cy={portTarget.y}
+            cx={dropTarget.x}
+            cy={dropTarget.y}
             r={24}
             fill="none"
             stroke="var(--primary)"

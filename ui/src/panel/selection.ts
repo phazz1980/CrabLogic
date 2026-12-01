@@ -10,6 +10,12 @@ export type PanelSelection =
   | { kind: "text"; id: number }
   | null;
 
+/** The device a part belongs to: `K1/coil` is the device `K1` (a part selects its device, as in egui). */
+export function ownerOf(device: string): string {
+  const at = device.indexOf("/");
+  return at < 0 ? device : device.slice(0, at);
+}
+
 /** The selection a hit of the pointer means; null for a hit that selects nothing. */
 export function selectionOfHit(hit: PanelHit | null): PanelSelection {
   if (!hit) return null;
@@ -17,7 +23,7 @@ export function selectionOfHit(hit: PanelHit | null): PanelSelection {
     case "symbol":
     case "line_row":
     case "port":
-      return { kind: "device", id: hit.device };
+      return { kind: "device", id: ownerOf(hit.device) };
     case "wire":
     case "bend":
     case "jog":
@@ -34,7 +40,7 @@ export function selectionOfHit(hit: PanelHit | null): PanelSelection {
 /** The selection of an item of a sheet; a bus selects nothing. */
 export function selectionOfItem(item: SheetItem): PanelSelection {
   if ((item.kind === "symbol" || item.kind === "line_row") && item.device) {
-    return { kind: "device", id: item.device };
+    return { kind: "device", id: ownerOf(item.device) };
   }
   if (item.kind === "wire" && item.key) return { kind: "wire", key: item.key };
   if (item.kind === "label" && item.key) {
@@ -75,7 +81,7 @@ export interface PanelGroup {
 /** Whether a sheet item is a member of the group: its device, or its wire key. */
 export function itemInGroup(item: SheetItem, group: PanelGroup): boolean {
   if (item.kind === "wire") return !!item.key && group.wires.includes(item.key);
-  return (item.kind === "symbol" || item.kind === "line_row") && !!item.device && group.devices.includes(item.device);
+  return (item.kind === "symbol" || item.kind === "line_row") && !!item.device && group.devices.includes(ownerOf(item.device));
 }
 
 /**
@@ -90,7 +96,7 @@ export function nudgeKeys(items: SheetItem[], selection: PanelSelection, group: 
   for (const item of items) {
     if (item.kind !== "symbol" && item.kind !== "line_row") continue;
     if (!item.key || !item.device || item.device.endsWith("/table")) continue;
-    if (devices.includes(item.device)) keys.add(item.key);
+    if (devices.includes(ownerOf(item.device))) keys.add(item.key);
   }
   return [...keys];
 }
@@ -102,4 +108,35 @@ export function deleteTargets(selection: PanelSelection, group: PanelGroup | nul
     ...group.wires.map((key): PanelSelection => ({ kind: "wire", key })),
     ...group.devices.map((id): PanelSelection => ({ kind: "device", id })),
   ];
+}
+
+/** The group a selection stands for: a single device or wire becomes a group of one, others none. */
+function groupOfSelection(selection: PanelSelection): PanelGroup {
+  return {
+    devices: selection?.kind === "device" ? [selection.id] : [],
+    wires: selection?.kind === "wire" ? [selection.key] : [],
+  };
+}
+
+/**
+ * Ctrl+click: adds the picked device or wire to the group (the single selection joins it), or takes
+ * it out when it is already there. Null when the group becomes empty or the pick cannot be grouped.
+ */
+export function toggleInGroup(selection: PanelSelection, group: PanelGroup | null, picked: PanelSelection): PanelGroup | null {
+  if (picked?.kind !== "device" && picked?.kind !== "wire") return null;
+  const base = group ?? groupOfSelection(selection);
+  const list = picked.kind === "device" ? base.devices : base.wires;
+  const id = picked.kind === "device" ? picked.id : picked.key;
+  const next = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+  const result = picked.kind === "device" ? { ...base, devices: next } : { ...base, wires: next };
+  return result.devices.length + result.wires.length > 0 ? result : null;
+}
+
+/** Ctrl+frame: what the frame found is added to the group (or to the single selection). */
+export function mergeGroups(selection: PanelSelection, group: PanelGroup | null, found: PanelGroup): PanelGroup {
+  const base = group ?? groupOfSelection(selection);
+  return {
+    devices: [...new Set([...base.devices, ...found.devices])],
+    wires: [...new Set([...base.wires, ...found.wires])],
+  };
 }

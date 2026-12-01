@@ -232,6 +232,20 @@ fn panel_delete_wire(state: Shared<'_>, key: String) -> Result<(), String> {
     lock(&state)?.panel_delete_wire(&key)
 }
 
+/// Connects the terminal `from` (`K1:A1`) to what a wire released at `(x, y)` on the sheet `index`
+/// ends on (see `AppState::panel_connect`).
+#[tauri::command]
+fn panel_connect(
+    state: Shared<'_>,
+    index: usize,
+    from: String,
+    x: f32,
+    y: f32,
+    tol: f32,
+) -> Result<(), String> {
+    lock(&state)?.panel_connect(index, &from, x, y, tol)
+}
+
 /// Checks the project: the `check` command of the shared set (errors, warnings, order).
 #[tauri::command]
 fn check_project(state: Shared<'_>) -> Result<Value, String> {
@@ -474,6 +488,7 @@ pub fn run() {
             panel_layout_edit,
             panel_sheet_edit,
             panel_delete_wire,
+            panel_connect,
             build_modules,
             list_ports,
             upload,

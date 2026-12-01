@@ -19,6 +19,7 @@ import { mockSimEngine, mockSimStart, mockSimStop, mockSimSubscribe } from "@/lo
 import {
   mockPanelDeviceList,
   mockPanelDelete,
+  mockPanelConnect,
   mockPanelDrop,
   mockPanelGroup,
   mockPanelHit,
@@ -1134,6 +1135,15 @@ export interface PanelDropArgs {
 export function panelHit(index: number, x: number, y: number, tol: number, shift = false): Promise<PanelHit | null> {
   if (!isTauri()) return mockCall(mockPanelHit(index, x, y, tol));
   return invoke<PanelHit | null>("panel_hit", { index, x, y, tol, shift });
+}
+
+/**
+ * Connects terminal `from` (`K1:A1`) to what the release point `x, y` (page units) means on sheet
+ * `index`: another terminal, a supply line or nothing. Rejects with a message when it cannot connect.
+ */
+export function panelConnect(index: number, from: string, x: number, y: number, tol: number): Promise<unknown> {
+  if (!isTauri()) return mockCall(mockPanelConnect());
+  return invoke<unknown>("panel_connect", { index, from, x, y, tol });
 }
 
 /** The palette of the panel: elements grouped as in the egui palette. */

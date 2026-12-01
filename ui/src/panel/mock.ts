@@ -481,6 +481,11 @@ export function mockPanelHit(index: number, x: number, y: number, tol: number): 
   return null;
 }
 
+/** A connection is not drawn in the browser run: the mock answers ok and keeps the sheet as it is. */
+export function mockPanelConnect(): { ok: true } {
+  return { ok: true };
+}
+
 /** The palette of the mock, grouped as the palette of the egui editor. */
 export function mockPanelPalette(): PaletteGroup[] {
   const groups = new Map<string, PaletteGroup>();

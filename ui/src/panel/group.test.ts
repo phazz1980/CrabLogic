@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { SheetItem } from "@/api";
 import { mockPanelGroup, mockPanelLayoutEdit, mockPanelSheet, resetPanelMock } from "@/panel/mock";
 import { frameStarts } from "@/panel/geometry";
-import { deleteTargets, itemInGroup, nudgeKeys } from "@/panel/selection";
+import { deleteTargets, itemInGroup, itemIsSelected, mergeGroups, nudgeKeys, selectionOfHit, toggleInGroup } from "@/panel/selection";
 
 beforeEach(() => resetPanelMock());
 
@@ -83,5 +83,28 @@ describe("mock frame and nudge", () => {
     mockPanelLayoutEdit({ kind: "move_many", keys: ["control:SB1"], dx: 20, dy: 0 });
     const after = mockPanelSheet(2).items.find((i) => i.device === "SB1")!.bbox[0];
     expect(after - before).toBe(20);
+  });
+});
+
+describe("a part selects its device", () => {
+  it("maps a coil hit and a coil item to the device and keeps the coil in a group", () => {
+    expect(selectionOfHit({ what: "symbol", device: "K1/coil", view: "v", key: "k" })).toEqual({ kind: "device", id: "K1" });
+    const item = { kind: "symbol", device: "K1/coil", key: "power:K1/coil", ops: [], bbox: [0, 0, 1, 1] } as unknown as SheetItem;
+    expect(itemIsSelected(item, { kind: "device", id: "K1" })).toBe(true);
+    expect(itemInGroup(item, { devices: ["K1"], wires: [] })).toBe(true);
+    expect(nudgeKeys([item], { kind: "device", id: "K1" }, null)).toEqual(["power:K1/coil"]);
+  });
+});
+
+describe("Ctrl adds to the group", () => {
+  const dev = (id: string) => ({ kind: "device", id }) as const;
+  it("folds the single selection in, toggles a pick and merges a frame", () => {
+    const one = toggleInGroup(dev("K1"), null, dev("SB1"));
+    expect(one).toEqual({ devices: ["K1", "SB1"], wires: [] });
+    expect(toggleInGroup(null, one, { kind: "wire", key: "w1" })).toEqual({ devices: ["K1", "SB1"], wires: ["w1"] });
+    expect(toggleInGroup(null, one, dev("K1"))).toEqual({ devices: ["SB1"], wires: [] });
+    expect(toggleInGroup(dev("K1"), null, dev("K1"))).toBeNull();
+    expect(toggleInGroup(null, one, { kind: "text", id: 1 })).toBeNull();
+    expect(mergeGroups(dev("K1"), null, { devices: ["K1", "M1"], wires: ["w2"] })).toEqual({ devices: ["K1", "M1"], wires: ["w2"] });
   });
 });

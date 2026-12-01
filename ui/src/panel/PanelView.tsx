@@ -131,11 +131,11 @@ export function PanelView({
         return;
       }
       if (e.key.startsWith("Arrow")) {
-        // 5 mm per press, 50 mm with Shift; layout edits take page units.
+        // 1 mm per press, 5 mm with Shift; layout edits take page units.
         e.preventDefault();
         const keys = nudgeKeys(data.sheet?.items ?? [], selection, group);
         if (keys.length === 0) return;
-        const step = toUnits(e.shiftKey ? 50 : 5);
+        const step = toUnits(e.shiftKey ? 5 : 1);
         const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
         const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
         if (dx === 0 && dy === 0) return;

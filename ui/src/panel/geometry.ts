@@ -57,6 +57,16 @@ export function linkArgs(
   return { from: portRef(from.device, from.port), to: portRef(to.device, to.port) };
 }
 
+/** Whether a release point stands on the terminal the drag started from: nothing is connected then. */
+export function onTerminal(start: Point, cur: Point, tol: number): boolean {
+  return Math.hypot(cur.x - start.x, cur.y - start.y) <= tol;
+}
+
+/** Key of the supply line a probe found under the pointer, or null. */
+export function busKey(hit: PanelHit | null | undefined): string | null {
+  return hit?.what === "bus" ? hit.key : null;
+}
+
 /** Whether a hit starts a drag that changes the layout or a text. */
 export function isDragHit(hit: PanelHit): boolean {
   return (
