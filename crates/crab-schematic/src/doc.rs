@@ -107,6 +107,21 @@ impl Page {
         self.inner.w / self.columns as f32
     }
 
+    /// Number of coordinate columns across the frame (`8` on A4, `12` on A3).
+    pub(crate) fn columns(&self) -> usize {
+        self.columns
+    }
+
+    /// Left edge of coordinate column `col` (0-based), inside the frame.
+    pub(crate) fn zone_left(&self, col: usize) -> f32 {
+        self.inner.x + col as f32 * self.column_width()
+    }
+
+    /// Width of one coordinate column across the frame.
+    pub(crate) fn zone_width(&self) -> f32 {
+        self.column_width()
+    }
+
     /// Free area of a sheet inside the inner line, above the title block: one module from the
     /// lines.
     pub fn x0(&self) -> f32 {

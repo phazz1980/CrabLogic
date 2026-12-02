@@ -617,3 +617,53 @@ fn the_rows_of_a_line_move_up_and_down() {
         .set_shift(&crab_schematic::power::rows_key("W1"), 0.0, 50.0);
     assert!((row_y(&project) - before - 50.0).abs() < 0.5);
 }
+
+/// A marked main device stays across the entering lines in column 1 even when it branches to
+/// multiple downstream breakers or when another circuit hangs directly on the feed.
+#[test]
+fn main_device_stays_in_column_one_with_branches_and_multiple_feed_chains() {
+    let panel = r#"
+supply = "ac400"
+
+[[device]]
+id = "X1"
+kind = "feed"
+load = "Q1"
+
+[[device]]
+id = "Q1"
+kind = "breaker"
+poles = 3
+main = true
+load = "Q2"
+
+[[device]]
+id = "Q2"
+kind = "breaker"
+poles = 3
+
+[[device]]
+id = "Q3"
+kind = "breaker"
+poles = 3
+from = "Q1"
+
+[[device]]
+id = "Q4"
+kind = "breaker"
+poles = 3
+"#;
+    let project = pump(panel);
+    let (q1_x, q1_y) = port_at_y(&project, "Q1");
+    let (q2_x, q2_y) = port_at_y(&project, "Q2");
+    let (q3_x, q3_y) = port_at_y(&project, "Q3");
+    let (q4_x, q4_y) = port_at_y(&project, "Q4");
+    assert!(
+        q1_y > q2_y && q1_y > q3_y && q1_y > q4_y,
+        "{q1_y} {q2_y} {q3_y} {q4_y}"
+    );
+    assert!(
+        q1_x < q2_x && q1_x < q3_x && q1_x < q4_x,
+        "{q1_x} {q2_x} {q3_x} {q4_x}"
+    );
+}

@@ -167,6 +167,84 @@ fn the_default_format_is_a3() {
 }
 
 #[test]
+fn a4_power_sheet_has_eight_columns_aligned_with_coordinate_zones() {
+    let panel = r#"
+supply = "ac400"
+
+[[device]]
+id = "Q2.1"
+kind = "switch"
+poles = 3
+main = true
+load = "Q2.2"
+
+[[device]]
+id = "Q2.2"
+kind = "breaker"
+poles = 3
+
+[[device]]
+id = "Q2.3"
+kind = "breaker"
+poles = 3
+from = "Q2.1"
+
+[[device]]
+id = "Q2.4"
+kind = "breaker"
+poles = 3
+from = "Q2.1"
+
+[[device]]
+id = "Q2.5"
+kind = "breaker"
+poles = 3
+from = "Q2.1"
+
+[[device]]
+id = "Q2.6"
+kind = "breaker"
+poles = 1
+from = "Q2.1"
+
+[[device]]
+id = "Q2.7"
+kind = "breaker"
+poles = 1
+from = "Q2.1"
+
+[[device]]
+id = "Q2.8"
+kind = "breaker"
+poles = 1
+from = "Q2.1"
+
+[[device]]
+id = "Q2.9"
+kind = "breaker"
+poles = 1
+from = "Q2.1"
+"#;
+    let lib = library();
+    let (doc, _) = build_document_in(&project(panel), &lib, Lang::Ru, Format::A4).unwrap();
+    // Q2.1..Q2.7 fill zones 1..7 on the first power sheet (sheet 2), leaving zone 8 for outgoing transfer.
+    for (i, id) in ["Q2.1", "Q2.2", "Q2.3", "Q2.4", "Q2.5", "Q2.6", "Q2.7"]
+        .iter()
+        .enumerate()
+    {
+        let at = &doc.power_at[*id];
+        assert_eq!(at.sheet, 2, "{id} should be on first power sheet: {at:?}");
+        assert_eq!(at.zone, (i + 1).to_string(), "{id} zone mismatch");
+    }
+    // On the second power sheet (sheet 3), zone 1 is reserved for incoming transfer, so Q2.8 and
+    // Q2.9 start in zones 2 and 3.
+    assert_eq!(doc.power_at["Q2.8"].sheet, 3);
+    assert_eq!(doc.power_at["Q2.8"].zone, "2");
+    assert_eq!(doc.power_at["Q2.9"].sheet, 3);
+    assert_eq!(doc.power_at["Q2.9"].zone, "3");
+}
+
+#[test]
 fn references_on_the_same_sheet_leave_the_sheet_out() {
     use crab_schematic::Xref;
     let at = Xref {

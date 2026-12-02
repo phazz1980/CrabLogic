@@ -156,4 +156,20 @@ describe("mock edits", () => {
     const panel = mockPanelRun("get_panel", {}) as { result: { texts: { text: string }[] } };
     expect(panel.result.texts.map((t) => t.text)).toContain("Тест");
   });
+
+  it("disconnects and reconnects a device via reconnect_panel_device", () => {
+    mockPanelRun("reconnect_panel_device", { id: "K1", disconnected: true });
+    const afterDisconnect = (
+      mockPanelRun("get_panel", {}) as { result: { devices: { id: string; load: string; free?: boolean }[] } }
+    ).result.devices;
+    expect(afterDisconnect.find((d) => d.id === "K1")?.free).toBe(true);
+    expect(afterDisconnect.find((d) => d.id === "QF1")?.load).toBe("");
+
+    mockPanelRun("reconnect_panel_device", { id: "K1", fed_by: "QF1" });
+    const afterConnect = (
+      mockPanelRun("get_panel", {}) as { result: { devices: { id: string; load: string; free?: boolean }[] } }
+    ).result.devices;
+    expect(afterConnect.find((d) => d.id === "K1")?.free).toBe(false);
+    expect(afterConnect.find((d) => d.id === "QF1")?.load).toBe("K1");
+  });
 });

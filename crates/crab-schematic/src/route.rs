@@ -41,7 +41,11 @@ pub fn label_at(points: &[(f32, f32)]) -> (f32, f32) {
         .max_by(|s, t| length(*s).total_cmp(&length(*t)))
         .filter(|s| length(*s) > 0.01);
     // A number on a horizontal run stands above the wire, not on it.
-    let lift = if horizontal.is_some() { LABEL_LIFT } else { 0.0 };
+    let lift = if horizontal.is_some() {
+        LABEL_LIFT
+    } else {
+        0.0
+    };
     let (a, b) = horizontal
         .or_else(|| segments().max_by(|s, t| length(*s).total_cmp(&length(*t))))
         .unwrap_or(((0.0, 0.0), (0.0, 0.0)));

@@ -106,10 +106,11 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "reconnect_panel_device",
-            description: "Изменить настоящую связь устройства щита с проверкой (в отличие от set_panel_device, который записывает поля как есть): кто его питает (fed_by), ветка линии другого устройства (branch_of), вход или выход проекта, к которому оно привязано (bind). Пустая строка или null снимают связь. Все изменения одним шагом: при отказе не меняется ничего. Возвращается результат проверки щита.",
+            description: "Изменить настоящую связь устройства щита с проверкой (в отличие от set_panel_device, который записывает поля как есть): кто его питает (fed_by), ветка линии другого устройства (branch_of), вход или выход проекта, к которому оно привязано (bind), или отключить от питания (disconnected). Пустая строка или null в fed_by подключают напрямую от ввода; disconnected: true оставляет устройство свободным без питания. Все изменения одним шагом: при отказе не меняется ничего. Возвращается результат проверки щита.",
             input_schema: json!({"type": "object", "properties": {
                 "id": text("обозначение устройства"),
-                "fed_by": {"type": ["string", "null"], "description": "обозначение аппарата, который питает устройство; null — снять питание от аппарата"},
+                "fed_by": {"type": ["string", "null"], "description": "обозначение аппарата, который питает устройство; null — подключить напрямую от ввода"},
+                "disconnected": {"type": "boolean", "description": "true — отключить устройство от питания (оставить свободным, не на шинах ввода)"},
                 "branch_of": {"type": ["string", "null"], "description": "обозначение устройства, линию которого устройство разветвляет; null — снять ветку"},
                 "bind": {"type": ["string", "null"], "description": "вход или выход проекта: имя тега или «блок.порт»; null — снять привязку"},
             }, "required": ["id"]}),
@@ -761,18 +762,65 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
         "reconnect_panel_device" => {
             let id = need_id()?;
             let fed_by = opt_text(args, "fed_by")?;
+            let disconnected = args
+                .get("disconnected")
+                .map(|_| flag(args, "disconnected"))
+                .transpose()?
+                .unwrap_or(false);
             let branch_of = opt_text(args, "branch_of")?;
             let bind = opt_text(args, "bind")?;
-            if fed_by.is_none() && branch_of.is_none() && bind.is_none() {
-                return Err("укажите fed_by, branch_of или bind".to_owned());
+            if disconnected
+                && fed_by
+                    .as_ref()
+                    .is_some_and(|v| v.as_deref().is_some_and(|s| s != "?"))
+            {
+                return Err("нельзя одновременно задать disconnected и fed_by".to_owned());
+            }
+            let disconnect =
+                disconnected || fed_by.as_ref().is_some_and(|v| v.as_deref() == Some("?"));
+            if fed_by.is_none() && !disconnected && branch_of.is_none() && bind.is_none() {
+                return Err("укажите fed_by, disconnected, branch_of или bind".to_owned());
             }
             // One edit: a refused step leaves the other links as they were.
             ctx.edit(&mut |p| {
                 if p.panel.device(&id).is_none() {
                     return Err(format!("в щите нет устройства «{id}»"));
                 }
-                if let Some(parent) = &fed_by {
-                    p.panel.reconnect_power(&id, parent.as_deref())?;
+                if disconnect {
+                    let has_place = p.panel_layout.placed.contains_key(&id)
+                        || p.panel_layout
+                            .placed
+                            .contains_key(&crab_core::part_key(&id, crab_core::COIL));
+                    if !has_place {
+                        let format = Format::from_code(&p.panel_layout.format).unwrap_or_default();
+                        if let Ok((doc, _)) = build_document_in(p, &lib, Lang::Ru, format) {
+                            let found = doc
+                                .sheets
+                                .iter()
+                                .filter_map(|s| Some((s.id?, s)))
+                                .find_map(|(sheet_id, s)| {
+                                    s.items
+                                        .iter()
+                                        .filter_map(|item| match &item.kind {
+                                            crab_schematic::ItemKind::Symbol {
+                                                view,
+                                                device,
+                                                origin,
+                                                ..
+                                            } if device == &id => Some((*view == "power", *origin)),
+                                            _ => None,
+                                        })
+                                        .max_by_key(|(is_power, _)| *is_power)
+                                        .map(|(_, origin)| (sheet_id, origin))
+                                });
+                            if let Some((sheet_id, origin)) = found {
+                                p.panel_layout.place(&id, sheet_id, origin.0, origin.1);
+                            }
+                        }
+                    }
+                    p.panel.disconnect_power(&id)?;
+                } else if let Some(parent) = &fed_by {
+                    p.panel.feed_from(&id, parent.as_deref())?;
                 }
                 if let Some(source) = &branch_of {
                     p.panel.branch_power(&id, source.as_deref())?;

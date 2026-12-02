@@ -159,7 +159,7 @@
 | P116 | «Параметры» и «Артикул» | Сохраняются при blur или Enter, если изменились (placeholder «230 В, 9 А» у параметров) | panel/PanelProperties.tsx:274-279, 299 | нет |
 | P117 | «Полюсов» (breaker, rcd, fuse, switch, contactor, relay) | 1–2 при 230 В и 24 В, 1–4 при 400 В; максимум сохраняется как null | panel/PanelProperties.tsx:255-256, 280-298, 186-188, 32 | нет |
 | P118 | «Вводной» (breaker, rcd, fuse, switch) | Флажок `main` | panel/PanelProperties.tsx:34, 354-364 | нет |
-| P119 | «Питается от» (кроме линии, модуля и контакта) | Список feed, breaker, rcd, fuse, switch, psu, contactor, relay, terminal; пусто — «не подключено» (свободное) или «напрямую от ввода»; `reconnect_panel_device` | panel/PanelProperties.tsx:415-429, 247-251 | нет |
+| P119 | «Питается от» (кроме линии, модуля и контакта) | Список feed, breaker, rcd, fuse, switch, psu, contactor, relay, terminal + «Отключен» (`?`) + пусто («напрямую от ввода»); `reconnect_panel_device` (`disconnected: true` или `fed_by`) | panel/PanelProperties.tsx, panel/panelFeeder.ts | нет |
 | P120 | «Катушка» у контактора | Список contactor и relay; «своя» — пусто | panel/PanelProperties.tsx:366-374 | нет |
 | P121 | «Аппарат» у контакта | Список contactor, relay, module, breaker, rcd; «нет» | panel/PanelProperties.tsx:376-384 | нет |
 | P122 | «Тип контакта» у контакта | Замыкающий / Размыкающий / Переключающий | panel/PanelProperties.tsx:176-180, 385-398 | нет |

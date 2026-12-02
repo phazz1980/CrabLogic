@@ -15,7 +15,7 @@ use crab_core::{bus_key, symbol_key, Device, DeviceKind, Panel, PanelLayout, She
 use crate::bus::{self, Elsewhere};
 use crate::canvas::{Align, Canvas, DOT, EARTH, INK, TEXT, TEXT_S, THICK, WEAK};
 use crate::control::{draw_hand, note_terminals, DrawnWires, Hand, Pins, Rail, Rails, Refs};
-use crate::doc::{Page, Sheet};
+use crate::doc::{Format, Page, Sheet};
 use crate::error::Error;
 use crate::lang::Lang;
 use crate::nets::{
@@ -125,6 +125,7 @@ struct Slot {
 /// Geometry shared by all the sheets.
 struct Grid {
     page: Page,
+    x0: f32,
     col_w: f32,
     first_row: f32,
     pitch: f32,
@@ -134,7 +135,7 @@ struct Grid {
 
 impl Grid {
     fn left(&self, col: usize) -> f32 {
-        self.page.x0() + 5.0 + col as f32 * self.col_w
+        self.x0 + col as f32 * self.col_w
     }
 
     fn top(&self, row: usize) -> f32 {
@@ -259,43 +260,46 @@ pub fn power_sheets(
         .collect();
     // With one circuit from the feed, its first protective or switching devices stand across the
     // lines at the entry (a main switch, fuses); the rest of the chain hangs on the buses.
+    // A device marked `main` in its properties always stands across the lines at the entry, even
+    // when other circuits also hang directly on the feed.
     let mut input: Vec<&Device> = Vec::new();
-    if let [only] = chains.as_mut_slice() {
-        // The main device marked in its properties is the only one across the lines; without a
-        // mark the first protective devices of the chain stand there.
-        let main = panel.devices.iter().find(|d| d.main);
-        let count = if let Some(main) = main {
-            usize::from(only.first().is_some_and(|d| d.id == main.id))
-        } else {
-            only.iter()
-                .take(MAX_INPUT)
-                .take_while(|d| {
-                    // A device with a supply line on its output hangs on the buses: the line goes on
-                    // from its output by its own rows.
-                    !panel
-                        .devices
-                        .iter()
-                        .any(|l| l.kind == DeviceKind::Line && l.of == d.id)
-                })
-                .take_while(|d| {
-                    // A device on chosen phases (a one-pole breaker on `L2`) hangs on the buses: across
-                    // the lines its poles stand on the first ones.
-                    let first_lines = nets.conductors.get(&d.id).is_none_or(|own| {
-                        own.iter()
-                            .zip(mains(panel.supply))
-                            .all(|(name, line)| name == line)
-                    });
-                    first_lines
-                        && matches!(
-                            d.kind,
-                            DeviceKind::Breaker
-                                | DeviceKind::Rcd
-                                | DeviceKind::Fuse
-                                | DeviceKind::Switch
-                        )
-                })
-                .count()
-        };
+    if let Some(main) = panel.devices.iter().find(|d| d.main) {
+        if let Some(chain) = chains
+            .iter_mut()
+            .find(|c| c.first().is_some_and(|d| d.id == main.id))
+        {
+            input.push(chain.remove(0));
+        }
+    } else if let [only] = chains.as_mut_slice() {
+        let count = only
+            .iter()
+            .take(MAX_INPUT)
+            .take_while(|d| {
+                // A device with a supply line on its output hangs on the buses: the line goes on
+                // from its output by its own rows.
+                !panel
+                    .devices
+                    .iter()
+                    .any(|l| l.kind == DeviceKind::Line && l.of == d.id)
+            })
+            .take_while(|d| {
+                // A device on chosen phases (a one-pole breaker on `L2`) hangs on the buses: across
+                // the lines its poles stand on the first ones.
+                let first_lines = nets.conductors.get(&d.id).is_none_or(|own| {
+                    own.iter()
+                        .zip(mains(panel.supply))
+                        .all(|(name, line)| name == line)
+                });
+                first_lines
+                    && matches!(
+                        d.kind,
+                        DeviceKind::Breaker
+                            | DeviceKind::Rcd
+                            | DeviceKind::Fuse
+                            | DeviceKind::Switch
+                    )
+            })
+            .count();
         input = only.drain(..count).collect();
     }
     chains.retain(|c| !c.is_empty());
@@ -337,9 +341,17 @@ pub fn power_sheets(
         .max()
         .unwrap_or(0)
         .min(4);
-    let col_w = column_width(n, aux_most);
+    let (x0, col_w, capacity) = if page.format == Format::A4 {
+        // On A4 the power columns match the 8 coordinate columns of the sheet frame.
+        (page.zone_left(0), page.zone_width(), page.columns())
+    } else {
+        let col_w = column_width(n, aux_most);
+        let capacity = ((page.x1() - page.x0() - 10.0) / col_w) as usize;
+        (page.x0() + 5.0, col_w, capacity)
+    };
     let grid = Grid {
         page: *page,
+        x0,
         col_w,
         first_row,
         pitch,
@@ -349,7 +361,6 @@ pub fn power_sheets(
     let line_x = |k: usize| grid.left(0) + contacts_x(0.0) + k as f32 * crate::symbols::POLE;
 
     // Segments: the first ones of all chains, then the second ones, and so on.
-    let capacity = ((page.x1() - page.x0() - 10.0) / col_w) as usize;
     let mut slot: HashMap<&str, Slot> = HashMap::new();
     for (row, d) in input.iter().enumerate() {
         slot.insert(
@@ -372,7 +383,12 @@ pub fn power_sheets(
                 continue;
             };
             any = true;
-            let (page, col) = if units < first_units {
+            let (page, col) = if page.format == Format::A4 {
+                // Zone 1 (col 0) is reserved for the entering lines or incoming transfer, and
+                // zone 8 (col 7) for the outgoing transfer, leaving 6 feeder columns in zones 2..=7.
+                let per_sheet = capacity.saturating_sub(2).max(1);
+                (units / per_sheet, 1 + units % per_sheet)
+            } else if units < first_units {
                 (0, units + 1)
             } else {
                 let rest = units - first_units;

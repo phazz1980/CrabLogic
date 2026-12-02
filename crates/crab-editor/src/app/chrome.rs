@@ -87,13 +87,13 @@ impl EditorApp {
         if pressed(shortcut(Modifiers::COMMAND, Key::S)) {
             self.save();
         }
-        if pressed(shortcut(Modifiers::COMMAND, Key::Z)) {
-            self.undo();
-        }
         if pressed(shortcut(Modifiers::COMMAND, Key::Y))
             || pressed(shortcut(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z))
         {
             self.redo();
+        }
+        if pressed(shortcut(Modifiers::COMMAND, Key::Z)) {
+            self.undo();
         }
         if pressed(shortcut(Modifiers::NONE, Key::F1)) {
             let target = self.help_target();

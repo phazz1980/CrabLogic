@@ -21,6 +21,7 @@ import type { FocusRequest, FocusTarget } from "@crab/shared/logic/tags";
 import { PanelView } from "@/panel/PanelView";
 import type { PanelGroup, PanelSelection } from "@crab/shared/panel/selection";
 import { usePanelData, type PanelData } from "@/panel/usePanel";
+import { matchAppShortcut } from "@/shortcuts";
 import { useTheme } from "@/theme/useTheme";
 
 function errorText(e: unknown): string {
@@ -427,39 +428,34 @@ export default function App() {
   // Keyboard shortcuts: Ctrl+S save, Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+O open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "F7" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        void check();
-        return;
-      }
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      const key = e.key.toLowerCase();
-      const target = e.target as HTMLElement | null;
-      const inText = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA";
-
-      if (key === "s") {
-        e.preventDefault();
-        void save();
-      } else if (key === "n") {
-        e.preventDefault();
-        requestNewProject();
-      } else if (key === "o") {
-        e.preventDefault();
-        setOpenDialogVisible(true);
-      } else if (key === "l" && e.shiftKey) {
-        e.preventDefault();
-        setLeftPinned(!leftPinned);
-      } else if (key === "r" && e.shiftKey) {
-        e.preventDefault();
-        setRightPinned(!rightPinned);
-      } else if (key === "z" && !e.shiftKey) {
-        if (inText) return; // keep the native text undo in fields
-        e.preventDefault();
-        void undo();
-      } else if (key === "y" || (key === "z" && e.shiftKey)) {
-        if (inText) return;
-        e.preventDefault();
-        void redo();
+      const action = matchAppShortcut(e);
+      if (!action) return;
+      e.preventDefault();
+      switch (action) {
+        case "check":
+          void check();
+          break;
+        case "save":
+          void save();
+          break;
+        case "new":
+          requestNewProject();
+          break;
+        case "open":
+          setOpenDialogVisible(true);
+          break;
+        case "pinLeft":
+          setLeftPinned(!leftPinned);
+          break;
+        case "pinRight":
+          setRightPinned(!rightPinned);
+          break;
+        case "undo":
+          void undo();
+          break;
+        case "redo":
+          void redo();
+          break;
       }
     };
     window.addEventListener("keydown", onKey);

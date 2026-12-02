@@ -178,6 +178,27 @@ impl Panel {
         Ok(())
     }
 
+    /// Leaves `device` without a feeder and marks it `free` (unconnected): any upstream `load`
+    /// pointing to it is cleared, and anything it fed directly or by branch is released so no
+    /// unpowered orphan chain remains.
+    pub fn disconnect_power(&mut self, device: &str) -> Result<(), String> {
+        self.feed_kind(device)?;
+        for d in &mut self.devices {
+            if d.load == device {
+                d.load.clear();
+            }
+            if d.from == device {
+                d.from.clear();
+            }
+            if d.id == device {
+                d.load.clear();
+                d.from.clear();
+                d.free = true;
+            }
+        }
+        Ok(())
+    }
+
     /// Puts a supply line on the output of the switching device `on` (spec power-line): the new
     /// line `W1` takes over what `on` fed (its `load` and the devices on a branch of it), so the
     /// chain goes on from the line. Returns the designation of the line. Nothing changes when it
@@ -408,6 +429,18 @@ pub fn copy_devices(
     shift: (f32, f32),
     onto: Option<SheetId>,
 ) -> Result<Vec<String>, String> {
+    copy_devices_on(project, ids, shift, onto, None)
+}
+
+/// Like [`copy_devices`]; with `number` (the document number of the sheet the copies go to) a
+/// device named by its sheet (`Q2.3`) gets the next free designation of that sheet (`Q2.4`).
+pub fn copy_devices_on(
+    project: &mut Project,
+    ids: &[String],
+    shift: (f32, f32),
+    onto: Option<SheetId>,
+    number: Option<usize>,
+) -> Result<Vec<String>, String> {
     if let Some(id) = ids.iter().find(|id| project.panel.device(id).is_none()) {
         return Err(format!("Нет устройства «{id}»"));
     }
@@ -421,6 +454,8 @@ pub fn copy_devices(
         }
         let new_id = if original.kind == DeviceKind::Aux {
             project.panel.next_aux_id(&original.of)
+        } else if let Some((letters, n)) = sheet_letters(&original.id).zip(number) {
+            project.panel.next_sheet_id_with(letters, n)
         } else {
             project.panel.next_id(original.kind)
         };
@@ -439,6 +474,15 @@ pub fn copy_devices(
         copies.push(new_id);
     }
     Ok(copies)
+}
+
+/// The letters of a designation named by its sheet (`Q2.3` → `Q`); `None` for any other.
+fn sheet_letters(id: &str) -> Option<&str> {
+    let rest = id.trim_start_matches(|c: char| c.is_ascii_uppercase());
+    let letters = &id[..id.len() - rest.len()];
+    let (sheet, n) = rest.split_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (!letters.is_empty() && digits(sheet) && digits(n)).then_some(letters)
 }
 
 /// Puts the places (and the manual symbol offsets) of the device `from` and of its parts on the

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crab_core::library::{ParamDef, ParamKind};
 use crab_core::panel_element::ElementDef;
-use crab_core::{symbol_key, Block, Library, Project, WireLink};
+use crab_core::{Block, Library, Project, WireLink};
 use crab_schematic::edit;
 use crab_schematic::hit::{add_point_index, bus_hit, hit_at, port_at, power_feed, PowerEnd};
 use crab_schematic::nets;
@@ -867,10 +867,10 @@ impl AppState {
         if index >= doc.sheets.len() {
             return Err(format!("Нет листа {index}"));
         }
-        let (onto, _, _) = edit::drop_target(&doc, index, (0.0, 0.0));
+        let (onto, number, _) = edit::drop_target(&doc, index, (0.0, 0.0));
         let mut ids = Vec::new();
         self.edit_project(|project| {
-            ids = crab_core::copy_devices(project, devices, (dx, dy), Some(onto))?;
+            ids = crab_core::copy_devices_on(project, devices, (dx, dy), Some(onto), number)?;
             Ok(())
         })?;
         Ok(ids)
@@ -929,13 +929,20 @@ impl AppState {
         if feed.is_none() && link.is_none() {
             return Err("Провод не попал ни на вывод, ни на линию питания".to_owned());
         }
+        let before_origins = if feed.is_some() {
+            edit::symbol_origins(sheet)
+        } else {
+            Vec::new()
+        };
+        let sheet_id = sheet.id;
+        let lib = self.library.clone();
         self.edit_project(|project| {
             if let Some((device, parent)) = &feed {
                 project.panel.feed_from(device, parent.as_deref())?;
-                // The device goes under its new place by itself.
-                project
-                    .panel_layout
-                    .clear_symbol(&symbol_key("power", device));
+                if let Some((_, k)) = bus {
+                    edit::set_bus_phase(&mut project.panel, device, k);
+                }
+                edit::keep_sheet_places(project, &lib, sheet_id, &before_origins);
             } else if let Some(link) = &link {
                 if !project.panel.links.contains(link) {
                     project.panel.links.push(link.clone());
@@ -1874,5 +1881,103 @@ mod tests {
         assert!(error.contains("Провод не попал"), "{error}");
         assert_eq!(state.status().can_undo, before);
         assert_eq!(current(&state).panel.links, project.panel.links);
+    }
+
+    #[test]
+    fn manual_wire_connection_keeps_device_in_its_placed_position() {
+        let mut state = open_pump();
+        let dir = state.open_project().expect("project").path.clone();
+        let _ = dir;
+        // Set up a main incoming switch feeding Q2.2..Q2.5 plus a free Q2.6 at (895, 250).
+        let panel_toml = r#"
+supply = "ac400"
+
+[[device]]
+id = "Q2.1"
+kind = "switch"
+poles = 3
+main = true
+load = "Q2.2"
+
+[[device]]
+id = "Q2.2"
+kind = "breaker"
+poles = 3
+
+[[device]]
+id = "Q2.3"
+kind = "breaker"
+poles = 3
+from = "Q2.1"
+
+[[device]]
+id = "Q2.4"
+kind = "breaker"
+poles = 3
+from = "Q2.1"
+
+[[device]]
+id = "Q2.5"
+kind = "breaker"
+poles = 3
+from = "Q2.1"
+
+[[device]]
+id = "Q2.6"
+kind = "breaker"
+poles = 1
+free = true
+"#;
+        state
+            .edit_project(|project| {
+                project.panel = toml::from_str(panel_toml).expect("panel");
+                project.panel_layout = Default::default();
+                project.panel_layout.format = "a4".to_owned();
+                project
+                    .panel_layout
+                    .place("Q2.6", crab_core::SheetId::Power(0), 895.0, 250.0);
+                Ok(())
+            })
+            .expect("setup");
+
+        let positions_of = |s: &AppState| -> Vec<(String, [f32; 2])> {
+            let sheet = s.panel_sheet(1).expect("power sheet");
+            ["Q2.1", "Q2.2", "Q2.3", "Q2.4", "Q2.5", "Q2.6"]
+                .iter()
+                .map(|id| {
+                    let item = sheet
+                        .items
+                        .iter()
+                        .find(|i| i.device.as_deref() == Some(*id))
+                        .unwrap_or_else(|| panic!("missing {id}"));
+                    ((*id).to_owned(), [item.bbox[0], item.bbox[1]])
+                })
+                .collect()
+        };
+
+        let before = positions_of(&state);
+        let l3_point = {
+            let sheet = state.panel_sheet(1).expect("power sheet");
+            let bus = sheet
+                .items
+                .iter()
+                .find(|i| i.kind == "bus" && i.key.as_deref() == Some("bus:0:2"))
+                .expect("L3 bus");
+            (bus.bbox[0] + bus.bbox[2] / 2.0, bus.bbox[1])
+        };
+        state
+            .panel_connect(1, "Q2.6:1", l3_point.0, l3_point.1, 1.0)
+            .expect("connect Q2.6 to L3 bus");
+        let project = current(&state);
+        let q26 = project.panel.device("Q2.6").expect("device");
+        assert!(!q26.free);
+        assert_eq!(q26.conductors, vec!["L3".to_owned()]);
+        let after = positions_of(&state);
+        for ((id, b), (_, a)) in before.iter().zip(&after) {
+            assert!(
+                (a[0] - b[0]).abs() <= 5.0 && (a[1] - b[1]).abs() <= 5.0,
+                "{id} jumped from {b:?} to {a:?}"
+            );
+        }
     }
 }

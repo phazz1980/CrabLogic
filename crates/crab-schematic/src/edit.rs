@@ -3,11 +3,13 @@
 //! only translate their gestures into these calls; the names and the designations come from here.
 
 use crab_core::panel_element::ElementDef;
-use crab_core::{split_part, DeviceKind, Panel, PanelLayout, Project, SheetId};
+use crab_core::{
+    split_part, symbol_key, DeviceKind, Library, Panel, PanelLayout, Project, SheetId,
+};
 
 use crate::hit::symbol_at;
 use crate::tables::device_kind_name;
-use crate::{Document, Lang, PalettePart, Sheet, Xrefs};
+use crate::{Document, Format, ItemKind, Lang, PalettePart, Sheet, Xrefs};
 
 /// The group of the palette that holds the modules (the elements of the user and the built-in ones).
 pub const MODULES_GROUP: &str = "Модули";
@@ -351,5 +353,91 @@ pub fn delete_wire(panel: &mut Panel, key: &str) {
         panel.links.retain(|l| l.key() != key);
     } else if !panel.cut.iter().any(|c| c == key) {
         panel.cut.push(key.to_owned());
+    }
+}
+
+/// Current origins `(device, (x, y))` of all device symbols on `sheet`.
+pub fn symbol_origins(sheet: &Sheet) -> Vec<(String, (f32, f32))> {
+    sheet
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Symbol {
+                view,
+                device,
+                origin,
+                ..
+            } if *view != "board" && !device.contains('/') => Some((device.clone(), *origin)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Keeps every device in `before` at its previous `(x, y)` on `sheet_id` after a manual power
+/// connection (`feed_from`), by computing each symbol's offset relative to its new automatic
+/// power-sheet slot in a single document pass.
+pub fn keep_sheet_places(
+    project: &mut Project,
+    lib: &Library,
+    sheet_id: Option<SheetId>,
+    before: &[(String, (f32, f32))],
+) {
+    for (device, _) in before {
+        project
+            .panel_layout
+            .clear_symbol(&symbol_key("power", device));
+    }
+    let Some(sheet_id) = sheet_id else {
+        return;
+    };
+    let format = Format::from_code(&project.panel_layout.format).unwrap_or_default();
+    let Ok((doc, _)) = crate::build_document_in(project, lib, Lang::Ru, format) else {
+        return;
+    };
+    let Some(sheet) = doc.sheets.iter().find(|s| s.id == Some(sheet_id)) else {
+        return;
+    };
+    for (device, old_origin) in before {
+        let auto = sheet.items.iter().find_map(|item| match &item.kind {
+            ItemKind::Symbol {
+                view: "power",
+                device: d,
+                origin,
+                ..
+            } if d == device => Some(*origin),
+            _ => None,
+        });
+        if let Some((ax, ay)) = auto {
+            let dx = old_origin.0 - ax;
+            let dy = old_origin.1 - ay;
+            if dx != 0.0 || dy != 0.0 {
+                project
+                    .panel_layout
+                    .set_shift(&symbol_key("power", device), dx, dy);
+            }
+        }
+    }
+}
+
+/// When a one- or two-pole device on a 400 V supply is wired by hand to a specific phase bus
+/// (`L1`, `L2`, `L3`), records that phase on the device so it drops from the chosen bus instead
+/// of defaulting to `L1`.
+pub fn set_bus_phase(panel: &mut Panel, device: &str, bus_line: usize) {
+    if panel.supply != crab_core::Supply::Ac400 {
+        return;
+    }
+    let Some(&line) = crate::nets::mains(panel.supply).get(bus_line) else {
+        return;
+    };
+    if !matches!(line, "L1" | "L2" | "L3") {
+        return;
+    }
+    let Some(d) = panel.devices.iter_mut().find(|d| d.id == device) else {
+        return;
+    };
+    match d.poles {
+        Some(1) => d.conductors = vec![line.to_owned()],
+        Some(2) => d.conductors = vec![line.to_owned(), "N".to_owned()],
+        _ => {}
     }
 }

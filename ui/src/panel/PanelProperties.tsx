@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import * as api from "@crab/shared/api";
 import type { PanelSheets } from "@crab/shared/api";
 import { Card, CardContent } from "@/components/ui/card";
+import { feederOptions, feederValue, NOT_CONNECTED, reconnectFeederArgs } from "@/panel/panelFeeder";
 import type { PanelSelection } from "@crab/shared/panel/selection";
 
 export const LANGUAGE_NAMES: Record<string, string> = {
@@ -180,7 +181,7 @@ export const FORM_OPTIONS: { value: string; label: string }[] = [
 ];
 
 /** The value of «Питается от» for a device that is connected to nothing yet. */
-export const NOT_CONNECTED = "?";
+export { NOT_CONNECTED };
 
 /** Poles a supply allows: 1 or 2 at 230 V, 1 to 4 at 400 V. */
 export function poleRange(supply: string | undefined): { lo: number; hi: number } {
@@ -253,7 +254,7 @@ export function PanelProperties({
     /** A real link: the feeder (or a branch), checked by the panel. */
     const connect = (fedBy: string) => {
       api
-        .runCommand("reconnect_panel_device", { id: device.id, fed_by: fedBy || null })
+        .runCommand("reconnect_panel_device", reconnectFeederArgs(device.id, fedBy))
         .then(() => onEdited(), onError);
     };
 
@@ -265,8 +266,7 @@ export function PanelProperties({
     const { lo, hi } = poleRange(supply);
     const otherIds = (filter: (d: PanelDeviceFull) => boolean) =>
       devices.filter((d) => d.id !== device.id && filter(d));
-    // The device this one hangs under: the one whose load it is.
-    const feeder = devices.find((d) => d.load === device.id)?.id ?? device.from ?? "";
+    const currentFeeder = feederValue(devices, device);
     const options = (list: PanelDeviceFull[]) => list.map((d) => ({ value: d.id, label: `−${d.id}` }));
 
     return (
@@ -424,15 +424,9 @@ export function PanelProperties({
           {kind !== "line" && kind !== "module" && !isAux && (
             <ChoiceField
               label="Питается от"
-              value={feeder}
-              emptyLabel={device.free && feeder === "" ? "не подключено" : "напрямую от ввода"}
-              options={options(
-                otherIds((d) =>
-                  ["feed", "breaker", "rcd", "fuse", "switch", "psu", "contactor", "relay", "terminal"].includes(
-                    d.kind,
-                  ),
-                ),
-              )}
+              value={currentFeeder}
+              emptyLabel="напрямую от ввода"
+              options={feederOptions(devices, device)}
               onCommit={connect}
             />
           )}

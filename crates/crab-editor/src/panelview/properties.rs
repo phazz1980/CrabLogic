@@ -933,20 +933,14 @@ pub fn properties(app: &mut EditorApp, ui: &mut Ui) {
                 let shown = chosen.clone();
                 egui::ComboBox::from_id_salt("panel_feeder")
                     .selected_text(if chosen == NOT_CONNECTED {
-                        tr("не подключено").to_owned()
+                        tr("Отключен").to_owned()
                     } else if chosen.is_empty() {
                         tr("напрямую от ввода").to_owned()
                     } else {
                         format!("-{chosen}")
                     })
                     .show_ui(ui, |ui| {
-                        if unplugged {
-                            ui.selectable_value(
-                                &mut chosen,
-                                NOT_CONNECTED.to_owned(),
-                                tr("не подключено"),
-                            );
-                        }
+                        ui.selectable_value(&mut chosen, NOT_CONNECTED.to_owned(), tr("Отключен"));
                         ui.selectable_value(&mut chosen, String::new(), tr("напрямую от ввода"));
                         for d in doc.project.panel.devices.iter().filter(|d| {
                             d.id != id
@@ -1364,9 +1358,14 @@ fn apply_edit(app: &mut EditorApp, id: &str, edit: Edit) {
         field(doc, "bind", &|d| d.bind = bind.clone());
     }
     if let Some(parent) = edit.feeder {
-        // A source that already feeds another device feeds this one on a branch of its line.
-        let parent = (!parent.is_empty()).then_some(parent);
-        match doc.edit_panel(None, |p| p.feed_from(id, parent.as_deref())) {
+        let res = if parent == NOT_CONNECTED {
+            doc.edit_panel(None, |p| p.disconnect_power(id))
+        } else {
+            // A source that already feeds another device feeds this one on a branch of its line.
+            let parent = (!parent.is_empty()).then_some(parent);
+            doc.edit_panel(None, |p| p.feed_from(id, parent.as_deref()))
+        };
+        match res {
             Ok(()) => {
                 // The device goes under its new place by itself.
                 doc.edit_panel_layout(None, |l| l.clear_symbol(&symbol_key("power", id)));

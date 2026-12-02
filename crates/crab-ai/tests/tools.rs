@@ -1131,6 +1131,65 @@ fn reconnect_panel_device_checks_and_is_atomic() {
 }
 
 #[test]
+fn reconnect_panel_device_branches_when_parent_already_has_load() {
+    let mut c = ctx("panel_reconnect_branch");
+    for id in ["Q1", "Q2", "Q3"] {
+        run(
+            &mut c,
+            "add_panel_device",
+            json!({"kind": "breaker", "id": id}),
+        )
+        .unwrap();
+    }
+    run(
+        &mut c,
+        "reconnect_panel_device",
+        json!({"id": "Q2", "fed_by": "Q1"}),
+    )
+    .unwrap();
+    assert_eq!(c.project.panel.device("Q1").unwrap().load, "Q2");
+
+    run(
+        &mut c,
+        "reconnect_panel_device",
+        json!({"id": "Q3", "fed_by": "Q1"}),
+    )
+    .unwrap();
+    assert_eq!(c.project.panel.device("Q1").unwrap().load, "Q2");
+    assert_eq!(c.project.panel.device("Q3").unwrap().from, "Q1");
+
+    // Disconnecting keeps the symbol placed if it was drawn, clears its feeder, and sets free.
+    run(
+        &mut c,
+        "reconnect_panel_device",
+        json!({"id": "Q2", "disconnected": true}),
+    )
+    .unwrap();
+    assert!(c.project.panel.device("Q2").unwrap().free);
+    assert_eq!(c.project.panel.device("Q1").unwrap().load, "");
+    assert!(c.project.panel_layout.placed.contains_key("Q2"));
+
+    // Sentinel "?" in fed_by also disconnects, and reconnecting clears free.
+    run(
+        &mut c,
+        "reconnect_panel_device",
+        json!({"id": "Q3", "fed_by": "?"}),
+    )
+    .unwrap();
+    assert!(c.project.panel.device("Q3").unwrap().free);
+    assert_eq!(c.project.panel.device("Q3").unwrap().from, "");
+
+    run(
+        &mut c,
+        "reconnect_panel_device",
+        json!({"id": "Q2", "fed_by": "Q1"}),
+    )
+    .unwrap();
+    assert!(!c.project.panel.device("Q2").unwrap().free);
+    assert_eq!(c.project.panel.device("Q1").unwrap().load, "Q2");
+}
+
+#[test]
 fn renaming_a_panel_device_keeps_its_place_on_the_sheet() {
     let mut c = ctx("panel_rename_layout");
     run(

@@ -200,6 +200,7 @@ interface MockDevice {
   form: string;
   series: string;
   from: string;
+  free?: boolean;
 }
 
 function device(id: string, kind: string, extra: Partial<MockDevice> = {}): MockDevice {
@@ -215,6 +216,7 @@ function device(id: string, kind: string, extra: Partial<MockDevice> = {}): Mock
     form: "",
     series: "",
     from: "",
+    free: false,
     ...extra,
   };
 }
@@ -524,7 +526,8 @@ export function mockPanelDrop(args: PanelDropArgs): { id: string } {
   const list = sheetParts[args.index];
   if (!list) throw new Error("На титульном листе нет элементов щита");
   const id = freeDeviceId(def.prefix);
-  devices.push(device(id, def.kind));
+  const free = !["feed", "aux", "sensor", "button"].includes(def.kind);
+  devices.push(device(id, def.kind, { free }));
   list.push(
     part("symbol", symbolOps(args.x, args.y, id), {
       device: id,
@@ -667,6 +670,40 @@ function setDevice(a: Record<string, unknown>): unknown {
   return { ok: true };
 }
 
+function reconnectDevice(a: Record<string, unknown>): unknown {
+  const id = str(a, "id");
+  const d = devices.find((x) => x.id === id);
+  if (!d) throw new Error(`в щите нет устройства «${id}»`);
+  if (a.disconnected === true || a.fed_by === "?") {
+    for (const x of devices) {
+      if (x.load === id) x.load = "";
+      if (x.from === id) x.from = "";
+    }
+    d.load = "";
+    d.from = "";
+    d.free = true;
+    return { ok: true };
+  }
+  if ("fed_by" in a) {
+    for (const x of devices) {
+      if (x.load === id) x.load = "";
+    }
+    d.from = "";
+    d.free = false;
+    const parentId = typeof a.fed_by === "string" && a.fed_by !== "" ? a.fed_by : null;
+    if (parentId) {
+      const parent = devices.find((x) => x.id === parentId);
+      if (!parent) throw new Error(`нет устройства «${parentId}»`);
+      if (parent.kind !== "feed") {
+        if (parent.load && parent.load !== id) d.from = parent.id;
+        else parent.load = id;
+      }
+    }
+  }
+  if ("bind" in a) d.bind = String(a.bind ?? "");
+  return { ok: true };
+}
+
 function removeDevice(id: string): unknown {
   if (!devices.some((d) => d.id === id)) throw new Error(`в щите нет устройства «${id}»`);
   devices = devices.filter((d) => d.id !== id);
@@ -760,6 +797,8 @@ export function mockPanelRun(name: string, args: unknown): { result: unknown; ch
       return { result: readPanel(), changed: false };
     case "set_panel_device":
       return { result: setDevice(a), changed: true };
+    case "reconnect_panel_device":
+      return { result: reconnectDevice(a), changed: true };
     case "remove_panel_device":
       return { result: removeDevice(str(a, "id")), changed: true };
     case "set_panel_text":

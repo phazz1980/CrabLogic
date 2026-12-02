@@ -166,12 +166,14 @@ export default function LogicCanvas() {
     );
 
     const onKey = (e: KeyboardEvent) => {
-      if (inTextField(e.target) || !(e.ctrlKey || e.metaKey)) return;
+      if (inTextField(e.target) || !(e.ctrlKey || e.metaKey) || e.altKey) return;
       const key = e.key.toLowerCase();
-      if (key === "z" && !e.shiftKey) {
+      const isZ = e.code ? e.code === "KeyZ" : key === "z";
+      const isY = e.code ? e.code === "KeyY" : key === "y";
+      if (isZ && !e.shiftKey) {
         e.preventDefault();
         void undoRedo(api.undo);
-      } else if (key === "y" || (key === "z" && e.shiftKey)) {
+      } else if (isY || (isZ && e.shiftKey)) {
         e.preventDefault();
         void undoRedo(api.redo);
       }

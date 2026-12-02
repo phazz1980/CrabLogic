@@ -126,6 +126,20 @@ fn reconnect_from_a_feed_leaves_the_device_without_a_feeder() {
 }
 
 #[test]
+fn disconnect_power_frees_device_and_clears_links() {
+    let mut p = panel(CHAIN);
+    p.disconnect_power("K1").unwrap();
+    assert_eq!(load_of(&p, "Q1"), "");
+    assert_eq!(load_of(&p, "K1"), "");
+    assert!(p.device("K1").unwrap().free);
+    assert!(p.disconnect_power("nope").is_err());
+
+    p.feed_from("K1", Some("Q1")).unwrap();
+    assert!(!p.device("K1").unwrap().free);
+    assert_eq!(load_of(&p, "Q1"), "K1");
+}
+
+#[test]
 fn reconnect_refuses_a_loop_and_changes_nothing() {
     // Q1 feeds K1, which feeds K2.
     let base = panel(
@@ -915,6 +929,19 @@ fn copies_take_free_designations_one_after_another() {
     assert!(project.panel.device(&first[0]).is_some());
     assert!(project.panel.device(&second[0]).is_some());
     assert_eq!(project.panel.devices.len(), before + 2);
+}
+
+#[test]
+fn a_copy_of_a_device_named_by_its_sheet_takes_the_next_one_of_the_target_sheet() {
+    let mut project = pump();
+    let mut q = project.panel.device("K1").unwrap().clone();
+    q.id = "Q2.3".to_owned();
+    project.panel.devices.push(q);
+    let same = crab_core::copy_devices_on(&mut project, &ids(&["Q2.3"]), (0.0, 0.0), None, Some(2));
+    assert_eq!(same.unwrap(), ["Q2.4"]);
+    let other =
+        crab_core::copy_devices_on(&mut project, &ids(&["Q2.3"]), (0.0, 0.0), None, Some(5));
+    assert_eq!(other.unwrap(), ["Q5.1"]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Sheet preview, and mouse interaction for the «Щит» mode. The hit-testing of the sheets is shared
 //! with the web editor (`crab_schematic::hit`); the functions here wrap it for the egui types.
 
-use crab_core::{symbol_key, DeviceKind, SheetId, WireEnd};
+use crab_core::{DeviceKind, SheetId, WireEnd};
 use crab_schematic::edit::drop_target;
 use crab_schematic::hit::{self, Bounds, Hit, Mods};
 use crab_schematic::{Align, Document, Format, Item, ItemKind, Lang, Op, Sheet};
@@ -464,6 +464,9 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
     let mut new_link: Option<crab_core::WireLink> = None;
     // A wire between switching devices or to a supply line: the device is fed from there.
     let mut feed_edit: Option<(String, Option<String>)> = None;
+    let mut feed_origins: Vec<(String, (f32, f32))> = Vec::new();
+    let mut feed_sheet: Option<crab_core::SheetId> = None;
+    let mut feed_bus: Option<usize> = None;
     let mut rewire: Option<(String, crab_core::WireEnd, String)> = None;
     let mut remove_link: Option<String> = None;
     // The picked wire deleted (worked out wires are cut) or turned into a break / back into a line.
@@ -602,27 +605,29 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                         .as_ref()
                         .and_then(|d| port_at(sheet, &d.project.panel, p, tolerance * GRAB))
                 });
-                let on_bus = resp.interact_pointer_pos().map(page_at).is_some_and(|p| {
-                    target.is_none() && bus_hit(sheet, p, tolerance * GRAB).is_some()
+                let hit_bus = resp.interact_pointer_pos().map(page_at).and_then(|p| {
+                    target
+                        .is_none()
+                        .then(|| bus_hit(sheet, p, tolerance * GRAB))
+                        .flatten()
                 });
-                let end = match (&target, on_bus) {
+                let end = match (&target, hit_bus.is_some()) {
                     (Some((device, terminal, _)), _) => Some(PowerEnd::Pin(device, terminal)),
                     (None, true) => Some(PowerEnd::Bus),
                     (None, false) => None,
                 };
                 if let (Some(end), Some(doc)) = (end, app.doc.as_ref()) {
                     feed_edit = power_feed(&doc.project.panel, (&from.0, &from.1), end);
+                    if feed_edit.is_some() {
+                        feed_origins = crab_schematic::edit::symbol_origins(sheet);
+                        feed_sheet = sheet.id;
+                        feed_bus = hit_bus.map(|(_, k)| k);
+                    }
                 }
                 // A wire from a terminal that is no pole of a switching device (a module, say) to a
                 // supply line joins that line: `bus:<name>`.
-                if let (true, None, Some(doc)) = (on_bus, &feed_edit, app.doc.as_ref()) {
-                    let line = resp
-                        .interact_pointer_pos()
-                        .map(page_at)
-                        .and_then(|p| bus_hit(sheet, p, tolerance * GRAB))
-                        .and_then(|(_, k)| {
-                            crab_schematic::nets::mains(doc.project.panel.supply).get(k)
-                        });
+                if let (Some((_, k)), None, Some(doc)) = (hit_bus, &feed_edit, app.doc.as_ref()) {
+                    let line = crab_schematic::nets::mains(doc.project.panel.supply).get(k);
                     if let Some(line) = line {
                         new_link = Some(crab_core::WireLink {
                             from: format!("{}:{}", from.0, from.1),
@@ -1387,12 +1392,16 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             });
         }
         if let Some((device, parent)) = feed_edit {
-            match doc.edit_panel(None, |p| p.feed_from(&device, parent.as_deref())) {
-                Ok(()) => {
-                    // The device goes under its new place by itself.
-                    doc.edit_panel_layout(None, |l| l.clear_symbol(&symbol_key("power", &device)));
-                    app.panel_view.problem = None;
+            let lib = app.lib.clone();
+            match doc.edit_panel_project(None, |p| {
+                p.panel.feed_from(&device, parent.as_deref())?;
+                if let Some(k) = feed_bus {
+                    crab_schematic::edit::set_bus_phase(&mut p.panel, &device, k);
                 }
+                crab_schematic::edit::keep_sheet_places(p, &lib, feed_sheet, &feed_origins);
+                Ok(())
+            }) {
+                Ok(()) => app.panel_view.problem = None,
                 Err(message) => app.panel_view.problem = Some(message),
             }
         }
