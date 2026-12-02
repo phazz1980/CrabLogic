@@ -187,9 +187,20 @@ pub fn is_relay_contact(panel: &Panel, d: &Device) -> bool {
     panel.is_relay_contact(d)
 }
 
-/// Devices that take part in the power graph: the switching devices and the contacts of relays.
+/// How many phases (`1..=3`) a module takes from the power supply, if configured.
+pub(crate) fn module_power_phases(panel: &Panel, d: &Device) -> Option<u8> {
+    if d.kind != DeviceKind::Module {
+        return None;
+    }
+    panel
+        .element(&d.element)
+        .and_then(|e| e.power_phases)
+        .filter(|&p| (1..=3).contains(&p))
+}
+
+/// Devices that take part in the power graph: the switching devices, relay contacts, and powered modules.
 fn is_powered_device(panel: &Panel, d: &Device) -> bool {
-    is_powered(d.kind) || is_relay_contact(panel, d)
+    is_powered(d.kind) || is_relay_contact(panel, d) || module_power_phases(panel, d).is_some()
 }
 
 /// Terminals of the auxiliary contact `contact` used in a circuit: the contact is the `k`-th of its
@@ -260,6 +271,21 @@ pub(crate) fn in_pin(panel: &Panel, device: &Device, i: usize, name: &str) -> Pi
     }
     if has_poles(device.kind) {
         Pin::new(&device.id, (2 * i + 1).to_string())
+    } else if device.kind == DeviceKind::Module {
+        let power_pins: Vec<&str> = panel
+            .element(&device.element)
+            .into_iter()
+            .flat_map(|e| e.groups.iter())
+            .filter(|g| g.kind == crab_core::panel_element::GroupKind::Power)
+            .flat_map(|g| g.terminals.iter().map(String::as_str))
+            .collect();
+        let target = power_pins
+            .iter()
+            .copied()
+            .find(|&p| p == name || (name == "L1" && p == "L"))
+            .or_else(|| power_pins.get(i).copied())
+            .unwrap_or(name);
+        Pin::new(&device.id, target)
     } else if device.kind == DeviceKind::Line {
         // The supply side of a line: the top of the conductor; the bus below is the load side.
         Pin::new(&device.id, format!("{name}{LINE_IN}"))
@@ -337,6 +363,7 @@ pub fn terminals_of(panel: &Panel, device: &Device) -> Vec<String> {
         DeviceKind::Aux => aux_all_terminals(panel, device),
         DeviceKind::Sensor => vec!["+".to_owned(), "-".to_owned(), "S".to_owned()],
         DeviceKind::Button => vec!["1".to_owned(), "2".to_owned()],
+        DeviceKind::Earth => vec!["PE".to_owned()],
         DeviceKind::Terminal => lines()
             .chain((!device.no_pe).then(|| "PE".to_owned()))
             .chain(
@@ -510,6 +537,38 @@ fn phases_of(
             };
             if picked.is_empty() {
                 avail.iter().copied().take(poles).collect()
+            } else {
+                picked
+            }
+        }
+    } else if let Some(phases) = module_power_phases(panel, device) {
+        let power_pins: Vec<&str> = panel
+            .element(&device.element)
+            .into_iter()
+            .flat_map(|e| e.groups.iter())
+            .filter(|g| g.kind == crab_core::panel_element::GroupKind::Power)
+            .flat_map(|g| g.terminals.iter().map(String::as_str))
+            .collect();
+        let has_n = power_pins.is_empty() || power_pins.contains(&"N");
+        let want: &[&str] = match (phases, has_n) {
+            (1, true) => &["L1", "N"],
+            (1, false) => &["L1"],
+            (2, true) => &["L1", "L2", "N"],
+            (2, false) => &["L1", "L2"],
+            (3, true) | (_, true) => &["L1", "L2", "L3", "N"],
+            (_, false) => &["L1", "L2", "L3"],
+        };
+        let mine = fitting(&own);
+        if !device.conductors.is_empty() && mine == own {
+            mine
+        } else {
+            let picked: Vec<&'static str> = want
+                .iter()
+                .copied()
+                .filter(|name| avail.contains(name))
+                .collect();
+            if picked.is_empty() {
+                avail
             } else {
                 picked
             }
@@ -882,8 +941,15 @@ pub fn build_nets(project: &Project, lib: &Library) -> Nets {
                 .into_iter()
                 .find(|p| p.device == BUS)
                 .and_then(|p| bus_class(panel.supply, &p.terminal));
+            let is_earth = [&from, &to].into_iter().any(|p| {
+                panel
+                    .device(&p.device)
+                    .is_some_and(|d| d.kind == DeviceKind::Earth)
+            });
             Some(Draft {
-                class: if from.device == BOARD || to.device == BOARD {
+                class: if is_earth {
+                    WireClass::Protective
+                } else if from.device == BOARD || to.device == BOARD {
                     WireClass::Signal
                 } else {
                     bus.unwrap_or(WireClass::Control)

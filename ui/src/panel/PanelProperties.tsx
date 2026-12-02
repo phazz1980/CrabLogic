@@ -16,6 +16,7 @@ export const KIND_LABELS: Record<string, string> = {
   rcd: "УЗО",
   fuse: "Предохранитель",
   switch: "Выключатель",
+  earth: "Заземление",
   psu: "Блок питания",
   contactor: "Контактор",
   relay: "Реле",
@@ -73,6 +74,7 @@ export interface PanelElementFull {
   id: string;
   name: string;
   fields?: { name: string; caption: string }[];
+  power_phases?: number | null;
 }
 
 export interface PanelFreeTag {
@@ -260,6 +262,8 @@ export function PanelProperties({
 
     const kind = device.kind;
     const isAux = kind === "aux";
+    const moduleHasPower =
+      kind === "module" && ((read?.elements?.find((e) => e.id === device.element)?.power_phases ?? 0) > 0);
     // A relay is a coil: it has no poles (its contacts are devices of their own). Only a relay of an
     // old project, which still carries poles, keeps the field.
     const hasPoles = POLE_KINDS.includes(kind) && !(kind === "relay" && device.poles == null);
@@ -421,7 +425,7 @@ export function PanelProperties({
             </>
           )}
 
-          {kind !== "line" && kind !== "module" && !isAux && (
+          {kind !== "line" && kind !== "earth" && (kind !== "module" || moduleHasPower) && !isAux && (
             <ChoiceField
               label="Питается от"
               value={currentFeeder}

@@ -116,6 +116,10 @@ pub fn preview(kind: DeviceKind, part: PalettePart, supply: Supply) -> Preview {
             draw_feed(&mut c, &device, supply);
             c.into_parts().1
         }
+        (PalettePart::Whole, DeviceKind::Earth) => {
+            crate::symbols::draw_earth_glyph(&mut c, (0.0, 0.0));
+            c.into_parts().1
+        }
         (PalettePart::Whole, DeviceKind::Sensor | DeviceKind::Button) => {
             draw_field_device(&mut c, &device, (0.0, 0.0), &ContactTable::default());
             c.into_parts().1

@@ -1232,6 +1232,7 @@ fn panel_modules_are_added_from_the_elements_and_wired_to_their_terminals() {
         group: String::new(),
         svg: String::new(),
         grid: Default::default(),
+        power_phases: None,
         fields: vec![ElementField {
             name: "article".into(),
             caption: "Артикул".into(),
@@ -1652,4 +1653,96 @@ fn order_after_and_order_remove() {
     )
     .unwrap();
     assert!(c.project.logic.order.is_empty());
+}
+
+#[test]
+fn save_and_list_panel_element() {
+    let mut c = ctx("custom_elem");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect x="1" y="1" width="8" height="8"/></svg>"#;
+    let r = run(
+        &mut c,
+        "save_panel_element",
+        json!({
+            "name": "Терморегулятор",
+            "prefix": "A",
+            "cols": 5,
+            "rows": 3,
+            "pins": [
+                {"side": "top", "cell": 0, "kind": "power", "name": "L", "caption": "Питание"},
+                {"side": "top", "cell": 1, "kind": "power", "name": "N", "caption": ""},
+                {"side": "bottom", "cell": 0, "kind": "bus", "name": "A", "caption": "RS-485"},
+            ],
+            "fields": [{"name": "article", "caption": "Артикул"}],
+            "svg": svg,
+            "svg_at": {"x": 1.0, "y": 1.0, "w": 3.0, "h": 1.0, "angle": 90.0},
+            "frameless": true,
+            "power_phases": 3,
+        }),
+    )
+    .unwrap();
+    let id1 = r["id"].as_str().unwrap().to_owned();
+    assert!(!id1.is_empty());
+    assert!(crab_core::ident::is_valid_ident(&id1));
+
+    // Element without pins is refused by def.validate().
+    assert!(run(
+        &mut c,
+        "save_panel_element",
+        json!({"name": "Пустой", "prefix": "A", "cols": 4, "rows": 2, "pins": []}),
+    )
+    .is_err());
+
+    // Saving a second element with the same Cyrillic name gets a unique suffix.
+    let r2 = run(
+        &mut c,
+        "save_panel_element",
+        json!({
+            "name": "Терморегулятор",
+            "prefix": "A",
+            "cols": 4,
+            "rows": 2,
+            "pins": [{"side": "top", "cell": 0, "kind": "power", "name": "L", "caption": ""}],
+        }),
+    )
+    .unwrap();
+    assert_eq!(r2["id"], format!("{id1}_2"));
+
+    // list_panel_elements returns grid dimensions, pins, svg, svg_at, frameless, and removable.
+    let listed = run(&mut c, "list_panel_elements", json!({})).unwrap();
+    let el = listed["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == id1)
+        .unwrap();
+    assert_eq!(el["cols"], 5);
+    assert_eq!(el["rows"], 3);
+    assert_eq!(el["pins"].as_array().unwrap().len(), 3);
+    assert_eq!(el["pins"][0]["kind"], "power");
+    assert_eq!(el["pins"][2]["kind"], "bus");
+    assert_eq!(el["svg"], svg);
+    assert_eq!(el["svg_at"]["angle"], 90.0);
+    assert_eq!(el["frameless"], true);
+    assert_eq!(el["power_phases"], 3);
+    assert_eq!(el["removable"], true);
+
+    // Updating the element syncs its copy inside the open project if a module uses it.
+    run(&mut c, "add_panel_module", json!({"element": id1})).unwrap();
+    assert_eq!(c.project.panel.elements[0].name, "Терморегулятор");
+    run(
+        &mut c,
+        "save_panel_element",
+        json!({
+            "id": id1,
+            "name": "Терморегулятор 2",
+            "prefix": "A",
+            "cols": 5,
+            "rows": 3,
+            "pins": [
+                {"side": "top", "cell": 0, "kind": "power", "name": "L", "caption": "Питание"},
+            ],
+        }),
+    )
+    .unwrap();
+    assert_eq!(c.project.panel.elements[0].name, "Терморегулятор 2");
 }

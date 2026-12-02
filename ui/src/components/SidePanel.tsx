@@ -42,7 +42,9 @@ export interface SidePanelProps {
 export function SidePanel({
   mode,
   revision,
+  onError,
   onAddBlock,
+  onPanelEdited,
   pinned,
   onPinnedChange,
 }: SidePanelProps) {
@@ -91,7 +93,7 @@ export function SidePanel({
 
           {mode === "panel" && (
             <TabsContent value="properties" className="min-h-0 flex-1 overflow-y-auto">
-              <PanelPalette />
+              <PanelPalette revision={revision} onEdited={() => onPanelEdited()} onError={onError} />
             </TabsContent>
           )}
 

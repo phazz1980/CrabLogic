@@ -637,6 +637,7 @@ mod tests {
             group: String::new(),
             svg: String::new(),
             grid: Default::default(),
+            power_phases: None,
             fields: Vec::new(),
             groups: vec![
                 TerminalGroup {

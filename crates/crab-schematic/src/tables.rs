@@ -45,6 +45,7 @@ pub fn device_kind_name(kind: DeviceKind, lang: Lang) -> &'static str {
         DeviceKind::Rcd => lang.pick("УЗО", "Residual-current device"),
         DeviceKind::Fuse => lang.pick("Предохранитель", "Fuse"),
         DeviceKind::Switch => lang.pick("Рубильник", "Disconnector"),
+        DeviceKind::Earth => lang.pick("Заземление", "Earth"),
         DeviceKind::Psu => lang.pick("Блок питания", "Power supply"),
         DeviceKind::Contactor => lang.pick("Контактор", "Contactor"),
         DeviceKind::Relay => lang.pick("Реле", "Relay"),

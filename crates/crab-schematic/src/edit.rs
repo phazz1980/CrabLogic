@@ -27,6 +27,7 @@ pub const PALETTE_GROUPS: [(&str, &[DeviceKind]); 7] = [
             DeviceKind::Rcd,
             DeviceKind::Fuse,
             DeviceKind::Switch,
+            DeviceKind::Earth,
         ],
     ),
     ("Реле", &[DeviceKind::Relay, DeviceKind::Contactor]),
@@ -218,8 +219,9 @@ pub fn new_entry(
         }
         Whole => {
             // A motor, a breaker, a disconnector, a residual-current device and fuses are named by
-            // their sheet like a coil (`M3.1`, `Q3.1`, `F3.1`).
+            // their sheet like a coil (`M3.1`, `Q3.1`, `F3.1`). An earth symbol is named `PE1`, `PE2`…
             let id = match (entry.kind, number) {
+                (DeviceKind::Earth, _) => panel.next_module_id("PE"),
                 (kind, Some(n)) if named_by_sheet(kind) => panel.next_sheet_id(kind, n),
                 _ => panel.next_id(entry.kind),
             };

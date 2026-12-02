@@ -604,7 +604,11 @@ pub fn draw_device(
         // Not drawn as a device on the power sheet: the feed is the bus of the sheet, a supply line
         // is a bus of its own, the rest belongs to the control circuits.
         // A module is drawn as a box on its own (spec panel-elements, task 4).
-        DeviceKind::Feed | DeviceKind::Sensor | DeviceKind::Button | DeviceKind::Module => {}
+        DeviceKind::Feed
+        | DeviceKind::Sensor
+        | DeviceKind::Button
+        | DeviceKind::Module
+        | DeviceKind::Earth => {}
         // A supply line on the output of a device: each conductor goes down through the line and
         // turns right into a bus of its own at a dot, with its name above the end; the devices
         // below hang on the conductors. A crossing without a dot is no connection.
@@ -1147,4 +1151,15 @@ pub fn draw_earth(c: &mut Canvas, (x, y): (f32, f32), number: u32) {
     }
     // Left of a vertical wire, along it (7.1.3.5).
     c.wire_number("", (x, y + EARTH_DROP / 2.0), &number.to_string(), EARTH);
+}
+
+/// Standalone protective earth symbol (`PE1`, terminal `PE` at the top).
+pub fn draw_earth_glyph(c: &mut Canvas, (x, y): (f32, f32)) {
+    let end = y + EARTH_DROP;
+    c.circle(x, y, DOT, THIN, EARTH);
+    c.line(&[(x, y + DOT), (x, end)], THICK, EARTH);
+    for (i, half) in [8.0, 5.0, 2.0].into_iter().enumerate() {
+        let bar = end + i as f32 * 4.0;
+        c.line(&[(x - half, bar), (x + half, bar)], THICK, EARTH);
+    }
 }

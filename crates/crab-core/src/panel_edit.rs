@@ -70,6 +70,7 @@ fn kind_name(kind: DeviceKind) -> &'static str {
         DeviceKind::Rcd => "УЗО",
         DeviceKind::Fuse => "предохранитель",
         DeviceKind::Switch => "рубильник",
+        DeviceKind::Earth => "заземление",
         DeviceKind::Psu => "блок питания",
         DeviceKind::Contactor => "контактор",
         DeviceKind::Relay => "реле",

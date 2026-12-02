@@ -9,6 +9,7 @@ const PALETTE: &[(DeviceKind, PalettePart)] = &[
     (DeviceKind::Rcd, PalettePart::Whole),
     (DeviceKind::Fuse, PalettePart::Whole),
     (DeviceKind::Switch, PalettePart::Whole),
+    (DeviceKind::Earth, PalettePart::Whole),
     (DeviceKind::Psu, PalettePart::Whole),
     (DeviceKind::Contactor, PalettePart::Whole),
     (DeviceKind::Contactor, PalettePart::Coil),

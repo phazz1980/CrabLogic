@@ -156,6 +156,10 @@ pub struct ElementDef {
     /// Size of the box and places of the terminals on its border (empty: the old layout).
     #[serde(default, skip_serializing_if = "Grid::is_empty")]
     pub grid: Grid,
+    /// Whether a module of this element can connect to the power supply and how many phases it takes
+    /// (`1`, `2`, or `3`). `None` means manual wiring only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_phases: Option<u8>,
 }
 
 impl ElementDef {
@@ -198,6 +202,11 @@ impl ElementDef {
                     return Err(format!("вывод «{name}» назван дважды"));
                 }
                 seen.push(name);
+            }
+        }
+        if let Some(p) = self.power_phases {
+            if !(1..=3).contains(&p) {
+                return Err("количество фаз питания: от 1 до 3".into());
             }
         }
         self.check_grid()?;
@@ -321,6 +330,7 @@ mod tests {
             group: "Регуляторы".into(),
             svg: String::new(),
             grid: Default::default(),
+            power_phases: None,
             fields: vec![ElementField {
                 name: "article".into(),
                 caption: "Артикул".into(),

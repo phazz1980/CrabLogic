@@ -65,6 +65,8 @@ pub enum DeviceKind {
     Fuse,
     /// Disconnector: a switch for all conductors without protection (`-Q`).
     Switch,
+    /// Protective earth symbol (`PE`).
+    Earth,
     /// Power supply unit (`-G`).
     Psu,
     /// Contactor (`-K`).
@@ -134,6 +136,7 @@ impl DeviceKind {
             Self::Feed | Self::Terminal => 'X',
             Self::Breaker | Self::Rcd | Self::Switch => 'Q',
             Self::Fuse => 'F',
+            Self::Earth => 'E',
             Self::Psu => 'G',
             Self::Contactor | Self::Relay => 'K',
             Self::Motor => 'M',
@@ -154,6 +157,7 @@ impl DeviceKind {
             Self::Rcd => "rcd",
             Self::Fuse => "fuse",
             Self::Switch => "switch",
+            Self::Earth => "earth",
             Self::Psu => "psu",
             Self::Contactor => "contactor",
             Self::Relay => "relay",

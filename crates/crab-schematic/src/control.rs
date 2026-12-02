@@ -884,6 +884,26 @@ pub(crate) fn draw_placed(
         }
         None if device.kind == DeviceKind::Feed => draw_feed_pins(c, panel, device, origin, pins),
         None if device.kind == DeviceKind::Line => draw_line_symbol(c, hand, device, origin, pins),
+        None if device.kind == DeviceKind::Earth => {
+            let item = c.begin(ItemKind::Symbol {
+                view: "control",
+                device: device.id.clone(),
+                origin,
+                ports: Vec::new(),
+            });
+            crate::symbols::draw_earth_glyph(&mut *c, origin);
+            c.text(
+                origin.0 + 10.0,
+                origin.1 + 12.0,
+                &device.id,
+                TEXT_S,
+                Align::Left,
+                EARTH,
+            );
+            c.end();
+            c.port(item, port("PE", origin, Dir::Up));
+            pins.insert((device.id.clone(), "PE".to_owned()), (origin, Dir::Up));
+        }
         None if device.kind == DeviceKind::Module => {
             crate::module::draw_module(c, panel, hand.nets, device, origin, pins, true);
         }

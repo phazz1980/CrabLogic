@@ -711,6 +711,48 @@ pub fn power_sheets(
                 run: runs.get(d.id.as_str()),
             };
             let pos = grid.place(s, shift_of(&d.id));
+            if d.kind == DeviceKind::Module {
+                let first_x = panel
+                    .element(&d.element)
+                    .map(|el| {
+                        let boxed = crate::module::box_layout(el);
+                        edges
+                            .get(d.id.as_str())
+                            .and_then(|e| e.wires.first())
+                            .and_then(|w| boxed.terminals.iter().find(|t| t.name == w.to.terminal))
+                            .map_or(0.0, |t| t.at.0)
+                    })
+                    .unwrap_or(0.0);
+                let box_pos = (contacts_x(pos.0) - first_x, pos.1);
+                crate::module::draw_module(&mut c, panel, nets, d, box_pos, &mut pins, false);
+                let poles: Vec<f32> = edges
+                    .get(d.id.as_str())
+                    .map(|e| {
+                        e.wires
+                            .iter()
+                            .enumerate()
+                            .map(|(k, w)| {
+                                pins.get(&(d.id.clone(), w.to.terminal.clone()))
+                                    .map_or(contacts_x(pos.0) + k as f32 * POLE, |(at, _)| at.0)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec![contacts_x(pos.0)]);
+                let out_y = panel
+                    .element(&d.element)
+                    .map_or(pos.1 + HEIGHT, |el| pos.1 + crate::module::box_layout(el).h);
+                geos.insert(
+                    &d.id,
+                    Geometry {
+                        poles,
+                        in_y: pos.1,
+                        out_y,
+                        pe: None,
+                        pe_top: None,
+                    },
+                );
+                continue;
+            }
             let item = c.begin(ItemKind::Symbol {
                 view: "power",
                 device: d.id.clone(),

@@ -259,6 +259,7 @@ fn read(project: &Project, lib: &Library) -> Value {
             project.panel_layout.format.as_str()
         },
         "devices": panel.devices,
+        "elements": panel.elements,
         "wire_numbers": panel.wire_numbers,
         "free_tags": free,
         "links": panel.links,
@@ -428,16 +429,72 @@ fn find_element(ctx: &dyn Context, id: &str) -> Option<crab_core::panel_element:
     all_elements(ctx).into_iter().find(|e| e.id == id)
 }
 
+fn pin_side_str(side: crab_core::panel_element::Side) -> &'static str {
+    use crab_core::panel_element::Side;
+    match side {
+        Side::Top => "top",
+        Side::Bottom => "bottom",
+        Side::Left => "left",
+        Side::Right => "right",
+    }
+}
+
+fn pin_kind_str(kind: crab_core::panel_element::GroupKind) -> &'static str {
+    use crab_core::panel_element::GroupKind;
+    match kind {
+        GroupKind::Plain => "common",
+        GroupKind::Power => "power",
+        GroupKind::Bus => "bus",
+        GroupKind::Inputs => "inputs",
+        GroupKind::Outputs => "outputs",
+    }
+}
+
 fn elements_json(ctx: &dyn Context) -> Value {
+    let user_dir = crab_core::panel_element::elements_dir(&ctx.library_dir());
     let list: Vec<Value> = all_elements(ctx)
         .iter()
         .map(|e| {
+            let (cols, rows) = crab_core::panel_grid::size_of(e);
+            let pins: Vec<Value> = crab_core::panel_grid::pins_of(e)
+                .into_iter()
+                .map(|p| {
+                    json!({
+                        "side": pin_side_str(p.side),
+                        "cell": p.cell,
+                        "kind": pin_kind_str(p.kind),
+                        "name": p.name,
+                        "caption": p.caption,
+                    })
+                })
+                .collect();
+            let svg_at = e.grid.svg_at.map(|r| {
+                json!({
+                    "x": r.x,
+                    "y": r.y,
+                    "w": r.w,
+                    "h": r.h,
+                    "angle": r.angle,
+                })
+            });
+            let removable = user_dir
+                .join(&e.id)
+                .join(crab_core::panel_element::ELEMENT_FILE)
+                .is_file();
             json!({
                 "id": e.id,
                 "name": e.name,
                 "prefix": e.prefix,
                 "fields": e.fields.iter().map(|f| json!({"name": f.name, "caption": f.caption})).collect::<Vec<_>>(),
                 "groups": e.groups,
+                "cols": cols,
+                "rows": rows,
+                "pins": pins,
+                "svg": e.svg,
+                "svg_at": svg_at,
+                "frameless": e.grid.frameless,
+                "power_phases": e.power_phases,
+                "removable": removable,
             })
         })
         .collect();
@@ -1002,7 +1059,7 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
             Ok(json!({"ok": true, "check": report(ctx.project(), &lib)}))
         }
         "save_panel_element" => {
-            let name = text(args, "name")?.unwrap_or_default();
+            let name = text(args, "name")?.unwrap_or_default().trim().to_owned();
             if name.is_empty() {
                 return Err("нужен аргумент «name»".to_owned());
             }
@@ -1013,27 +1070,65 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                 .trim()
                 .to_owned();
             if id.is_empty() {
-                id = name
-                    .to_lowercase()
-                    .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                    .collect();
+                let taken: Vec<String> = all_elements(ctx).into_iter().map(|e| e.id).collect();
+                let base = crab_core::ident::ident_from_name(&name);
+                id = base.clone();
+                for n in 2.. {
+                    if !taken.contains(&id) {
+                        break;
+                    }
+                    id = format!("{base}_{n}");
+                }
             }
             if !crab_core::ident::is_valid_ident(&id) {
                 return Err(format!("id элемента «{id}» не годится"));
             }
-            let prefix = text(args, "prefix")?.unwrap_or_else(|| "A".to_owned());
+            let prefix = text(args, "prefix")?
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_else(|| "A".to_owned());
             let group = text(args, "group")?.unwrap_or_default();
+            let svg = args
+                .get("svg")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let frameless = args
+                .get("frameless")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let power_phases = args
+                .get("power_phases")
+                .and_then(Value::as_u64)
+                .filter(|&p| p > 0)
+                .map(|p| p as u8);
+            let svg_at = args.get("svg_at").and_then(|v| {
+                if v.is_null() {
+                    return None;
+                }
+                Some(crab_core::panel_element::SvgAt {
+                    x: v.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    y: v.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    w: v.get("w").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                    h: v.get("h").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                    angle: v.get("angle").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                })
+            });
             let mut def = crab_core::panel_element::ElementDef {
                 id: id.clone(),
                 name,
                 prefix,
                 group,
+                svg,
+                power_phases,
                 ..Default::default()
             };
             if let Some(fields) = args.get("fields").and_then(Value::as_array) {
                 for f in fields {
-                    let name = f.get("name").and_then(Value::as_str).unwrap_or_default();
+                    let name = f
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
                     if name.is_empty() {
                         continue;
                     }
@@ -1043,6 +1138,7 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                             .get("caption")
                             .and_then(Value::as_str)
                             .unwrap_or_default()
+                            .trim()
                             .to_owned(),
                     });
                 }
@@ -1059,7 +1155,7 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                         "bottom" => crab_core::panel_element::Side::Bottom,
                         _ => crab_core::panel_element::Side::Top,
                     };
-                    let kind = match p.get("kind").and_then(Value::as_str).unwrap_or("plain") {
+                    let kind = match p.get("kind").and_then(Value::as_str).unwrap_or("common") {
                         "power" => crab_core::panel_element::GroupKind::Power,
                         "bus" => crab_core::panel_element::GroupKind::Bus,
                         "inputs" => crab_core::panel_element::GroupKind::Inputs,
@@ -1074,20 +1170,39 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                             .get("name")
                             .and_then(Value::as_str)
                             .unwrap_or_default()
+                            .trim()
                             .to_owned(),
                         caption: p
                             .get("caption")
                             .and_then(Value::as_str)
                             .unwrap_or_default()
+                            .trim()
                             .to_owned(),
                     });
                 }
             }
             crab_core::panel_grid::apply(&mut def, cols, rows, &pins);
+            def.grid.svg_at = svg_at.filter(|_| !def.svg.is_empty());
+            def.grid.frameless = frameless;
+            def.validate()?;
+            let svg_notes = if !def.svg.is_empty() {
+                crab_schematic::check_svg(&def.svg)?
+            } else {
+                Vec::new()
+            };
             let root = ctx.library_dir();
             let dir = crab_core::panel_element::elements_dir(&root).join(&id);
             def.write(&dir).map_err(|e| e.to_string())?;
-            Ok(json!({"ok": true, "id": id}))
+            if ctx.project().panel.elements.iter().any(|e| e.id == def.id) {
+                let copy_def = def.clone();
+                ctx.edit(&mut |p| {
+                    if let Some(copy) = p.panel.elements.iter_mut().find(|e| e.id == copy_def.id) {
+                        *copy = copy_def.clone();
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(json!({"ok": true, "id": id, "svg_notes": svg_notes}))
         }
         "remove_panel_element" => {
             let id = need_id()?;
