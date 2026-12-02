@@ -8,6 +8,8 @@ export type PanelSelection =
   | { kind: "wire"; key: string }
   | { kind: "label"; key: string }
   | { kind: "text"; id: number }
+  /** A break point of a wire: `index` is its place in the wire's order. */
+  | { kind: "point"; key: string; index: number }
   | null;
 
 /** The device a part belongs to: `K1/coil` is the device `K1` (a part selects its device, as in egui). */
@@ -25,9 +27,9 @@ export function selectionOfHit(hit: PanelHit | null): PanelSelection {
     case "port":
       return { kind: "device", id: ownerOf(hit.device) };
     case "wire":
-    case "bend":
-    case "jog":
       return { kind: "wire", key: hit.key };
+    case "point":
+      return { kind: "point", key: hit.key, index: hit.index };
     case "label":
       return { kind: "label", key: hit.key };
     case "text":
@@ -43,6 +45,7 @@ export function selectionOfItem(item: SheetItem): PanelSelection {
     return { kind: "device", id: ownerOf(item.device) };
   }
   if (item.kind === "wire" && item.key) return { kind: "wire", key: item.key };
+  if (item.kind === "point" && item.key && item.index !== undefined) return { kind: "point", key: item.key, index: item.index };
   if (item.kind === "label" && item.key) {
     // A free text is a label under the key `text:<id>`: it is selected as a text.
     const id = /^text:(\d+)$/.exec(item.key);
@@ -63,6 +66,8 @@ export function sameSelection(a: PanelSelection, b: PanelSelection): boolean {
       return b.kind === "wire" && b.key === a.key;
     case "label":
       return b.kind === "label" && b.key === a.key;
+    case "point":
+      return b.kind === "point" && b.key === a.key && b.index === a.index;
   }
 }
 

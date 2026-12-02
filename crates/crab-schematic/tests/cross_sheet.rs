@@ -564,3 +564,104 @@ fn a_contact_in_series_with_a_coil_put_by_hand_is_wired_to_it_on_both_sheets() {
         1
     );
 }
+
+#[test]
+fn a_wire_from_a_contact_to_a_supply_line_ends_on_the_line_not_in_a_reference() {
+    let panel = format!(
+        "{}\n[[device]]\nid = \"S5\"\nkind = \"aux\"\nfree = true\npins = \"13-14\"\n",
+        chain("ac400")
+    );
+    let mut project = project_in(&panel, "[[link]]\nfrom = \"S5:13\"\nto = \"bus:L1\"\n", &[]);
+    // Far right of the lines: only a carried line reaches the wire.
+    project
+        .panel_layout
+        .place("S5", SheetId::Power(0), 600.0, 300.0);
+    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let on = sheet(&doc, number_of(&doc, SheetId::Power(0)));
+    let segments = wire_segments(on, "S5:13>bus:L1");
+    let &(_, (x, y)) = segments
+        .iter()
+        .find(|(a, b)| a.0 == b.0 && a.1 != b.1)
+        .unwrap_or_else(|| panic!("no vertical wire in {segments:?}"));
+    // A reference is a short stub in the air: the wire must end on a line that covers its x.
+    let on_line = on.ops.iter().any(|op| match op {
+        Op::Line { points, .. } => points.windows(2).any(|w| {
+            (w[0].1 - y).abs() < 0.01
+                && (w[1].1 - y).abs() < 0.01
+                && w[0].0.min(w[1].0) <= x
+                && x <= w[0].0.max(w[1].0)
+        }),
+        _ => false,
+    });
+    assert!(on_line, "the wire must end on a line, it ends at {x},{y}");
+}
+
+/// Whether the axis-aligned segment `p`-`q` runs through the inside of the rectangle `r`.
+fn runs_through(p: (f32, f32), q: (f32, f32), r: &crab_schematic::hit::Bounds) -> bool {
+    let (x1, y1) = r.max();
+    p.0.min(q.0) < x1 && p.0.max(q.0) > r.x && p.1.min(q.1) < y1 && p.1.max(q.1) > r.y
+}
+
+#[test]
+fn a_hand_wire_does_not_run_through_the_symbols_of_its_sheet() {
+    let mut project = project_in(
+        &chain("ac400"),
+        "[[link]]\nfrom = \"K1:A2\"\nto = \"M1:L1\"\n",
+        &[],
+    );
+    project
+        .panel_layout
+        .place("K1/coil", SheetId::Power(0), 500.0, 150.0);
+    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let on = sheet(&doc, number_of(&doc, SheetId::Power(0)));
+    let segments = wire_segments(on, "K1:A2>M1:L1");
+    assert!(segments.len() >= 3, "no wire on the sheet: {segments:?}");
+    let symbols: Vec<_> = on
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, ItemKind::Symbol { .. }))
+        .filter_map(|i| crab_schematic::hit::item_bounds(on, i))
+        .map(|b| b.expand(-2.0))
+        .collect();
+    // The first and the last segment leave the terminals, which may lie inside the box of their
+    // own symbol (with its label): only the way between them must stay clear.
+    let inner = &segments[1..segments.len() - 1];
+    for &(p, q) in inner {
+        for r in &symbols {
+            assert!(!runs_through(p, q, r), "{p:?}-{q:?} runs through {r:?}");
+        }
+    }
+}
+
+/// A wire bent at a point goes through it, and every segment of it stays horizontal or vertical.
+#[test]
+fn a_coil_wire_bent_at_a_point_passes_it_and_stays_orthogonal() {
+    let mut project = project_in(
+        &chain("ac400"),
+        "[[link]]
+from = \"K1:A2\"
+to = \"M1:L1\"
+",
+        &[],
+    );
+    // The coil stands below the load: `A2` leaves downwards, the load is above it.
+    project
+        .panel_layout
+        .place("K1/coil", SheetId::Power(0), 545.0, 385.0);
+    let key = "K1:A2>M1:L1";
+    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let start = wire_segments(sheet(&doc, number_of(&doc, SheetId::Power(0))), key)[0].0;
+    // A point to the left of the coil, below its terminal.
+    let point = (start.0 - 30.0, start.1 + 40.0);
+    project.panel_layout.add_wire_point(key, 0, point);
+    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let on = sheet(&doc, number_of(&doc, SheetId::Power(0)));
+    let segments = wire_segments(on, key);
+    assert!(
+        segments.iter().any(|(a, b)| *a == point || *b == point),
+        "the wire does not pass {point:?}: {segments:?}"
+    );
+    for (a, b) in &segments {
+        assert!(a.0 == b.0 || a.1 == b.1, "not orthogonal: {a:?} {b:?}");
+    }
+}

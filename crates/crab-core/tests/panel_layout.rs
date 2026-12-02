@@ -77,7 +77,9 @@ fn rename_device_moves_the_layout_with_the_panel() {
         .panel_layout
         .place("K1", SheetId::Power(0), 20.0, 20.0);
     project.panel_layout.set_shift("power:K1", 5.0, 5.0);
-    project.panel_layout.set_bend("K1:2>M1:L1", Some(10.0));
+    project
+        .panel_layout
+        .add_wire_point("K1:2>M1:L1", 0, (10.0, 10.0));
     crab_core::rename_device(&mut project, "K1", "K5").unwrap();
     assert!(project.panel.device("K5").is_some() && project.panel.device("K1").is_none());
     assert_eq!(
@@ -86,8 +88,11 @@ fn rename_device_moves_the_layout_with_the_panel() {
     );
     assert_eq!(project.panel_layout.shift("power:K5"), (5.0, 5.0));
     assert_eq!(project.panel_layout.shift("power:K1"), (0.0, 0.0));
-    assert_eq!(project.panel_layout.bend("K5:2>M1:L1"), Some(10.0));
-    assert_eq!(project.panel_layout.bend("K1:2>M1:L1"), None);
+    assert_eq!(
+        project.panel_layout.wire_points("K5:2>M1:L1"),
+        &[(10.0, 10.0)]
+    );
+    assert!(project.panel_layout.wire_points("K1:2>M1:L1").is_empty());
 }
 
 #[test]
@@ -95,7 +100,9 @@ fn refused_rename_leaves_the_panel_and_the_layout_unchanged() {
     let dir = scratch("rename-refused");
     let mut project = project_in(&dir, "refused");
     project.panel_layout.set_shift("power:K1", 5.0, 5.0);
-    project.panel_layout.set_bend("K1:2>M1:L1", Some(10.0));
+    project
+        .panel_layout
+        .add_wire_point("K1:2>M1:L1", 0, (10.0, 10.0));
     let panel_before = project.panel.clone();
     let layout_before = project.panel_layout.clone();
     // M1 is taken by the motor.
@@ -129,9 +136,9 @@ fn shifts_and_bends_snap_and_disappear_at_zero() {
     layout.set_shift(&key, 0.0, 0.0);
     assert!(layout.is_empty());
 
-    layout.set_bend("K1:2>M1:L1", Some(12.0));
-    assert_eq!(layout.bend("K1:2>M1:L1"), Some(10.0));
-    layout.set_bend("K1:2>M1:L1", None);
+    layout.add_wire_point("K1:2>M1:L1", 0, (12.0, 12.0));
+    assert_eq!(layout.wire_points("K1:2>M1:L1"), &[(10.0, 10.0)]);
+    layout.remove_wire_point("K1:2>M1:L1", 0);
     assert!(layout.is_empty());
 }
 
@@ -142,7 +149,9 @@ fn project_saves_and_loads_the_layout_in_the_archive() {
     project
         .panel_layout
         .set_shift(&crab_core::symbol_key("main", "K1"), 10.0, 5.0);
-    project.panel_layout.set_bend("K1:2>M1:L1", Some(-15.0));
+    project
+        .panel_layout
+        .add_wire_point("K1:2>M1:L1", 0, (-15.0, 5.0));
     project.save().unwrap();
 
     assert!(archive_has(&project.path, PANEL_LAYOUT_FILE));
@@ -227,21 +236,28 @@ fn project_loads_the_layout_from_a_folder() {
     .unwrap();
     std::fs::write(
         dir.join(PANEL_LAYOUT_FILE),
-        "[symbols.\"main:K1\"]\ndx = 10.0\ndy = -5.0\n[wires.\"K1:2>M1:L1\"]\nbend = 20.0\n",
+        "[symbols.\"main:K1\"]\ndx = 10.0\ndy = -5.0\n[wires.\"K1:2>M1:L1\"]\nbend = 20.0\nx_from = 10.0\n",
     )
     .unwrap();
 
     let project = Project::load(&dir).unwrap();
     assert_eq!(project.panel_layout.shift("main:K1"), (10.0, -5.0));
-    assert_eq!(project.panel_layout.bend("K1:2>M1:L1"), Some(20.0));
+    // Old hand bends are read and ignored: the wire goes its automatic way.
+    assert_eq!(project.panel_layout.bend("K1:2>M1:L1"), None);
+    assert_eq!(
+        project.panel_layout.jogs("K1:2>M1:L1"),
+        crab_core::WireJogs::default()
+    );
+    assert!(project.panel_layout.wire_points("K1:2>M1:L1").is_empty());
 
     // Saving converts the folder to the archive and keeps the layout.
     project.save().unwrap();
     assert!(archive_has(&project.path, PANEL_LAYOUT_FILE));
-    assert_eq!(
-        Project::load(&project.path).unwrap().panel_layout,
-        project.panel_layout
-    );
+    // The old hand fields are not written back: the wire is gone from the archive.
+    let again = Project::load(&project.path).unwrap().panel_layout;
+    assert_eq!(again.shift("main:K1"), (10.0, -5.0));
+    assert!(again.wire_points("K1:2>M1:L1").is_empty());
+    assert!(again.wires.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

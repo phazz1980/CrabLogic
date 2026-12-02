@@ -8,7 +8,7 @@ use crab_core::{bus_key, symbol_key, Library, Panel, Project, WireEnd};
 
 use crate::control::terminal_of_port;
 use crate::power::{rows_key, run_key, turn_key};
-use crate::{find_ref, level_index, Align, Document, Item, ItemKind, Op, Sheet};
+use crate::{find_ref, Align, Document, Item, ItemKind, Op, Sheet};
 
 /// A rectangle in the units of the page: its corner and its size.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,7 +83,7 @@ impl Bounds {
 /// Modifier keys held during a press.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Mods {
-    /// Only a free text answers a press: it is taken and moved. Nothing else is grabbed.
+    /// Only texts answer a press: a free text, a designation or a contact table is taken and moved.
     pub shift: bool,
     /// The end of a wire is taken to another terminal.
     pub ctrl: bool,
@@ -100,11 +100,14 @@ pub enum Hit {
         y: f32,
     },
     /// The middle segment of a wire, at the height `y`.
+    // no longer produced: wires bend only at points (specs/panel-wire-point)
     Bend { key: String, y: f32 },
     /// The horizontal jog at the start (`start`) or at the end of a wire, at the height `y`: it
     /// moves up and down by hand.
+    // no longer produced: wires bend only at points (specs/panel-wire-point)
     JogLevel { key: String, start: bool, y: f32 },
     /// The vertical segment at one end of a wire (`start`), or both ends (`both`), at `x`.
+    // no longer produced: wires bend only at points (specs/panel-wire-point)
     Jog {
         key: String,
         start: bool,
@@ -120,6 +123,13 @@ pub enum Hit {
         device: String,
         view: &'static str,
         key: String,
+    },
+    /// A bend point of a wire (`index` from its start), at `x`, `y`: it is dragged by hand.
+    Point {
+        key: String,
+        index: usize,
+        x: f32,
+        y: f32,
     },
     /// A wire, picked (its key `K1:2>M1:L1`).
     Wire { key: String },
@@ -501,21 +511,23 @@ pub fn link_at(sheet: &Sheet, panel: &Panel, p: (f32, f32), tolerance: f32) -> O
     })
 }
 
+/// The distance from the point `p` to the segment `a`-`b`.
+fn segment_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let ab = (b.0 - a.0, b.1 - a.1);
+    let ap = (p.0 - a.0, p.1 - a.1);
+    let len2 = ab.0 * ab.0 + ab.1 * ab.1;
+    let t = if len2 > 0.0 {
+        ((ap.0 * ab.0 + ap.1 * ab.1) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let rest = (ap.0 - ab.0 * t, ap.1 - ab.1 * t);
+    (rest.0 * rest.0 + rest.1 * rest.1).sqrt()
+}
+
 /// The wire (any, drawn by hand or worked out) under a point of the page: its key.
 pub fn wire_any_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<String> {
-    // The distance from `p` to the segment `a`-`b`.
-    let dist = |a: (f32, f32), b: (f32, f32)| {
-        let ab = (b.0 - a.0, b.1 - a.1);
-        let ap = (p.0 - a.0, p.1 - a.1);
-        let len2 = ab.0 * ab.0 + ab.1 * ab.1;
-        let t = if len2 > 0.0 {
-            ((ap.0 * ab.0 + ap.1 * ab.1) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let rest = (ap.0 - ab.0 * t, ap.1 - ab.1 * t);
-        (rest.0 * rest.0 + rest.1 * rest.1).sqrt()
-    };
+    let dist = |a: (f32, f32), b: (f32, f32)| segment_dist(p, a, b);
     sheet.items.iter().find_map(|item| {
         let ItemKind::Wire { key, .. } = &item.kind else {
             return None;
@@ -529,70 +541,6 @@ pub fn wire_any_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<Strin
                 _ => false,
             })
             .then(|| key.clone())
-    })
-}
-
-/// A point on a segment of a wire: a horizontal segment is a bend (it moves up and down), a vertical
-/// segment at an end of the wire is a jog (it moves left and right; a straight wire moves as a whole).
-/// The bends and jogs of [`bend_at`] and [`jog_seg_at`] are the same moves at their own handles.
-pub fn segment_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<Hit> {
-    sheet.items.iter().find_map(|item| {
-        let ItemKind::Wire { key, .. } = &item.kind else {
-            return None;
-        };
-        let points = item.ops.iter().find_map(|&i| match sheet.ops.get(i)? {
-            Op::Line { points, .. } if points.len() >= 2 => Some(points),
-            _ => None,
-        })?;
-        let n = points.len();
-        let within = |lo: f32, hi: f32, v: f32| v >= lo - tolerance && v <= hi + tolerance;
-        // A jog stands one JOG from its terminal: a route of six or more points with a jog at an end
-        // has its horizontal jog as the first segment (start) or as the third from the end (end).
-        let jog_start =
-            n >= 6 && ((points[1].1 - points[0].1).abs() - crate::route::JOG).abs() < 0.01;
-        let jog_end =
-            n >= 6 && ((points[n - 1].1 - points[n - 2].1).abs() - crate::route::JOG).abs() < 0.01;
-        for i in 0..n - 1 {
-            let (a, b) = (points[i], points[i + 1]);
-            if (a.1 - b.1).abs() < 0.01
-                && (p.1 - a.1).abs() <= tolerance
-                && within(a.0.min(b.0), a.0.max(b.0), p.0)
-            {
-                if (jog_start && i == 1) || (jog_end && i + 3 == n - 1) {
-                    return Some(Hit::JogLevel {
-                        key: key.clone(),
-                        start: jog_start && i == 1,
-                        y: a.1,
-                    });
-                }
-                return Some(Hit::Bend {
-                    key: key.clone(),
-                    y: a.1,
-                });
-            }
-            if (a.0 - b.0).abs() < 0.01
-                && (p.0 - a.0).abs() <= tolerance
-                && within(a.1.min(b.1), a.1.max(b.1), p.1)
-            {
-                if n == 2 {
-                    return Some(Hit::Jog {
-                        key: key.clone(),
-                        start: false,
-                        both: true,
-                        x: a.0,
-                    });
-                }
-                if i == 0 || i + 2 == n {
-                    return Some(Hit::Jog {
-                        key: key.clone(),
-                        start: i == 0,
-                        both: false,
-                        x: a.0,
-                    });
-                }
-            }
-        }
-        None
     })
 }
 
@@ -692,78 +640,84 @@ pub fn movable(item: &Item) -> Option<(&str, String)> {
     }
 }
 
-/// The wire whose middle segment is under a point of the page: its key and the height of the
-/// segment. Only a wire routed in three segments has one.
-pub fn bend_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<(&str, f32)> {
+/// Wires are bent only at their points now (`specs/panel-wire-point`): no segment of a wire
+/// is a handle any more. Kept for the editors that still ask; always `None`.
+pub fn bend_at(_sheet: &Sheet, _p: (f32, f32), _tolerance: f32) -> Option<(&str, f32)> {
+    None
+}
+
+/// See [`bend_at`]: always `None`.
+pub fn jog_at(_sheet: &Sheet, _p: (f32, f32), _tolerance: f32) -> Option<(&str, bool, bool)> {
+    None
+}
+
+/// The bend point of a wire under a point of the page: its key, its index and its place.
+pub fn point_at(
+    sheet: &Sheet,
+    p: (f32, f32),
+    tolerance: f32,
+) -> Option<(String, usize, (f32, f32))> {
     sheet.items.iter().find_map(|item| {
-        let ItemKind::Wire { key, .. } = &item.kind else {
+        let ItemKind::Point { key, index } = &item.kind else {
             return None;
         };
-        let points = item.ops.iter().find_map(|&i| match sheet.ops.get(i)? {
-            Op::Line { points, .. } if matches!(points.len(), 4 | 6 | 8) => Some(points),
-            _ => None,
-        })?;
-        let at = level_index(points);
-        let (a, b) = (points[at], points[at + 1]);
-        let (lo, hi) = (a.0.min(b.0), a.0.max(b.0));
-        ((p.1 - a.1).abs() <= tolerance && p.0 >= lo - tolerance && p.0 <= hi + tolerance)
-            .then_some((key.as_str(), a.1))
+        let centre = point_centre(sheet, item)?;
+        ((centre.0 - p.0).hypot(centre.1 - p.1) <= tolerance).then(|| (key.clone(), *index, centre))
     })
 }
 
-/// The vertical segment at an end of a wire under a point of the page: the wire key, whether it
-/// is the one at the start of the wire, whether both ends move, and the `x` of the segment. A wire
-/// of four points has two; the segments moved sideways make it longer (the jog at the terminal,
-/// the segment, the middle one).
-pub fn jog_seg_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<(&str, bool, bool, f32)> {
-    sheet.items.iter().find_map(|item| {
-        let ItemKind::Wire { key, .. } = &item.kind else {
-            return None;
-        };
-        let points = item.ops.iter().find_map(|&i| match sheet.ops.get(i)? {
-            Op::Line { points, .. } if matches!(points.len(), 2 | 4 | 6 | 8) => Some(points),
-            _ => None,
-        })?;
-        let n = points.len();
-        if n == 2 {
-            // A straight vertical wire: pulled sideways it gets a vertical segment of its own at
-            // its end.
-            let (a, b) = (points[0], points[1]);
-            let near = (a.0 - b.0).abs() < 0.01
-                && (p.0 - a.0).abs() <= tolerance
-                && p.1 >= a.1.min(b.1) - tolerance
-                && p.1 <= a.1.max(b.1) + tolerance;
-            // Pulled sideways it moves as a whole: both ends get their jog.
-            return near.then_some((key.as_str(), false, true, a.0));
-        }
-        if !matches!(n, 4 | 6 | 8) {
-            return None;
-        }
-        let from_moved = level_index(points) == 3;
-        let to_moved = n - 4 - if from_moved { 2 } else { 0 } == 2;
-        let start = if from_moved { 2 } else { 0 };
-        let end = if to_moved { n - 4 } else { n - 2 };
-        let near = |i: usize| {
-            let (a, b) = (points[i], points[i + 1]);
-            (a.0 - b.0).abs() < 0.01
-                && (p.0 - a.0).abs() <= tolerance
-                && p.1 >= a.1.min(b.1) - tolerance
-                && p.1 <= a.1.max(b.1) + tolerance
-        };
-        if near(start) {
-            Some((key.as_str(), true, false, points[start].0))
-        } else if near(end) {
-            Some((key.as_str(), false, false, points[end].0))
-        } else {
-            None
-        }
+/// The centre of a bend point's marker.
+fn point_centre(sheet: &Sheet, item: &Item) -> Option<(f32, f32)> {
+    item.ops.iter().find_map(|&o| match sheet.ops.get(o)? {
+        Op::Circle { x, y, .. } => Some((*x, *y)),
+        _ => None,
     })
 }
 
-/// The vertical segment at an end of a wire under a point of the page: the wire key, whether it is
-/// the one at the start of the wire, and whether both ends move. See [`jog_seg_at`].
-pub fn jog_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<(&str, bool, bool)> {
-    jog_seg_at(sheet, p, tolerance).map(|(key, start, both, _)| (key, start, both))
+/// The index a new bend point of the wire `key` taken at `p` gets: the number of its points that
+/// lie on the route before the segment nearest to `p`.
+pub fn add_point_index(sheet: &Sheet, key: &str, p: (f32, f32)) -> usize {
+    let route = sheet.items.iter().find_map(|item| match &item.kind {
+        ItemKind::Wire { key: k, .. } if k == key => {
+            item.ops.iter().find_map(|&o| match sheet.ops.get(o)? {
+                Op::Line { points, .. } => Some(points.as_slice()),
+                _ => None,
+            })
+        }
+        _ => None,
+    });
+    let Some(route) = route else {
+        return 0;
+    };
+    let dist = |w: &[(f32, f32)]| segment_dist(p, w[0], w[1]);
+    let Some(nearest) = route
+        .windows(2)
+        .enumerate()
+        .min_by(|(_, a), (_, b)| dist(a).total_cmp(&dist(b)))
+        .map(|(i, _)| i)
+    else {
+        return 0;
+    };
+    // Points on the same segment are in order along it.
+    let (a, b) = (route[nearest], route[nearest + 1]);
+    let along = |c: (f32, f32)| (c.0 - a.0) * (b.0 - a.0) + (c.1 - a.1) * (b.1 - a.1);
+    let here = along(p);
+    sheet
+        .items
+        .iter()
+        .filter(|item| matches!(&item.kind, ItemKind::Point { key: k, .. } if k == key))
+        .filter_map(|item| point_centre(sheet, item))
+        .filter(|&c| {
+            match route
+                .windows(2)
+                .position(|w| segment_dist(c, w[0], w[1]) <= 0.5)
+            {
+                Some(first) if first < nearest => true,
+                Some(first) if first == nearest => along(c) < here,
+                _ => false,
+            }
+        })
+        .count()
 }
 
 /// What a frame on the sheet picks: the devices whose symbols touch it and the wires with a point
@@ -805,8 +759,9 @@ fn symbol_view(item: &Item) -> &'static str {
 }
 
 /// What a press on a sheet grabs when it starts a drag, checked in the order of the egui editor:
-/// a free text, the end of a wire (with Ctrl), a terminal, a bend, a jog,
-/// the rows of a supply line, a supply line, a symbol. With Shift only a free text. `None`:
+/// a free text, the end of a wire (with Ctrl), a terminal, a bend point of a wire,
+/// the rows of a supply line, a supply line, a symbol. With Shift only a free text, a designation
+/// or a contact table. `None`:
 /// nothing to drag, or the symbol under the point is not movable (the board). `panel` is `None`
 /// when the project is not open: no terminal is grabbed then.
 ///
@@ -819,23 +774,39 @@ pub fn grab_at(
     tolerance: f32,
     mods: Mods,
 ) -> Option<Hit> {
-    // With Shift held only a free text is taken: nothing else on the sheet is grabbed or moved.
+    // With Shift held only texts are taken: a free text, a designation or a contact table.
     if mods.shift {
-        // Only free texts count: a designation lying over a text must not hide it.
-        return sheet
-            .items
-            .iter()
-            .rev()
-            .find_map(|item| {
-                let ItemKind::Label { key } = &item.kind else {
-                    return None;
-                };
-                let id = text_id(key)?;
-                item_bounds(sheet, item)
-                    .is_some_and(|r| r.expand(3.0).contains(p))
-                    .then_some(id)
-            })
-            .map(|id| Hit::Text { id });
+        // A free text first: a designation lying over it must not hide it.
+        let free = sheet.items.iter().rev().find_map(|item| {
+            let ItemKind::Label { key } = &item.kind else {
+                return None;
+            };
+            let id = text_id(key)?;
+            item_bounds(sheet, item)
+                .is_some_and(|r| r.expand(3.0).contains(p))
+                .then_some(id)
+        });
+        if let Some(id) = free {
+            return Some(Hit::Text { id });
+        }
+        // A contact table moves whole: its own texts (the places `/2.2`) take the table.
+        let table = label_at(sheet, p)
+            .and_then(|key| key.strip_prefix("label:")?.split(':').next())
+            .filter(|device| device.ends_with("/table"))
+            .and_then(|device| sheet.items.iter().find(|i| i.device() == Some(device)))
+            .or_else(|| table_at(sheet, p));
+        if let Some(item) = table {
+            if let Some((device, key)) = movable(item) {
+                return Some(Hit::Symbol {
+                    device: device.to_owned(),
+                    view: symbol_view(item),
+                    key,
+                });
+            }
+        }
+        return label_at(sheet, p).map(|key| Hit::Label {
+            key: key.to_owned(),
+        });
     }
     if let Some(id) = label_at(sheet, p).and_then(text_id) {
         return Some(Hit::Text { id });
@@ -850,19 +821,8 @@ pub fn grab_at(
     {
         return Some(Hit::Port { device, port, x, y });
     }
-    if let Some((key, y)) = bend_at(sheet, p, tolerance) {
-        return Some(Hit::Bend {
-            key: key.to_owned(),
-            y,
-        });
-    }
-    if let Some((key, start, both, x)) = jog_seg_at(sheet, p, tolerance) {
-        return Some(Hit::Jog {
-            key: key.to_owned(),
-            start,
-            both,
-            x,
-        });
+    if let Some((key, index, (x, y))) = point_at(sheet, p, tolerance * GRAB) {
+        return Some(Hit::Point { key, index, x, y });
     }
     if let Some((device, key)) = line_row_at(sheet, p, tolerance) {
         return Some(Hit::LineRow { device, key });
@@ -913,15 +873,12 @@ pub fn hit_at(
     if let Some(hit) = grab_at(sheet, Some(panel), p, tol, mods) {
         return Some(hit);
     }
-    // With Shift held nothing but a text answers the press: no wire or supply line is picked.
+    // With Shift held nothing but texts answer the press: no wire or supply line is picked.
     if shift {
         return None;
     }
     if let Some((index, k, to)) = bus_end_at(sheet, p, doc.page_size().0) {
         return Some(Hit::BusEnd { index, k, to });
-    }
-    if let Some(hit) = segment_at(sheet, p, tol) {
-        return Some(hit);
     }
     wire_any_at(sheet, p, tol).map(|key| Hit::Wire { key })
 }

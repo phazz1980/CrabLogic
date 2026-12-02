@@ -95,6 +95,7 @@ const ITEM_KIND_LABEL: Record<SheetItemKind, string> = {
   label: "Надпись",
   bus: "Шина",
   line_row: "Линия питания",
+  point: "Точка излома",
 };
 
 /** The Russian name of an item kind, as the right panel shows it. */

@@ -62,6 +62,9 @@ pub enum ItemKind {
     /// The rows of a supply line device (`W1`) and the risers up to them: they can be moved
     /// sideways and carried on to another sheet.
     LineRow { device: String },
+    /// A bend point of the wire `key` (`specs/panel-wire-point`), the `index`-th of the wire from
+    /// its start: a circle marks it.
+    Point { key: String, index: usize },
 }
 
 /// A symbol or a wire and the operations it is drawn with.
@@ -80,6 +83,7 @@ impl Item {
             ItemKind::Wire { .. }
             | ItemKind::Label { .. }
             | ItemKind::Bus { .. }
+            | ItemKind::Point { .. }
             | ItemKind::LineRow { .. } => None,
         }
     }

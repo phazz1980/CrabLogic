@@ -10,7 +10,8 @@
 //! A sheet holds 13 columns at most; a group of columns that does not fit into the rest of a sheet
 //! starts the next one.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use crab_core::panel_layout::label_key;
 use crab_core::{
@@ -21,6 +22,7 @@ use crab_core::{
 use crate::bus::{self, Elsewhere, TAIL};
 use crate::canvas::{Align, Canvas, DOT, EARTH, INK, LOW, TEXT, TEXT_S, THICK, THIN, WEAK};
 use crate::doc::{Page, Sheet};
+use crate::hit::Bounds;
 use crate::lang::Lang;
 use crate::nets::{
     aux_terminals, changeover_nc, mains, terminals_of, Nets, Pin, Wire, WireClass, BOARD, BUS,
@@ -409,6 +411,7 @@ fn link_width(hand: &Hand) -> f32 {
 /// any other ends in a stub that is named with the place of the other end (`/2.3`) or with the name
 /// of the line. A link the nets do not know (an unknown line) is not drawn.
 pub(crate) fn draw_links(c: &mut Canvas, hand: &Hand, sheet: usize, pins: &Pins) {
+    let symbols = c.symbol_bounds();
     let lanes = bundle_lanes(hand.panel.links.iter().filter_map(|l| {
         let at = |end: &str| {
             let (device, terminal) = end.split_once(':')?;
@@ -440,22 +443,17 @@ pub(crate) fn draw_links(c: &mut Canvas, hand: &Hand, sheet: usize, pins: &Pins)
                 c.begin(kind());
                 let width = link_width(hand);
                 let lane = lanes.get(&link.key()).copied().unwrap_or(0.0);
-                let points = link_route(
-                    a,
-                    b,
-                    lane,
-                    hand.layout.bend(&link.key()),
-                    hand.layout.jogs(&link.key()),
-                );
+                let bends = hand.layout.wire_points(&link.key());
+                let points = link_route(a, b, lane, bends, &symbols);
                 c.line(&points, width, INK);
                 c.dot(a.0 .0, a.0 .1, DOT, INK);
                 c.dot(b.0 .0, b.0 .1, DOT, INK);
-                let at = route::level_index(&points);
-                let mid = ((points[at].0 + points[at + 1].0) / 2.0, points[at].1);
                 if !is_supply_wire(hand.panel, wire) {
+                    let mid = route::label_at(&points);
                     c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
                 }
                 c.end();
+                draw_points(c, &link.key(), bends);
             }
             // A wire to a supply line goes to the line unless it was turned into a reference.
             (Some(near), None) => {
@@ -499,6 +497,7 @@ fn general_end(pin: &Pin) -> String {
 /// on this sheet, the way the hand wires are drawn: between two terminals of the sheet with a
 /// route, from one terminal to a break mark otherwise. A hand wire is not one of them.
 fn draw_general(c: &mut Canvas, hand: &Hand, sheet: usize, drawn: &DrawnWires, pins: &Pins) {
+    let symbols = c.symbol_bounds();
     let lanes = bundle_lanes(hand.nets.wires.iter().filter_map(|w| {
         let key = w.key();
         if hand.nets.manual.contains(&key) || drawn.contains(&key) {
@@ -548,16 +547,17 @@ fn draw_general(c: &mut Canvas, hand: &Hand, sheet: usize, drawn: &DrawnWires, p
             (Some(a), Some(b)) => {
                 c.begin(kind());
                 let lane = lanes.get(&key).copied().unwrap_or(0.0);
-                let points = link_route(a, b, lane, hand.layout.bend(&key), hand.layout.jogs(&key));
+                let bends = hand.layout.wire_points(&key);
+                let points = link_route(a, b, lane, bends, &symbols);
                 c.line(&points, THIN, INK);
                 c.dot(a.0 .0, a.0 .1, DOT, INK);
                 c.dot(b.0 .0, b.0 .1, DOT, INK);
-                let at = route::level_index(&points);
-                let mid = ((points[at].0 + points[at + 1].0) / 2.0, points[at].1);
                 if !is_supply_wire(hand.panel, wire) {
+                    let mid = route::label_at(&points);
                     c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
                 }
                 c.end();
+                draw_points(c, &key, bends);
             }
             (Some(near), None) => {
                 draw_stub(
@@ -603,50 +603,13 @@ fn draw_stub(
     {
         if (rail.from..=rail.to).contains(&point.0) {
             c.begin(kind);
-            // Straight down to the line, or with its vertical segments moved sideways by hand.
-            let key = wire.key();
-            // Moved sideways the wire lands on the line where it was moved to: only the jog at
-            // the terminal is drawn.
-            let jogs = hand.layout.jogs(&key);
-            let x = jogs
-                .from
-                .or(jogs.to)
-                .filter(|x| (rail.from..=rail.to).contains(x));
-            let jogs = crab_core::WireJogs {
-                from: x,
-                to: None,
-                ..Default::default()
-            };
-            let to = (x.unwrap_or(point.0), rail.y);
-            let moved = x.is_some_and(|x| (x - point.0).abs() > 0.01);
-            // The line may be above or below the terminal.
-            let route = if moved {
-                let level = hand.layout.bend(&key).unwrap_or((point.1 + rail.y) / 2.0);
-                let down = rail.y > point.1;
-                route::Route {
-                    points: route::with_jogs(
-                        vec![point, (point.0, level), (to.0, level), to],
-                        (down, !down),
-                        jogs,
-                    ),
-                    label_y: (level + rail.y) / 2.0,
-                }
-            } else {
-                route::Route {
-                    points: vec![point, to],
-                    label_y: (point.1 + rail.y) / 2.0,
-                }
-            };
-            c.line(&route.points, link_width(hand), INK);
+            // Straight down to the line: a wire to a supply line has no bends.
+            let end = (point.0, rail.y);
+            c.line(&[point, end], link_width(hand), INK);
             c.dot(point.0, point.1, DOT, INK);
-            let end = route.points.last().copied().unwrap_or((point.0, rail.y));
             c.dot(end.0, end.1, DOT, INK);
-            let mid = if route.points.len() > 2 {
-                (route.points[1].0, (route.label_y + point.1) / 2.0)
-            } else {
-                (point.0, (point.1 + rail.y) / 2.0)
-            };
             if !is_supply_wire(hand.panel, wire) {
+                let mid = (point.0, (point.1 + rail.y) / 2.0);
                 c.wire_number(&wire.label_key(), mid, &wire.number.to_string(), INK);
             }
             c.end();
@@ -956,7 +919,8 @@ fn has_power_symbol(panel: &Panel, device: &Device) -> bool {
         | DeviceKind::Switch
         | DeviceKind::Contactor => true,
         DeviceKind::Relay => device.poles.is_some() || !device.load.is_empty(),
-        DeviceKind::Aux => panel.is_relay_contact(device),
+        // A contact not yet bound to a coil is drawn as the contact of a relay, as the palette made it.
+        DeviceKind::Aux => device.of.is_empty() || panel.is_relay_contact(device),
         _ => false,
     }
 }
@@ -1240,29 +1204,207 @@ fn bundle_lanes(routes: impl Iterator<Item = (String, Route, Route)>) -> HashMap
 }
 
 /// The route of a wire drawn by hand between two terminals: out of each terminal in its
-/// direction, along between them.
+/// direction, along between them. A wire with `points` goes through them ([`route::through`]);
+/// otherwise a route that would cross a symbol (`obstacles`) goes round it when it can.
 pub(crate) fn link_route(
     a: ((f32, f32), Dir),
     b: ((f32, f32), Dir),
     lane: f32,
-    bend: Option<f32>,
-    jogs: crab_core::WireJogs,
+    points: &[(f32, f32)],
+    obstacles: &[Bounds],
 ) -> Vec<(f32, f32)> {
+    if !points.is_empty() {
+        return route::through(a, b, points);
+    }
     let (((ax, ay), da), ((bx, by), db)) = (a, b);
-    let level = bend.unwrap_or(match (da, db) {
+    let level = match (da, db) {
         (Dir::Down, Dir::Down) => ay.max(by) + 14.0 + lane,
         (Dir::Up, Dir::Up) => ay.min(by) - 14.0 - lane,
         // The turn stands right above the element the wire goes to (the offsets of a bundle are
         // zero or negative: further up), so the wire gets shorter as the element is moved up.
         (Dir::Down, Dir::Up) if by - ay > 2.0 * LEVEL_ABOVE => by - LEVEL_ABOVE + lane,
         _ => (ay + by) / 2.0 + lane,
-    });
-    let down = |d: Dir| d == Dir::Down;
-    route::with_jogs(
-        vec![(ax, ay), (ax, level), (bx, level), (bx, by)],
-        (down(da), down(db)),
-        jogs,
-    )
+    };
+    let standard = vec![(ax, ay), (ax, level), (bx, level), (bx, by)];
+    // The symbols are narrowed so that a wire leaving a terminal at the edge does not cross them.
+    let symbols: Vec<Bounds> = obstacles.iter().map(|o| o.expand(-EDGE)).collect();
+    if crosses(&standard, &symbols) {
+        if let Some(round) = detour(a, b, &symbols) {
+            return round;
+        }
+    }
+    standard
+}
+
+/// The points of a wire drawn as markers: a circle at each bend point, on the sheet (`points` are
+/// the bend points of the wire `key`).
+pub(crate) fn draw_points(c: &mut Canvas, key: &str, points: &[(f32, f32)]) {
+    for (index, &(x, y)) in points.iter().enumerate() {
+        c.begin(ItemKind::Point {
+            key: key.to_owned(),
+            index,
+        });
+        c.circle(x, y, 3.0, THIN, INK);
+        c.dot(x, y, 1.5, INK);
+        c.end();
+    }
+}
+
+/// Clearance of a wire from the symbols it goes round, and the shrink of a symbol that is still
+/// not a crossing (3 px and 2 px).
+const CLEAR: f32 = 3.0;
+const EDGE: f32 = 2.0;
+/// Grid of a detour, in units of the page (1 mm), and the margin round the symbols and the points.
+const DETOUR_STEP: f32 = 10.0;
+const DETOUR_MARGIN: f32 = 40.0;
+/// Cost of a turn of a detour, in units of the page; a unit of length costs 100 in the search.
+const TURN_COST: u64 = 2000;
+
+/// Whether an axis-aligned polyline runs through the inside of one of the rectangles.
+fn crosses(points: &[(f32, f32)], rects: &[Bounds]) -> bool {
+    rects.iter().any(|r| {
+        let (x1, y1) = r.max();
+        points.windows(2).any(|w| {
+            let ((ax, ay), (bx, by)) = (w[0], w[1]);
+            ax.min(bx) < x1 && ax.max(bx) > r.x && ay.min(by) < y1 && ay.max(by) > r.y
+        })
+    })
+}
+
+/// The point a wire is at, one grid step out of a terminal in its direction.
+fn step_out((x, y): (f32, f32), d: Dir) -> (f32, f32) {
+    match d {
+        Dir::Up => (x, y - DETOUR_STEP),
+        Dir::Down => (x, y + DETOUR_STEP),
+        Dir::Left => (x - DETOUR_STEP, y),
+        Dir::Right => (x + DETOUR_STEP, y),
+    }
+}
+
+/// The coordinates of one axis of the search grid: the grid step from `start` over `lo..=hi`,
+/// with `goal` on it too.
+fn lattice(start: f32, goal: f32, lo: f32, hi: f32) -> Vec<f32> {
+    let k0 = ((lo - start) / DETOUR_STEP).floor() as i32;
+    let k1 = ((hi - start) / DETOUR_STEP).ceil() as i32;
+    let mut v: Vec<f32> = (k0..=k1)
+        .map(|k| start + k as f32 * DETOUR_STEP)
+        .chain([goal])
+        .collect();
+    v.sort_by(f32::total_cmp);
+    v.dedup_by(|p, q| (*p - *q).abs() < 0.01);
+    v
+}
+
+/// A way from terminal `a` to terminal `b` round the rectangles `symbols` on a grid of
+/// `DETOUR_STEP`: out of each terminal in its direction, turns cost more than length. `None` when
+/// there is none, or the way found still crosses a symbol.
+fn detour(
+    a: ((f32, f32), Dir),
+    b: ((f32, f32), Dir),
+    symbols: &[Bounds],
+) -> Option<Vec<(f32, f32)>> {
+    let ((a_pt, da), (b_pt, db)) = (a, b);
+    let (start, goal) = (step_out(a_pt, da), step_out(b_pt, db));
+    let mut around = vec![a_pt, b_pt, start, goal];
+    for s in symbols {
+        around.extend([(s.x, s.y), s.max()]);
+    }
+    let span = |axis: fn(&(f32, f32)) -> f32| {
+        let (lo, hi) = around
+            .iter()
+            .map(axis)
+            .fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)));
+        (lo - DETOUR_MARGIN, hi + DETOUR_MARGIN)
+    };
+    let ((x0, x1), (y0, y1)) = (span(|p| p.0), span(|p| p.1));
+    let xs = lattice(start.0, goal.0, x0, x1);
+    let ys = lattice(start.1, goal.1, y0, y1);
+    let (nx, ny) = (xs.len(), ys.len());
+    let at = |v: &[f32], x: f32| v.iter().position(|&u| (u - x).abs() < 0.01);
+    let start_node = at(&ys, start.1)? * nx + at(&xs, start.0)?;
+    let goal_node = at(&ys, goal.1)? * nx + at(&xs, goal.0)?;
+    let blocked: Vec<bool> = (0..nx * ny)
+        .map(|n| {
+            let p = (xs[n % nx], ys[n / nx]);
+            n != start_node && n != goal_node && symbols.iter().any(|s| s.expand(CLEAR).contains(p))
+        })
+        .collect();
+    // Cost in units of 0.01 page units, so that the heap orders integers.
+    let scale = |len: f32| (len * 100.0).round() as u64;
+    let h = |n: usize| scale((xs[n % nx] - goal.0).abs() + (ys[n / nx] - goal.1).abs());
+    // The wire reaches the goal and leaves it for `b` against the direction of `b`.
+    let final_dir = match db {
+        Dir::Up => Dir::Down,
+        Dir::Down => Dir::Up,
+        Dir::Left => Dir::Right,
+        Dir::Right => Dir::Left,
+    };
+    // A state is a node and the direction the wire arrives in.
+    const DIRS: [Dir; 4] = [Dir::Up, Dir::Down, Dir::Left, Dir::Right];
+    let mut cost = vec![u64::MAX; nx * ny * 4];
+    let mut parent = vec![usize::MAX; nx * ny * 4];
+    let mut heap = BinaryHeap::new();
+    let first = start_node * 4 + da as usize;
+    cost[first] = 0;
+    heap.push(Reverse((h(start_node), 0, first)));
+    while let Some(Reverse((_, got, state))) = heap.pop() {
+        let node = state / 4;
+        if node == goal_node {
+            let mut chain = vec![state];
+            while parent[chain[chain.len() - 1]] != usize::MAX {
+                chain.push(parent[chain[chain.len() - 1]]);
+            }
+            let node_at = |s: &usize| (xs[(s / 4) % nx], ys[(s / 4) / nx]);
+            // The stubs out of the terminals may touch their own symbols (a terminal can lie
+            // inside the box of its symbol, with the label), the way between the stubs must not.
+            let inner = route::corners(&chain.iter().rev().map(node_at).collect::<Vec<_>>());
+            if crosses(&inner, symbols) {
+                return None;
+            }
+            let mut route = vec![a_pt];
+            route.extend(inner);
+            route.push(b_pt);
+            let route = route::corners(&route);
+            return (route.len() >= 3).then_some(route);
+        }
+        if got > cost[state] {
+            continue;
+        }
+        let (i, j) = (node % nx, node / nx);
+        let arrived = state % 4;
+        for nd in DIRS {
+            let (di, dj): (isize, isize) = match nd {
+                Dir::Up => (0, -1),
+                Dir::Down => (0, 1),
+                Dir::Left => (-1, 0),
+                Dir::Right => (1, 0),
+            };
+            let (ni, nj) = (i as isize + di, j as isize + dj);
+            if ni < 0 || nj < 0 || ni >= nx as isize || nj >= ny as isize {
+                continue;
+            }
+            let (ni, nj) = (ni as usize, nj as usize);
+            let next = nj * nx + ni;
+            if blocked[next] {
+                continue;
+            }
+            let len = (xs[ni] - xs[i]).abs() + (ys[nj] - ys[j]).abs();
+            let mut next_cost = got + scale(len);
+            if nd as usize != arrived {
+                next_cost += TURN_COST;
+            }
+            if next == goal_node && nd != final_dir {
+                next_cost += TURN_COST;
+            }
+            let state_next = next * 4 + nd as usize;
+            if next_cost < cost[state_next] {
+                cost[state_next] = next_cost;
+                parent[state_next] = state;
+                heap.push(Reverse((next_cost + h(next), next_cost, state_next)));
+            }
+        }
+    }
+    None
 }
 
 /// The contacts in series with the coil `coil`, in the order of the panel (the order of the
@@ -1315,23 +1457,14 @@ fn draw_wire(
             to: ends.1,
         });
     }
-    let r = route::drop_with(
-        from,
-        to,
-        wire.and_then(|w| layout.bend(&w.key())),
-        0.0,
-        wire.map_or_else(Default::default, |w| layout.jogs(&w.key())),
-    );
+    let bends = wire.map_or(&[][..], |w| layout.wire_points(&w.key()));
+    let r = route::drop(from, to, 0.0, bends);
     c.line(&r.points, THIN, INK);
     if let Some(w) = wire {
         // Along the wire, left of it (7.1.3.5).
-        c.wire_number(
-            &w.label_key(),
-            (to.0, r.label_y),
-            &w.number.to_string(),
-            INK,
-        );
+        c.wire_number(&w.label_key(), r.label, &w.number.to_string(), INK);
         c.end();
+        draw_points(c, &w.key(), bends);
     }
 }
 
@@ -2136,28 +2269,51 @@ mod lane_tests {
         assert!(lanes["w0"] < lanes["w1"] && lanes["w1"] < lanes["w2"]);
     }
 
+    /// Without points the level of the turn is worked out from the terminals and the bundle.
     #[test]
-    fn a_set_bend_replaces_the_level() {
+    fn a_wire_without_points_turns_by_its_terminals() {
         let a = ((0.0, 0.0), Dir::Down);
         let b = ((50.0, 100.0), Dir::Up);
-        assert_eq!(
-            link_route(a, b, -12.0, Some(30.0), Default::default())[1].1,
-            30.0
-        );
         // The turn is right above the terminal it goes to, the bundle offset takes it further up.
+        assert_eq!(link_route(a, b, 0.0, &[], &[])[1].1, 100.0 - LEVEL_ABOVE);
         assert_eq!(
-            link_route(a, b, 0.0, None, Default::default())[1].1,
-            100.0 - LEVEL_ABOVE
-        );
-        assert_eq!(
-            link_route(a, b, -12.0, None, Default::default())[1].1,
+            link_route(a, b, -12.0, &[], &[])[1].1,
             100.0 - LEVEL_ABOVE - 12.0
         );
         // Too close for that: the turn stands midway.
         let near = ((50.0, 20.0), Dir::Up);
-        assert_eq!(
-            link_route(a, near, 0.0, None, Default::default())[1].1,
-            10.0
+        assert_eq!(link_route(a, near, 0.0, &[], &[])[1].1, 10.0);
+    }
+
+    /// A wire with points goes through them, and no symbol moves its route.
+    #[test]
+    fn a_wire_with_points_goes_through_them() {
+        let a = ((0.0, 0.0), Dir::Down);
+        let b = ((50.0, 100.0), Dir::Up);
+        let point = (20.0, 40.0);
+        let route = link_route(a, b, 0.0, &[point], &[]);
+        assert!(route.contains(&point), "{route:?}");
+        assert_eq!(route, route::through(a, b, &[point]));
+    }
+
+    /// A wire between two terminals on one vertical, with a symbol between them, goes round it;
+    /// the way round is clear of the symbol and leaves and enters the terminals along their
+    /// directions.
+    #[test]
+    fn a_wire_goes_round_a_symbol_between_its_terminals() {
+        let a = ((0.0, 0.0), Dir::Down);
+        let b = ((0.0, 100.0), Dir::Up);
+        let symbol = Bounds::from_min_max(-20.0, 30.0, 20.0, 60.0);
+        let route = link_route(a, b, 0.0, &[], &[symbol]);
+        let narrow = [symbol.expand(-EDGE)];
+        assert!(!crosses(&route, &narrow), "{route:?}");
+        assert_eq!(route.first(), Some(&(0.0, 0.0)));
+        assert_eq!(route.last(), Some(&(0.0, 100.0)));
+        assert!(
+            route[1].0 == 0.0 && route[1].1 > 0.0,
+            "leaves downwards: {route:?}"
         );
+        // Without the symbol the wire is the straight line.
+        assert_eq!(link_route(a, b, 0.0, &[], &[]).len(), 4);
     }
 }

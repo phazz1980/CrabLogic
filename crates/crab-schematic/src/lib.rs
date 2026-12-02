@@ -19,7 +19,6 @@ pub mod nets;
 pub mod power;
 mod preview;
 mod route;
-pub use route::level_index;
 pub mod scene;
 mod sheet_names;
 mod svg;

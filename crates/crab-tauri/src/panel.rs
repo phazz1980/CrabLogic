@@ -114,6 +114,9 @@ pub struct ItemJson {
     pub view: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The position of a wire point among the points of its wire (`kind: "point"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     pub ops: Vec<usize>,
     pub bbox: [f32; 4],
 }
@@ -289,6 +292,7 @@ fn item_json(item: &Item, ops: &[Op]) -> ItemJson {
         device: None,
         view: None,
         key: None,
+        index: None,
         ops: item.ops.clone(),
         bbox: [0.0; 4],
     };
@@ -303,6 +307,11 @@ fn item_json(item: &Item, ops: &[Op]) -> ItemJson {
         ItemKind::Wire { key, .. } => {
             json.kind = "wire";
             json.key = Some(key.clone());
+        }
+        ItemKind::Point { key, index } => {
+            json.kind = "point";
+            json.key = Some(key.clone());
+            json.index = Some(*index);
         }
         ItemKind::Label { key } => {
             json.kind = "label";
@@ -389,20 +398,11 @@ pub enum HitJson {
         x: f32,
         y: f32,
     },
-    Bend {
+    Point {
         key: String,
-        y: f32,
-    },
-    JogLevel {
-        key: String,
-        start: bool,
-        y: f32,
-    },
-    Jog {
-        key: String,
-        start: bool,
-        both: bool,
+        index: usize,
         x: f32,
+        y: f32,
     },
     Label {
         key: String,
@@ -439,23 +439,11 @@ pub enum HitJson {
 }
 
 /// The front end's view of a [`Hit`]. A wire end is only grabbed with Ctrl, which the front end
-/// does not send, so it reads as the wire.
-pub fn hit_json(hit: Hit) -> HitJson {
-    match hit {
+/// does not send, so it reads as the wire. The old bend and jog handles are no longer made: `None`.
+pub fn hit_json(hit: Hit) -> Option<HitJson> {
+    Some(match hit {
         Hit::Port { device, port, x, y } => HitJson::Port { device, port, x, y },
-        Hit::Bend { key, y } => HitJson::Bend { key, y },
-        Hit::JogLevel { key, start, y } => HitJson::JogLevel { key, start, y },
-        Hit::Jog {
-            key,
-            start,
-            both,
-            x,
-        } => HitJson::Jog {
-            key,
-            start,
-            both,
-            x,
-        },
+        Hit::Point { key, index, x, y } => HitJson::Point { key, index, x, y },
         Hit::Label { key } => HitJson::Label { key },
         Hit::Text { id } => HitJson::Text { id },
         Hit::Symbol { device, view, key } => HitJson::Symbol { device, view, key },
@@ -464,7 +452,8 @@ pub fn hit_json(hit: Hit) -> HitJson {
         Hit::BusEnd { index, k, to } => HitJson::BusEnd { index, k, to },
         Hit::LineRow { device, key } => HitJson::LineRow { device, key },
         Hit::Ref { sheet, zone } => HitJson::Ref { sheet, zone },
-    }
+        Hit::Bend { .. } | Hit::Jog { .. } | Hit::JogLevel { .. } => return None,
+    })
 }
 
 /// What a rubber-band frame on a sheet takes: the devices whose symbols touch it and the wire keys
@@ -774,36 +763,6 @@ mod tests {
         let wire = (1..count)
             .find_map(|index| wire_key(&state, index))
             .expect("a wire");
-        state
-            .panel_layout_edit(PanelEdit::Bend {
-                key: wire.clone(),
-                y: 500.0,
-            })
-            .expect("bend");
-        assert!(state
-            .project_copy()
-            .expect("project")
-            .panel_layout
-            .bend(&wire)
-            .is_some());
-        state
-            .panel_layout_edit(PanelEdit::Jog {
-                key: wire.clone(),
-                start: true,
-                both: true,
-                x: 300.0,
-            })
-            .expect("jog");
-        state
-            .panel_layout_edit(PanelEdit::Reset { key: wire.clone() })
-            .expect("reset");
-        assert!(state
-            .project_copy()
-            .expect("project")
-            .panel_layout
-            .bend(&wire)
-            .is_none());
-
         state.panel_delete_wire(&wire).expect("delete");
         let panel = state.project_copy().expect("project").panel;
         assert!(

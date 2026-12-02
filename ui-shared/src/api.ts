@@ -25,6 +25,7 @@ import {
   mockPanelHit,
   mockPanelLayoutEdit,
   mockPanelPalette,
+  mockPanelPaste,
   mockPanelRun,
   mockPanelSheet,
   mockPanelSheets,
@@ -1062,7 +1063,7 @@ export type SheetOp =
       rgb: string;
     };
 
-export type SheetItemKind = "symbol" | "wire" | "label" | "bus" | "line_row";
+export type SheetItemKind = "symbol" | "wire" | "label" | "bus" | "line_row" | "point";
 
 /** A selectable piece of a sheet: `ops` are indices into the sheet's `ops`. */
 export interface SheetItem {
@@ -1073,6 +1074,8 @@ export interface SheetItem {
   key?: string;
   /** Drawing view of a symbol, such as `power` or `control`. */
   view?: string;
+  /** Index of a break point (kind point). */
+  index?: number;
   ops: number[];
   /** x, y, width, height of the item on the sheet. */
   bbox: [number, number, number, number];
@@ -1112,9 +1115,7 @@ export function panelSheet(index: number): Promise<PanelSheet> {
  */
 export type PanelHit =
   | { what: "port"; device: string; port: string; x: number; y: number }
-  | { what: "bend"; key: string; y: number }
-  | { what: "jog_level"; key: string; start: boolean; y: number }
-  | { what: "jog"; key: string; start: number; both: boolean; x: number }
+  | { what: "point"; key: string; index: number; x: number; y: number }
   | { what: "label"; key: string }
   | { what: "text"; id: number }
   | { what: "symbol"; device: string; view: string; key: string }
@@ -1127,9 +1128,13 @@ export type PanelHit =
 /** A layout edit of a sheet (`panel_layout_edit`); distances and positions in millimetres. */
 export type PanelLayoutEdit =
   | { kind: "move"; key: string; dx: number; dy: number }
-  | { kind: "bend"; key: string; y: number }
-  | { kind: "jog_level"; key: string; start: boolean; y: number }
-  | { kind: "jog"; key: string; start: number; both: boolean; x: number }
+  /** Adds a break point to a wire at (x, y); the backend picks its place in the wire's order. */
+  | { kind: "add_point"; index: number; key: string; x: number; y: number }
+  /** Moves break point `point` of a wire to (x, y). */
+  | { kind: "move_point"; key: string; point: number; x: number; y: number }
+  /** Removes break point `point` of a wire. */
+  | { kind: "remove_point"; key: string; point: number }
+  /** Removes all break points of a wire. */
   | { kind: "reset"; key: string }
   /** Moves several items by one shift (page units, as `move`); the arrow keys send it. */
   | { kind: "move_many"; keys: string[]; dx: number; dy: number }
@@ -1200,7 +1205,16 @@ export function panelDrop(args: PanelDropArgs): Promise<{ id: string }> {
   });
 }
 
-/** A move, bend, jog or reset of a symbol, label, wire or bend of the layout. */
+/**
+ * Pastes copies of devices on sheet `index`, shifted by (dx, dy) from the originals on the same sheet
+ * (page units). The copies are not connected; the answer is their new designations.
+ */
+export function panelPaste(devices: string[], index: number, dx: number, dy: number): Promise<string[]> {
+  if (!isTauri()) return mockCall(mockPanelPaste());
+  return invoke<string[]>("panel_paste", { devices, index, dx, dy });
+}
+
+/** A move of a symbol, label or text, or a break point / reset of a wire of the layout. */
 export function panelLayoutEdit(edit: PanelLayoutEdit): Promise<unknown> {
   if (!isTauri()) {
     try {

@@ -60,6 +60,14 @@ fn wire_points(doc: &Document, key: &str) -> Vec<(f32, f32)> {
     panic!("no wire {key}");
 }
 
+/// Every segment of the route is horizontal or vertical.
+fn assert_orthogonal(points: &[(f32, f32)]) {
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert!(a.0 == b.0 || a.1 == b.1, "not orthogonal: {points:?}");
+    }
+}
+
 fn power_wire(nets: &Nets, from: &str, to: &str) -> String {
     nets.wires
         .iter()
@@ -103,19 +111,46 @@ fn a_wire_to_a_moved_symbol_is_orthogonal() {
     }
 }
 
+/// A bend set by the old layout is ignored: a wire without points is not bent by hand.
 #[test]
-fn the_bend_of_a_wire_sets_the_height_of_its_crossing() {
+fn a_bend_set_by_the_old_layout_is_ignored() {
     let (lib, mut project) = setup();
     let (_, nets) = build(&project, &lib);
     let key = power_wire(&nets, "Q1", "K1");
+    let (auto, _) = build(&project, &lib);
+    let before = wire_points(&auto, &key);
     project
         .panel_layout
-        .set_shift(&symbol_key("power", "K1"), 40.0, 0.0);
+        .set_bend(&key, Some(before[1].1 + 20.0));
+    let (after, _) = build(&project, &lib);
+    assert_eq!(wire_points(&after, &key), before);
+}
+
+/// A wire bent at a point goes through it, orthogonally, and the point is drawn as a marker.
+#[test]
+fn a_wire_goes_through_its_point_and_the_point_is_drawn() {
+    let (lib, mut project) = setup();
+    let (_, nets) = build(&project, &lib);
+    let key = power_wire(&nets, "Q1", "K1");
     let (auto, _) = build(&project, &lib);
-    let auto_y = wire_points(&auto, &key)[1].1;
-    project.panel_layout.set_bend(&key, Some(auto_y + 20.0));
+    let before = wire_points(&auto, &key);
+    let last = before[before.len() - 1];
+    // On the grid of the sheet, so that the point is kept as it is put.
+    let point = (
+        before[0].0 + 15.0,
+        ((before[0].1 + last.1) / 2.0 / 5.0).round() * 5.0,
+    );
+    project.panel_layout.add_wire_point(&key, 0, point);
     let (bent, _) = build(&project, &lib);
-    assert_eq!(wire_points(&bent, &key)[1].1, auto_y + 20.0);
+    let points = wire_points(&bent, &key);
+    assert!(points.contains(&point), "{points:?}");
+    assert_orthogonal(&points);
+    let marked = bent
+        .sheets
+        .iter()
+        .flat_map(|s| &s.items)
+        .any(|i| matches!(&i.kind, ItemKind::Point { key: k, index: 0 } if *k == key));
+    assert!(marked, "no marker of the point of {key}");
 }
 
 #[test]

@@ -215,6 +215,19 @@ fn panel_drop(
     Ok(json!({ "id": id }))
 }
 
+/// Pastes copies of the devices `devices` on the sheet `index`, moved by `(dx, dy)`; returns the
+/// new designations.
+#[tauri::command]
+fn panel_paste(
+    state: Shared<'_>,
+    devices: Vec<String>,
+    index: usize,
+    dx: f32,
+    dy: f32,
+) -> Result<Vec<String>, String> {
+    lock(&state)?.panel_paste(&devices, index, dx, dy)
+}
+
 /// A change of the manual layout: `{edit: {kind: "move" | "bend" | "jog" | "reset", key, …}}`.
 #[tauri::command]
 fn panel_layout_edit(state: Shared<'_>, edit: PanelEdit) -> Result<(), String> {
@@ -485,6 +498,7 @@ pub fn run() {
             panel_group,
             panel_palette,
             panel_drop,
+            panel_paste,
             panel_layout_edit,
             panel_sheet_edit,
             panel_delete_wire,

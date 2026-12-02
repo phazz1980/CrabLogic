@@ -243,7 +243,7 @@ export function PanelProperties({
     const save = (args: Record<string, unknown>, next?: PanelSelection) => {
       api.runCommand("set_panel_device", { id: device.id, ...args }).then(() => onEdited(next), onError);
     };
-    /** A contactor's coil renames the device to <coil>.<n>: select the new id. */
+    /** A coil (or the device of an auxiliary contact) renames the device: select the new id. */
     const bindCoil = (of: string) => {
       api.runCommand("set_panel_device", { id: device.id, of }).then((res) => {
         const id = (res as { id?: string } | null)?.id;
@@ -259,7 +259,9 @@ export function PanelProperties({
 
     const kind = device.kind;
     const isAux = kind === "aux";
-    const hasPoles = POLE_KINDS.includes(kind);
+    // A relay is a coil: it has no poles (its contacts are devices of their own). Only a relay of an
+    // old project, which still carries poles, keeps the field.
+    const hasPoles = POLE_KINDS.includes(kind) && !(kind === "relay" && device.poles == null);
     const { lo, hi } = poleRange(supply);
     const otherIds = (filter: (d: PanelDeviceFull) => boolean) =>
       devices.filter((d) => d.id !== device.id && filter(d));
@@ -386,8 +388,8 @@ export function PanelProperties({
                 label="Аппарат"
                 value={device.of}
                 emptyLabel="нет"
-                options={options(otherIds((d) => ["contactor", "relay", "module", "breaker", "rcd"].includes(d.kind)))}
-                onCommit={(v) => save({ of: v })}
+                options={options(otherIds((d) => ["relay", "module", "breaker", "rcd"].includes(d.kind)))}
+                onCommit={bindCoil}
               />
               <Field label="Тип контакта">
                 <select

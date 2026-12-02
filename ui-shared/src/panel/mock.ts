@@ -543,9 +543,9 @@ function findPart(key: string): MockPart | undefined {
   return undefined;
 }
 
-/** Layout edit of the mock: moves add to the shift, reset clears it; bends, jogs and supply lines do nothing. */
+/** Layout edit of the mock: moves add to the shift, reset clears it; break points and supply lines do nothing. */
 export function mockPanelLayoutEdit(edit: PanelLayoutEdit): { ok: true } {
-  if (edit.kind === "bend" || edit.kind === "jog" || edit.kind === "bus_to" || edit.kind === "line_to") {
+  if (edit.kind === "add_point" || edit.kind === "move_point" || edit.kind === "remove_point" || edit.kind === "bus_to" || edit.kind === "line_to") {
     return { ok: true };
   }
   if (edit.kind === "move_many") {
@@ -590,6 +590,11 @@ export function mockPanelGroup(
     else if (item.kind === "symbol" && item.device) devices.add(item.device);
   }
   return { devices: [...devices], wires };
+}
+
+/** The browser run keeps no copies of devices: a paste answers no new designations. */
+export function mockPanelPaste(): string[] {
+  return [];
 }
 
 /** Removes a wire of the mock by its key. */

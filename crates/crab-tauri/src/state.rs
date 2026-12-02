@@ -9,7 +9,7 @@ use crab_core::library::{ParamDef, ParamKind};
 use crab_core::panel_element::ElementDef;
 use crab_core::{symbol_key, Block, Library, Project, WireLink};
 use crab_schematic::edit;
-use crab_schematic::hit::{bus_hit, hit_at, port_at, power_feed, PowerEnd};
+use crab_schematic::hit::{add_point_index, bus_hit, hit_at, port_at, power_feed, PowerEnd};
 use crab_schematic::nets;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -663,20 +663,24 @@ pub enum PanelEdit {
     Move { key: String, dx: f32, dy: f32 },
     /// Every item of `keys` moved by `(dx, dy)` as `Move` does, in one undo step.
     MoveMany { keys: Vec<String>, dx: f32, dy: f32 },
-    /// The middle segment of the wire `key` put at the height `y`.
-    Bend { key: String, y: f32 },
-    /// The vertical segment at the start (`start`) or the end of the wire `key` put at `x`; `both`:
-    /// the other end too.
-    Jog {
+    /// A break point added to the wire `key` at `(x, y)` on the sheet `index`; its place in the
+    /// wire is worked out from the route drawn now.
+    AddPoint {
+        index: usize,
         key: String,
-        start: bool,
-        #[serde(default)]
-        both: bool,
         x: f32,
+        y: f32,
     },
-    /// The horizontal jog at the start (`start`) or at the end of the wire `key` moved to height `y`.
-    JogLevel { key: String, start: bool, y: f32 },
-    /// The automatic place of `key` is back: its offset, its bend and its jogs.
+    /// The break point `point` (from the start of the wire `key`) moved to `(x, y)`.
+    MovePoint {
+        key: String,
+        point: usize,
+        x: f32,
+        y: f32,
+    },
+    /// The break point `point` of the wire `key` removed.
+    RemovePoint { key: String, point: usize },
+    /// The automatic place of `key` is back: its offset and its break points.
     Reset { key: String },
     /// The supply line `k` of the power sheet `index` carried on to the document sheet `to`; without
     /// `k` the whole sheet. `None` takes the setting back.
@@ -783,7 +787,7 @@ impl AppState {
         if index >= doc.sheets.len() {
             return Err(format!("Нет листа {index}"));
         }
-        Ok(hit_at(&doc, index, &project.panel, x, y, tol, shift).map(panel::hit_json))
+        Ok(hit_at(&doc, index, &project.panel, x, y, tol, shift).and_then(panel::hit_json))
     }
 
     /// The devices and wires a rubber-band frame from `(x0, y0)` to `(x1, y1)` takes on the sheet
@@ -847,6 +851,29 @@ impl AppState {
             Ok(())
         })?;
         Ok(id)
+    }
+
+    /// Pastes copies of the devices `devices` on the sheet `index` (`specs/panel-copy-paste`). A copy
+    /// of a device on the sheet is moved by `(dx, dy)`; a device on another sheet is copied to
+    /// `index` at its own place. One undo step. Returns the new designations.
+    pub fn panel_paste(
+        &mut self,
+        devices: &[String],
+        index: usize,
+        dx: f32,
+        dy: f32,
+    ) -> Result<Vec<String>, String> {
+        let doc = panel::build(self.open_project()?, &self.library)?;
+        if index >= doc.sheets.len() {
+            return Err(format!("Нет листа {index}"));
+        }
+        let (onto, _, _) = edit::drop_target(&doc, index, (0.0, 0.0));
+        let mut ids = Vec::new();
+        self.edit_project(|project| {
+            ids = crab_core::copy_devices(project, devices, (dx, dy), Some(onto))?;
+            Ok(())
+        })?;
+        Ok(ids)
     }
 
     /// Connects the terminal `from` (`K1:A1`) to what a wire released at `(x, y)` on the sheet
@@ -918,12 +945,33 @@ impl AppState {
         })
     }
 
-    /// Moves, bends, jogs or resets a part of the manual layout. One undo step.
+    /// Moves, adds or removes break points, resets or moves a part of the manual layout. One undo
+    /// step.
     pub fn panel_layout_edit(&mut self, change: PanelEdit) -> Result<(), String> {
+        // The place of a new point is worked out on the sheet as it is drawn now.
+        let point = match &change {
+            PanelEdit::AddPoint { index, key, x, y } => {
+                let doc = panel::build(self.open_project()?, &self.library)?;
+                doc.sheets
+                    .get(*index)
+                    .map(|sheet| add_point_index(sheet, key, (*x, *y)))
+            }
+            _ => None,
+        };
         self.open_project()?;
         self.edit_project(|project| {
             let layout = &mut project.panel_layout;
             match &change {
+                // No such sheet: nothing is added.
+                PanelEdit::AddPoint { key, x, y, .. } => {
+                    if let Some(i) = point {
+                        layout.add_wire_point(key, i, (*x, *y));
+                    }
+                }
+                PanelEdit::MovePoint { key, point, x, y } => {
+                    layout.move_wire_point(key, *point, (*x, *y))
+                }
+                PanelEdit::RemovePoint { key, point } => layout.remove_wire_point(key, *point),
                 PanelEdit::Move { key, dx, dy } => {
                     let (x, y) = edit::moved_shift(layout, key, *dx, *dy);
                     layout.set_shift(key, x, y);
@@ -932,21 +980,6 @@ impl AppState {
                     for key in keys {
                         let (x, y) = edit::moved_shift(layout, key, *dx, *dy);
                         layout.set_shift(key, x, y);
-                    }
-                }
-                PanelEdit::Bend { key, y } => layout.set_bend(key, Some(*y)),
-                PanelEdit::JogLevel { key, start, y } => {
-                    layout.set_jog_level(key, *start, Some(*y))
-                }
-                PanelEdit::Jog {
-                    key,
-                    start,
-                    both,
-                    x,
-                } => {
-                    layout.set_jog(key, *start, Some(*x));
-                    if *both {
-                        layout.set_jog(key, !*start, Some(*x));
                     }
                 }
                 PanelEdit::Reset { key } => edit::reset_layout(layout, key),
@@ -1234,6 +1267,110 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("crab-tauri-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir.join("saved.crab")
+    }
+
+    /// The sheet and key of the first wire drawn in the open project.
+    fn first_wire(state: &AppState) -> (usize, String) {
+        (0..12)
+            .find_map(|index| {
+                let sheet = state.panel_sheet(index).ok()?;
+                let item = sheet.items.iter().find(|item| item.kind == "wire")?;
+                Some((index, item.key.clone()?))
+            })
+            .expect("a wire")
+    }
+
+    #[test]
+    fn wire_points_are_added_moved_removed_and_undone() {
+        let mut state = open_pump();
+        let (sheet, key) = first_wire(&state);
+        let points = |state: &AppState| current(state).panel_layout.wire_points(&key).to_vec();
+        let add = |x: f32, y: f32| PanelEdit::AddPoint {
+            index: sheet,
+            key: key.clone(),
+            x,
+            y,
+        };
+
+        state
+            .panel_layout_edit(add(10.0, 20.0))
+            .expect("point added");
+        assert_eq!(points(&state).len(), 1);
+        state
+            .panel_layout_edit(PanelEdit::MovePoint {
+                key: key.clone(),
+                point: 0,
+                x: 40.0,
+                y: 80.0,
+            })
+            .expect("point moved");
+        assert_eq!(points(&state), vec![(40.0, 80.0)]);
+        state
+            .panel_layout_edit(PanelEdit::RemovePoint {
+                key: key.clone(),
+                point: 0,
+            })
+            .expect("point removed");
+        assert!(points(&state).is_empty());
+
+        // One undo step for each command: the point comes back, then the move, then the removal.
+        assert!(state.undo(), "undo removal");
+        assert_eq!(points(&state), vec![(40.0, 80.0)]);
+        assert!(state.undo(), "undo move");
+        assert_eq!(points(&state), vec![(10.0, 20.0)]);
+        assert!(state.undo(), "undo add");
+        assert!(points(&state).is_empty());
+
+        // A sheet that does not exist adds nothing and does not fail.
+        state
+            .panel_layout_edit(PanelEdit::AddPoint {
+                index: 999,
+                key: key.clone(),
+                x: 1.0,
+                y: 1.0,
+            })
+            .expect("no such sheet");
+        assert!(points(&state).is_empty());
+    }
+
+    #[test]
+    fn paste_adds_a_copy_in_one_undo_step() {
+        let mut state = open_pump();
+        let before = current(&state);
+        let original = before.panel.devices[0].id.clone();
+        let copies = state
+            .panel_paste(&[original.clone()], 0, 20.0, 20.0)
+            .expect("pasted");
+        assert_eq!(copies.len(), 1);
+        assert_ne!(copies[0], original);
+        assert!(current(&state).panel.device(&copies[0]).is_some());
+
+        assert!(state.undo(), "undo paste");
+        assert_eq!(current(&state), before);
+    }
+
+    #[test]
+    fn point_edit_reads_from_json() {
+        let edit: PanelEdit = serde_json::from_value(json!({
+            "kind": "add_point",
+            "index": 0,
+            "key": "K1:A2>M1:L1",
+            "x": 10,
+            "y": 20,
+        }))
+        .expect("add_point");
+        assert_eq!(
+            edit,
+            PanelEdit::AddPoint {
+                index: 0,
+                key: "K1:A2>M1:L1".to_owned(),
+                x: 10.0,
+                y: 20.0,
+            }
+        );
+        let old: Result<PanelEdit, _> =
+            serde_json::from_value(json!({"kind": "bend", "key": "K1:A2>M1:L1", "y": 1}));
+        assert!(old.is_err());
     }
 
     #[test]

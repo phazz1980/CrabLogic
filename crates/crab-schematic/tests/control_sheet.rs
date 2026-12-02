@@ -1316,3 +1316,31 @@ fn a_sensor_put_by_hand_is_drawn_once_and_keeps_its_channel() {
         .count();
     assert_eq!(symbols, 1);
 }
+
+/// A relay contact dropped from the palette and not yet bound to a coil is drawn as a contact,
+/// not as a box with its designation.
+#[test]
+fn a_contact_without_a_coil_is_drawn_as_a_contact() {
+    let panel = format!("{FREE_CONTACTOR_PANEL}\n[[device]]\nid = \"K_1\"\nkind = \"aux\"\n");
+    let mut project = pump(&panel);
+    let at = after_power(&project);
+    project.panel_layout.place("K_1", at, 300.0, 200.0);
+    let doc = document(&project);
+    let (sheet, item) = doc
+        .sheets
+        .iter()
+        .find_map(|s| {
+            s.items
+                .iter()
+                .find(|i| matches!(&i.kind, ItemKind::Symbol { device, .. } if device == "K_1"))
+                .map(|i| (s, i))
+        })
+        .expect("the contact is drawn");
+    assert!(
+        !item
+            .ops
+            .iter()
+            .any(|&k| matches!(sheet.ops[k], Op::Rect { .. })),
+        "the contact is drawn as a box"
+    );
+}

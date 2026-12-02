@@ -586,9 +586,10 @@ to = \"bus:L\"
     assert!(wire_reach(here, "K9:A1>bus:L") > 100.0);
 }
 
-/// The vertical wire of a module to a supply line can be moved sideways like the others.
+/// The vertical wire of a module to a supply line goes straight down to the line: a bend point
+/// does not bend it.
 #[test]
-fn the_vertical_wire_to_a_supply_line_moves_sideways() {
+fn the_vertical_wire_to_a_supply_line_stays_straight() {
     use crab_schematic::Op;
     let panel = format!(
         "{PANEL}
@@ -642,9 +643,9 @@ terminals = [\"L\", \"N\"]
     assert!(width(&project) < 1.0, "straight down at first");
     project
         .panel_layout
-        .set_jog("A1:N>bus:N", true, Some(960.0));
+        .add_wire_point("A1:N>bus:N", 0, (960.0, 400.0));
     assert!(
-        width(&project) > 20.0,
-        "the vertical segment moved sideways"
+        width(&project) < 1.0,
+        "a point does not bend the wire to the supply line"
     );
 }

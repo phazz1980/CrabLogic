@@ -25,6 +25,8 @@ function titleOf(selection: PanelSelection): string {
       return "Свойства провода";
     case "label":
       return "Свойства надписи";
+    case "point":
+      return "Точка излома провода";
   }
 }
 

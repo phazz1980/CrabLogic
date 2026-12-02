@@ -147,18 +147,17 @@ fn a_cut_wire_leaves_the_nets() {
     assert!(after.iter().all(|w| w.key() != key));
 }
 
-/// A wire turned into a break keeps its bend and is a line again when turned back.
+/// A wire turned into a break is a line again when turned back, and keeps its bend points.
 #[test]
-fn a_broken_wire_flag_does_not_lose_the_bend() {
+fn a_broken_wire_flag_does_not_lose_the_points() {
     let mut layout = crab_core::PanelLayout::default();
-    layout.set_bend("A:1>B:2", Some(20.0));
+    layout.add_wire_point("A:1>B:2", 0, (10.0, 20.0));
     layout.set_broken("A:1>B:2", true);
     assert!(layout.is_broken("A:1>B:2"));
-    assert_eq!(layout.bend("A:1>B:2"), Some(20.0));
-    layout.set_bend("A:1>B:2", None);
-    assert!(layout.is_broken("A:1>B:2"));
+    assert_eq!(layout.wire_points("A:1>B:2"), &[(10.0, 20.0)]);
     layout.set_broken("A:1>B:2", false);
-    assert!(layout.wires.is_empty());
+    assert!(!layout.is_broken("A:1>B:2"));
+    assert_eq!(layout.wire_points("A:1>B:2"), &[(10.0, 20.0)]);
 }
 
 /// A deleted wire of the power chain is not drawn on the power sheet either.
@@ -258,4 +257,85 @@ fn a_terminal_block_continues_another_and_may_lack_the_earth() {
         .wires
         .iter()
         .all(|w| !(w.to.device == "X2" && w.to.terminal == "PE")));
+}
+
+/// Keys of the wires of `nets` that are not the hand ones.
+fn automatic(nets: &crab_schematic::Nets) -> Vec<String> {
+    nets.wires
+        .iter()
+        .map(|w| w.key())
+        .filter(|k| !nets.manual.contains(k))
+        .collect()
+}
+
+#[test]
+fn a_coil_wired_to_the_poles_of_its_own_contactor_keeps_the_automatic_wires() {
+    let before = automatic(&build_nets(&pump(PANEL), &library()));
+    for (from, to) in [("K1:A1", "K1:1"), ("K1:A2", "K1:2"), ("K1:A1", "K1:4")] {
+        let text = format!("{PANEL}\n[[link]]\nfrom = \"{from}\"\nto = \"{to}\"\n");
+        let nets = build_nets(&pump(&text), &library());
+        let after = automatic(&nets);
+        // The wire the hand wire replaces at the coil terminal is the only one that goes.
+        let lost: Vec<_> = before
+            .iter()
+            .filter(|k| !after.contains(k) && !k.contains(":A"))
+            .collect();
+        assert!(lost.is_empty(), "{from}>{to} lost {lost:?}");
+        assert!(nets.manual.contains(&format!("{from}>{to}")));
+    }
+}
+
+#[test]
+fn a_coil_wired_to_a_breaker_pole_keeps_the_wire_that_feeds_it() {
+    let before = automatic(&build_nets(&pump(PANEL), &library()));
+    for pole in ["1", "2", "3", "4"] {
+        // Drawn from the coil or from the pole: the same.
+        for (from, to) in [
+            ("K1:A1".to_owned(), format!("Q1:{pole}")),
+            (format!("Q1:{pole}"), "K1:A1".to_owned()),
+        ] {
+            let text = format!(
+                "{PANEL}
+[[link]]
+from = \"{from}\"
+to = \"{to}\"
+"
+            );
+            let after = automatic(&build_nets(&pump(&text), &library()));
+            // The coil's own board wire is the one replaced, nothing else.
+            let lost: Vec<_> = before
+                .iter()
+                .filter(|k| !after.contains(k) && !k.contains(":A"))
+                .collect();
+            assert!(lost.is_empty(), "{from}>{to} lost {lost:?}");
+        }
+    }
+}
+
+#[test]
+fn a_coil_wired_to_a_load_keeps_the_wire_that_feeds_that_terminal() {
+    let before = automatic(&build_nets(&pump(PANEL), &library()));
+    let nets = build_nets(&pump(PANEL), &library());
+    let fed: Vec<&str> = nets
+        .wires
+        .iter()
+        .filter(|w| w.to.device == "M1")
+        .map(|w| w.to.terminal.as_str())
+        .collect();
+    assert!(!fed.is_empty());
+    for terminal in fed {
+        let text = format!(
+            "{PANEL}
+[[link]]
+from = \"K1:A2\"
+to = \"M1:{terminal}\"
+"
+        );
+        let after = automatic(&build_nets(&pump(&text), &library()));
+        let lost: Vec<_> = before
+            .iter()
+            .filter(|k| !after.contains(k) && !k.contains(":A"))
+            .collect();
+        assert!(lost.is_empty(), "M1:{terminal} lost {lost:?}");
+    }
 }

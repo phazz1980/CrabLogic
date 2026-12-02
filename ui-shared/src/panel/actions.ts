@@ -4,7 +4,7 @@ import * as api from "../api";
 import type { PanelSelection } from "./selection";
 
 /**
- * Deletes the selected element of the panel: a device after a confirmation, a wire, a text.
+ * Deletes the selected element of the panel: a device after a confirmation, a wire, a text, a break point.
  * A label cannot be deleted. Returns true when something was removed.
  */
 export async function deleteSelection(sel: PanelSelection): Promise<boolean> {
@@ -19,6 +19,9 @@ export async function deleteSelection(sel: PanelSelection): Promise<boolean> {
       return true;
     case "text":
       await api.runCommand("set_panel_text", { text_id: sel.id, remove: true });
+      return true;
+    case "point":
+      await api.panelLayoutEdit({ kind: "remove_point", key: sel.key, point: sel.index });
       return true;
     case "label":
       return false;

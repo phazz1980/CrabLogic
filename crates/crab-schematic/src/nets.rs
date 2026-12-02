@@ -895,13 +895,38 @@ pub fn build_nets(project: &Project, lib: &Library) -> Nets {
         .collect();
     // A wire to a supply line adds to the potential of the terminal, it does not replace the
     // automatic wire there: only the wires between two terminals of the panel do.
+    // A coil wired to a pole, a load or a feed (a breaker's shunt trip, a coil on the supply of its
+    // own contactor) taps the terminal: only the coil end replaces the wire there.
+    let coil_end = |p: &Pin| {
+        matches!(p.terminal.as_str(), "A1" | "A2")
+            && panel
+                .device(&p.device)
+                .is_some_and(|d| matches!(d.kind, DeviceKind::Contactor | DeviceKind::Relay))
+    };
+    let pole_end = |p: &Pin| {
+        !coil_end(p)
+            && panel.device(&p.device).is_some_and(|d| {
+                has_poles(d.kind)
+                    || matches!(
+                        d.kind,
+                        DeviceKind::Motor
+                            | DeviceKind::Load
+                            | DeviceKind::Line
+                            | DeviceKind::Feed
+                            | DeviceKind::Psu
+                    )
+            })
+    };
     drafts.retain(|d| {
         !manual
             .iter()
             .filter(|m| m.from.device != BUS && m.to.device != BUS)
             .any(|m| {
+                let tap = (coil_end(&m.from) && pole_end(&m.to))
+                    || (coil_end(&m.to) && pole_end(&m.from));
                 [&m.from, &m.to]
                     .iter()
+                    .filter(|p| !(tap && pole_end(p)))
                     .any(|p| **p == d.from || **p == d.to)
             })
     });

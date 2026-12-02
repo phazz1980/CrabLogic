@@ -55,7 +55,7 @@ pub fn tools() -> Vec<Tool> {
         "part": text("артикул, вводится вручную"),
         "bind": text("вход или выход проекта: имя тега или «блок.порт»; у контактора и реле — выход, у датчика и кнопки — вход"),
         "load": text("обозначение устройства, которое это коммутирует или питает (у контактора K1 — M1)"),
-        "of": text("для kind=aux: обозначение аппарата (автомат, УЗО, контактор, реле), которому принадлежит доп. контакт; для kind=contactor: катушка (реле или контактор), чьи это главные контакты, устройство переименуется в «<катушка>.<n>»; для kind=sensor: обозначение двигателя, температуру которого датчик меряет (термистор)"),
+        "of": text("для kind=aux: обозначение аппарата (реле, модуль, автомат, УЗО; не контактор), которому принадлежит доп. контакт, при смене контакт переименуется в «<аппарат>_<n>»; для kind=contactor: катушка (реле или контактор), чьи это главные контакты, устройство переименуется в «<катушка>.<n>»; для kind=sensor: обозначение двигателя, температуру которого датчик меряет (термистор)"),
         "form": json!({"type": "string", "enum": ["no", "nc", "changeover"], "description": "только для kind=aux: no — замыкающий (клеммы 13-14), nc — размыкающий (21-22), changeover — переключающий (11-12-14)"}),
         "series": text("только для kind=aux: обозначение контактора или реле, в цепи катушки которого контакт стоит последовательно; пусто — контакт идёт на вход платы (bind); тогда bind очищается"),
         "from": text("обозначение источника, от которого питается ещё одно устройство, если источник уже питает другое по полю load (ветвление линии; точка соединения рисуется на листе сама); пусто — питается как обычно"),
@@ -606,6 +606,13 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                             .to_owned(),
                     );
                 }
+                if kind == DeviceKind::Aux
+                    && panel.device(&of).is_some_and(|d| d.kind == DeviceKind::Contactor)
+                {
+                    return Err(format!(
+                        "-{of}: контактор — это контакты, доп. контакт привязывается к реле, модулю, автомату или УЗО"
+                    ));
+                }
                 let new = match (&id, kind) {
                     (Some(id), _) => id.clone(),
                     (None, DeviceKind::Aux) => panel.next_aux_id(&of),
@@ -686,7 +693,9 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                     ));
                 }
                 // A contactor's coil is bound by bind_contacts, below, once the rest is applied.
-                let coil = if kind_now == DeviceKind::Contactor && args.contains_key("of") {
+                let coil = if matches!(kind_now, DeviceKind::Contactor | DeviceKind::Aux)
+                    && args.contains_key("of")
+                {
                     Some(text(args, "of")?.unwrap_or_default())
                 } else {
                     None
@@ -735,6 +744,7 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                 }
                 // The contacts take the coil's id and number (<coil>.<n>); the rest follows the new id.
                 let id = match coil {
+                    Some(of) if kind_now == DeviceKind::Aux => crab_core::reassign_contact(p, &id, &of)?,
                     Some(coil) => crab_core::bind_contacts(p, &id, &coil)?,
                     None => id.clone(),
                 };

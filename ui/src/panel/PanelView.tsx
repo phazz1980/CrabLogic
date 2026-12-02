@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import * as api from "@crab/shared/api";
 import type { PanelSheetInfo, PanelSheets } from "@crab/shared/api";
@@ -8,6 +8,7 @@ import { toUnits } from "@crab/shared/panel/geometry";
 import { PanelDialog } from "@/panel/PanelDialog";
 import { SheetView } from "@/panel/SheetView";
 import { deleteTargets, nudgeKeys, type PanelGroup, type PanelSelection } from "@crab/shared/panel/selection";
+import { copyTargets } from "@crab/shared/panel/clipboard";
 import type { PanelData } from "@/panel/usePanel";
 
 export interface PanelViewProps {
@@ -109,6 +110,20 @@ export function PanelView({
   const current = sheets.find((s) => s.index === index);
   /** The window with the settings of an element: open while it is not null. */
   const [settings, setSettings] = useState<PanelSelection>(null);
+  /** Device ids copied by Ctrl+C or «Копировать»; kept across sheets. */
+  const [clipboard, setClipboard] = useState<string[]>([]);
+
+  /** Pastes the clipboard on this sheet, shifted by 20 mm; the copies come out as a group, or one device. */
+  const paste = useCallback(() => {
+    if (clipboard.length === 0) return;
+    api.panelPaste(clipboard, index, 20, 20).then((ids) => {
+      if (ids.length === 1) onEdited({ kind: "device", id: ids[0] });
+      else if (ids.length > 1) {
+        onGroup({ devices: ids, wires: [] });
+        onEdited();
+      }
+    }, onError);
+  }, [clipboard, index, onEdited, onError, onGroup]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -116,6 +131,20 @@ export function PanelView({
       if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.tagName === "SELECT") return;
       if (e.key === "Escape") {
         onSelect(null);
+        return;
+      }
+      // By the key code, so that Ctrl+C and Ctrl+V also work on a Russian layout (Ctrl+С, Ctrl+М).
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyC") {
+        const ids = copyTargets(selection, group);
+        if (ids.length === 0) return;
+        e.preventDefault();
+        setClipboard(ids);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyV") {
+        if (clipboard.length === 0) return;
+        e.preventDefault();
+        paste();
         return;
       }
       if (e.key === "Delete") {
@@ -150,7 +179,7 @@ export function PanelView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sheets, index, selection, group, data.sheet, onIndexChange, onSelect, onEdited, onError]);
+  }, [sheets, index, selection, group, data.sheet, clipboard, paste, onIndexChange, onSelect, onEdited, onError]);
 
   const build = () => {
     if (!info) return;
@@ -211,6 +240,9 @@ export function PanelView({
             onGroup={onGroup}
             onEdited={onEdited}
             onError={onError}
+            canPaste={clipboard.length > 0}
+            onCopy={setClipboard}
+            onPaste={paste}
             onOpenSheet={openRef}
             onOpenSettings={(sel) => setSettings(sel)}
           />

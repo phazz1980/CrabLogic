@@ -1514,6 +1514,32 @@ fn a_contactor_takes_its_coil_id_and_a_relay_keeps_no_load() {
         "-K2: катушка реле не питает другие устройства; подключите нагрузку к его контактам"
     );
     assert!(c.project.panel.device("K2").unwrap().load.is_empty());
+    // An auxiliary contact takes its relay's designation; a contactor is not its owner.
+    c.project.panel.devices.push(
+        toml::from_str::<crab_core::Panel>(
+            "[[device]]
+id = \"K_1\"
+kind = \"aux\"
+",
+        )
+        .unwrap()
+        .devices
+        .remove(0),
+    );
+    let r = run(&mut c, "set_panel_device", json!({"id": "K_1", "of": "K2"})).unwrap();
+    assert_eq!(r["id"], "K2_1");
+    assert!(run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": "K2_1", "of": "K2.1"})
+    )
+    .is_err());
+    assert!(run(
+        &mut c,
+        "add_panel_device",
+        json!({"kind": "aux", "of": "K2.1"})
+    )
+    .is_err());
 }
 
 /// specs/canvas-rules: «Разложить без наложений» moves blocks apart, keeping their order.

@@ -51,6 +51,7 @@ fn every_drawn_device_has_a_symbol_with_ports() {
             ItemKind::Wire { .. }
             | ItemKind::Label { .. }
             | ItemKind::Bus { .. }
+            | ItemKind::Point { .. }
             | ItemKind::LineRow { .. } => None,
         })
         .collect();
@@ -96,6 +97,7 @@ fn every_wire_is_drawn_as_an_item() {
             ItemKind::Symbol { .. }
             | ItemKind::Label { .. }
             | ItemKind::Bus { .. }
+            | ItemKind::Point { .. }
             | ItemKind::LineRow { .. } => None,
         })
         .collect();
@@ -121,6 +123,7 @@ fn the_ends_of_a_wire_are_ports_of_symbols() {
                 ItemKind::Wire { .. }
                 | ItemKind::Label { .. }
                 | ItemKind::Bus { .. }
+                | ItemKind::Point { .. }
                 | ItemKind::LineRow { .. } => None,
             })
             .flatten()

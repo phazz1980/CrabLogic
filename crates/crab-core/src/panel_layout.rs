@@ -1,5 +1,5 @@
 //! Manual layout of the electrical-panel sheets (`panel-layout.toml`): where the user moved a
-//! device symbol or the middle segment of a wire, relative to the automatic place
+//! device symbol or put break points on a wire, relative to the automatic place
 //! (`specs/panel-editor`). Stored as offsets, so an automatic layout that moves when devices
 //! are added keeps the manual part relative to it.
 
@@ -96,7 +96,11 @@ pub struct PanelLayout {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub symbols: BTreeMap<String, SymbolShift>,
     /// key = wire key as `crab_schematic::nets::Wire::key()` gives it (e.g. `K1:2>M1:L1`)
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "no_written_wires",
+        serialize_with = "written_wires"
+    )]
     pub wires: BTreeMap<String, WireShape>,
     /// Supply lines carried on by hand: key = the power sheet (from 0) as text, as TOML keys are
     /// strings; value = the number of the target sheet in the document (the title sheet is 1).
@@ -232,27 +236,30 @@ impl SymbolShift {
     }
 }
 
-/// Place of the middle segment of a wire, in units of 1/4 mm.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Manual shape of a wire on a panel sheet, in units of 1/4 mm.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WireShape {
-    /// Place of the middle segment, if the user moved it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Break points the user set on the wire, from its start to its end (specs/panel-wire-point).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<(f32, f32)>,
+    /// Old hand bend of the middle segment: read from old files and ignored.
+    #[serde(default, skip_serializing)]
     pub bend: Option<f32>,
     /// The wire is drawn as a break with references at both ends instead of a line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub broken: bool,
     /// X of the vertical segment at the start of the wire, moved sideways by hand (the wire
     /// leaves its terminal with a short jog).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub x_from: Option<f32>,
     /// The same at the end of the wire.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub x_to: Option<f32>,
     /// Height of the short horizontal jog at the start of the wire, moved up and down by hand.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub jog_y_from: Option<f32>,
     /// The same at the end of the wire.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub jog_y_to: Option<f32>,
 }
 
@@ -288,6 +295,22 @@ pub fn split_part(key: &str) -> (&str, Option<&str>) {
         Some((device, part)) => (device, Some(part)),
         None => (key, None),
     }
+}
+
+/// A wire is written only when it holds points or is a break; old hand fields are not written.
+fn holds_shape(wire: &WireShape) -> bool {
+    !wire.points.is_empty() || wire.broken
+}
+
+fn no_written_wires(wires: &BTreeMap<String, WireShape>) -> bool {
+    !wires.values().any(holds_shape)
+}
+
+fn written_wires<S: Serializer>(
+    wires: &BTreeMap<String, WireShape>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(wires.iter().filter(|(_, wire)| holds_shape(wire)))
 }
 
 /// Snaps a coordinate to the grid; a value that is not finite counts as zero.
@@ -399,7 +422,7 @@ impl PanelLayout {
     /// A layout with nothing in it is not stored.
     pub fn is_empty(&self) -> bool {
         self.symbols.is_empty()
-            && self.wires.is_empty()
+            && no_written_wires(&self.wires)
             && self.bus_to.is_empty()
             && self.placed.is_empty()
             && self.captions.is_empty()
@@ -553,9 +576,44 @@ impl PanelLayout {
         self.put(key, entry);
     }
 
-    /// Place of the middle segment of the wire, if the user moved it.
-    pub fn bend(&self, key: &str) -> Option<f32> {
-        self.wires.get(key).and_then(|w| w.bend)
+    /// Old hand bend of the wire: always `None` now, the wire bends only at its points
+    /// (specs/panel-wire-point).
+    pub fn bend(&self, _key: &str) -> Option<f32> {
+        None
+    }
+
+    /// Break points of the wire, from its start to its end; empty when there are none.
+    pub fn wire_points(&self, key: &str) -> &[(f32, f32)] {
+        self.wires.get(key).map_or(&[], |w| w.points.as_slice())
+    }
+
+    /// Adds a break point at index `index` (clamped to the number of points), snapped to the grid.
+    pub fn add_wire_point(&mut self, key: &str, index: usize, at: (f32, f32)) {
+        let at = (snap(at.0), snap(at.1));
+        self.shape(key, |w| {
+            let index = index.min(w.points.len());
+            w.points.insert(index, at);
+        });
+    }
+
+    /// Moves the break point `index` to `to`, snapped to the grid; an index out of range does nothing.
+    pub fn move_wire_point(&mut self, key: &str, index: usize, to: (f32, f32)) {
+        if index >= self.wire_points(key).len() {
+            return;
+        }
+        let to = (snap(to.0), snap(to.1));
+        self.shape(key, |w| w.points[index] = to);
+    }
+
+    /// Removes the break point `index`; an index out of range does nothing. The last point
+    /// removed takes the entry of the wire away.
+    pub fn remove_wire_point(&mut self, key: &str, index: usize) {
+        if index >= self.wire_points(key).len() {
+            return;
+        }
+        self.shape(key, |w| {
+            w.points.remove(index);
+        });
     }
 
     /// Whether the wire is drawn as a break with references.
@@ -563,18 +621,17 @@ impl PanelLayout {
         self.wires.get(key).is_some_and(|w| w.broken)
     }
 
-    /// Changes the shape of the wire; an entry that holds nothing is removed.
+    /// Changes the shape of the wire; an entry that holds nothing is removed. The old hand
+    /// fields (`bend`, `x_*`, `jog_y_*`) are dropped here: they are not written any more.
     fn shape(&mut self, key: &str, change: impl FnOnce(&mut WireShape)) {
-        let w = self.wires.entry(key.to_owned()).or_insert(WireShape {
-            bend: None,
-            broken: false,
-            x_from: None,
-            x_to: None,
-            jog_y_from: None,
-            jog_y_to: None,
-        });
+        let w = self.wires.entry(key.to_owned()).or_default();
         change(w);
-        if w.bend.is_none() && !w.broken && w.x_from.is_none() && w.x_to.is_none() {
+        w.bend = None;
+        w.x_from = None;
+        w.x_to = None;
+        w.jog_y_from = None;
+        w.jog_y_to = None;
+        if w.points.is_empty() && !w.broken {
             self.wires.remove(key);
         }
     }
@@ -584,48 +641,19 @@ impl PanelLayout {
         self.shape(key, |w| w.broken = broken);
     }
 
-    /// The vertical segments of the wire the user moved sideways.
-    pub fn jogs(&self, key: &str) -> WireJogs {
-        self.wires
-            .get(key)
-            .map_or_else(WireJogs::default, |w| WireJogs {
-                from: w.x_from,
-                to: w.x_to,
-                level_from: w.jog_y_from,
-                level_to: w.jog_y_to,
-            })
+    /// Old hand jogs of the wire: always empty now (specs/panel-wire-point).
+    pub fn jogs(&self, _key: &str) -> WireJogs {
+        WireJogs::default()
     }
 
-    /// Moves the vertical segment at the start (`at_start`) or at the end of the wire to `x`,
-    /// snapped to the grid; `None` puts it back.
-    pub fn set_jog(&mut self, key: &str, at_start: bool, x: Option<f32>) {
-        let x = x.map(snap);
-        self.shape(key, |w| {
-            if at_start {
-                w.x_from = x;
-            } else {
-                w.x_to = x;
-            }
-        });
-    }
+    // ignored: wires bend only at points (specs/panel-wire-point)
+    pub fn set_jog(&mut self, _key: &str, _at_start: bool, _x: Option<f32>) {}
 
-    /// Moves the horizontal jog at the start (`at_start`) or at the end of the wire to height `y`,
-    /// snapped to the grid; `None` puts it back.
-    pub fn set_jog_level(&mut self, key: &str, at_start: bool, y: Option<f32>) {
-        let y = y.map(snap);
-        self.shape(key, |w| {
-            if at_start {
-                w.jog_y_from = y;
-            } else {
-                w.jog_y_to = y;
-            }
-        });
-    }
+    // ignored: wires bend only at points (specs/panel-wire-point)
+    pub fn set_jog_level(&mut self, _key: &str, _at_start: bool, _y: Option<f32>) {}
 
-    /// Sets the place of the middle segment, snapped to the grid; `None` removes the entry.
-    pub fn set_bend(&mut self, key: &str, bend: Option<f32>) {
-        self.shape(key, |w| w.bend = bend.map(snap));
-    }
+    // ignored: wires bend only at points (specs/panel-wire-point)
+    pub fn set_bend(&mut self, _key: &str, _bend: Option<f32>) {}
 
     /// Drops the manual offset of one symbol.
     pub fn clear_symbol(&mut self, key: &str) {
@@ -819,12 +847,56 @@ mod tests {
     }
 
     #[test]
-    fn bends_snap_and_none_removes() {
+    fn wire_points_snap_index_clamps_and_out_of_range_does_nothing() {
+        let mut layout = PanelLayout::default();
+        layout.add_wire_point("K1:2>M1:L1", 0, (-7.0, 12.0));
+        assert_eq!(layout.wire_points("K1:2>M1:L1"), &[(-5.0, 10.0)]);
+        layout.add_wire_point("K1:2>M1:L1", 9, (20.0, 5.0));
+        layout.add_wire_point("K1:2>M1:L1", 0, (0.0, 0.0));
+        assert_eq!(
+            layout.wire_points("K1:2>M1:L1"),
+            &[(0.0, 0.0), (-5.0, 10.0), (20.0, 5.0)]
+        );
+        layout.move_wire_point("K1:2>M1:L1", 3, (1.0, 1.0));
+        layout.move_wire_point("K1:2>M1:L1", 2, (30.0, 9.0));
+        assert_eq!(layout.wire_points("K1:2>M1:L1")[2], (30.0, 10.0));
+        layout.remove_wire_point("K1:2>M1:L1", 5);
+        assert_eq!(layout.wire_points("K1:2>M1:L1").len(), 3);
+        assert!(layout.wire_points("nowhere").is_empty());
+        assert!(!layout.is_empty());
+    }
+
+    #[test]
+    fn removing_the_last_point_removes_the_wire_entry() {
+        let mut layout = PanelLayout::default();
+        layout.add_wire_point("K1:2>M1:L1", 0, (10.0, 10.0));
+        layout.add_wire_point("K1:2>M1:L1", 1, (20.0, 10.0));
+        layout.remove_wire_point("K1:2>M1:L1", 0);
+        assert_eq!(layout.wire_points("K1:2>M1:L1"), &[(20.0, 10.0)]);
+        layout.remove_wire_point("K1:2>M1:L1", 0);
+        assert!(layout.wires.is_empty());
+        assert!(layout.is_empty());
+    }
+
+    #[test]
+    fn a_broken_wire_keeps_its_entry_without_points() {
+        let mut layout = PanelLayout::default();
+        layout.add_wire_point("K1:2>M1:L1", 0, (10.0, 10.0));
+        layout.set_broken("K1:2>M1:L1", true);
+        layout.remove_wire_point("K1:2>M1:L1", 0);
+        assert!(layout.is_broken("K1:2>M1:L1"));
+        layout.set_broken("K1:2>M1:L1", false);
+        assert!(layout.is_empty());
+    }
+
+    #[test]
+    fn old_hand_bends_are_ignored_and_dropped_on_the_next_change() {
         let mut layout = PanelLayout::default();
         layout.set_bend("K1:2>M1:L1", Some(-7.0));
-        assert_eq!(layout.bend("K1:2>M1:L1"), Some(-5.0));
-        layout.set_bend("K1:2>M1:L1", None);
+        layout.set_jog("K1:2>M1:L1", true, Some(10.0));
+        layout.set_jog_level("K1:2>M1:L1", false, Some(10.0));
         assert_eq!(layout.bend("K1:2>M1:L1"), None);
+        assert_eq!(layout.jogs("K1:2>M1:L1"), WireJogs::default());
         assert!(layout.is_empty());
     }
 
@@ -833,7 +905,7 @@ mod tests {
         let mut layout = PanelLayout::default();
         layout.set_shift("a:K1", 5.0, 5.0);
         layout.set_shift("a:K2", 5.0, 5.0);
-        layout.set_bend("K1:2>M1:L1", Some(5.0));
+        layout.add_wire_point("K1:2>M1:L1", 0, (5.0, 5.0));
         layout.clear_symbol("a:K1");
         assert_eq!(layout.shift("a:K1"), (0.0, 0.0));
         assert_eq!(layout.shift("a:K2"), (5.0, 5.0));
@@ -848,9 +920,9 @@ mod tests {
         layout.set_shift("a:K1", 5.0, 0.0);
         layout.set_shift("a:G9", 5.0, 0.0);
         layout.set_shift("no-colon", 5.0, 0.0);
-        layout.set_bend("K1:2>M1:L1", Some(5.0));
-        layout.set_bend("K1:2>G9:L1", Some(5.0));
-        layout.set_bend("broken", Some(5.0));
+        layout.add_wire_point("K1:2>M1:L1", 0, (5.0, 5.0));
+        layout.add_wire_point("K1:2>G9:L1", 0, (5.0, 5.0));
+        layout.add_wire_point("broken", 0, (5.0, 5.0));
         layout.prune(&panel);
         assert_eq!(layout.symbols.keys().collect::<Vec<_>>(), vec!["a:K1"]);
         assert_eq!(layout.wires.keys().collect::<Vec<_>>(), vec!["K1:2>M1:L1"]);
@@ -860,13 +932,32 @@ mod tests {
     fn toml_round_trip() {
         let mut layout = PanelLayout::default();
         layout.set_shift("a:K1", 5.0, -10.0);
-        layout.set_bend("K1:2>M1:L1", Some(15.0));
+        layout.add_wire_point("K1:2>M1:L1", 0, (15.0, 15.0));
         layout.place("K2", SheetId::Free(1), 10.0, 10.0);
         layout.set_caption(SheetId::Control(0), "Drives");
         let text = toml::to_string(&layout).unwrap();
         let again: PanelLayout = toml::from_str(&text).unwrap();
         assert_eq!(again, layout);
         assert_eq!(toml::to_string(&PanelLayout::default()).unwrap(), "");
+    }
+
+    #[test]
+    fn wire_points_are_written_as_pairs_and_old_hand_fields_are_read_and_ignored() {
+        let text = "[wires.\"K1:2>M1:L1\"]\npoints = [[10.0, 20.0], [30.0, 20.0]]\n\
+                    [wires.\"K2:2>M1:L1\"]\nbend = 5.0\nx_from = 10.0\njog_y_to = 5.0\n";
+        let layout: PanelLayout = toml::from_str(text).unwrap();
+        assert_eq!(
+            layout.wire_points("K1:2>M1:L1"),
+            &[(10.0, 20.0), (30.0, 20.0)]
+        );
+        assert_eq!(layout.bend("K2:2>M1:L1"), None);
+        assert_eq!(layout.jogs("K2:2>M1:L1"), WireJogs::default());
+        let back = toml::to_string(&layout).unwrap();
+        assert!(
+            back.contains("points = [[10.0, 20.0], [30.0, 20.0]]"),
+            "{back}"
+        );
+        assert!(!back.contains("bend") && !back.contains("x_from"), "{back}");
     }
 
     #[test]
@@ -1005,19 +1096,23 @@ y = 0.0
         layout.set_shift(&symbol_key("power", "K1"), 5.0, 5.0);
         layout.set_shift(&symbol_key("power", "K10"), 10.0, 0.0);
         layout.set_shift(&label_key("K1", "name"), 5.0, -5.0);
-        layout.set_bend("K1:2>M1:L1", Some(15.0));
-        layout.set_bend("K10:2>K1:3", Some(-10.0));
-        layout.set_bend("K1:4>K10:1", Some(20.0));
+        layout.add_wire_point("K1:2>M1:L1", 0, (15.0, 15.0));
+        layout.add_wire_point("K10:2>K1:3", 0, (-10.0, 0.0));
+        layout.add_wire_point("K1:4>K10:1", 0, (20.0, 5.0));
+        layout.add_wire_point("K1:4>K10:1", 1, (25.0, 5.0));
         layout.rename("K1", "K5");
         assert_eq!(layout.shift("power:K5"), (5.0, 5.0));
         assert_eq!(layout.shift("power:K1"), (0.0, 0.0));
         assert_eq!(layout.shift("power:K10"), (10.0, 0.0));
         assert_eq!(layout.shift(&label_key("K5", "name")), (5.0, -5.0));
         assert_eq!(layout.shift(&label_key("K1", "name")), (0.0, 0.0));
-        assert_eq!(layout.bend("K5:2>M1:L1"), Some(15.0));
-        assert_eq!(layout.bend("K1:2>M1:L1"), None);
-        assert_eq!(layout.bend("K10:2>K5:3"), Some(-10.0));
-        assert_eq!(layout.bend("K5:4>K10:1"), Some(20.0));
+        assert_eq!(layout.wire_points("K5:2>M1:L1"), &[(15.0, 15.0)]);
+        assert!(layout.wire_points("K1:2>M1:L1").is_empty());
+        assert_eq!(layout.wire_points("K10:2>K5:3"), &[(-10.0, 0.0)]);
+        assert_eq!(
+            layout.wire_points("K5:4>K10:1"),
+            &[(20.0, 5.0), (25.0, 5.0)]
+        );
         assert_eq!(layout.placed.keys().collect::<Vec<_>>(), vec!["K5"]);
         assert_eq!(layout.placed["K5"].sheet, SheetId::Power(0));
     }
@@ -1048,12 +1143,12 @@ y = 0.0
         let mut layout = PanelLayout::default();
         layout.set_shift("power:K1", 5.0, 0.0);
         layout.set_shift("power:K2", 0.0, 10.0);
-        layout.set_bend("K1:2>K2:1", Some(5.0));
+        layout.add_wire_point("K1:2>K2:1", 0, (5.0, 5.0));
         layout.rename_all(&[("K1".into(), "K2".into()), ("K2".into(), "K1".into())]);
         assert_eq!(layout.shift("power:K2"), (5.0, 0.0));
         assert_eq!(layout.shift("power:K1"), (0.0, 10.0));
-        assert_eq!(layout.bend("K2:2>K1:1"), Some(5.0));
-        assert_eq!(layout.bend("K1:2>K2:1"), None);
+        assert_eq!(layout.wire_points("K2:2>K1:1"), &[(5.0, 5.0)]);
+        assert!(layout.wire_points("K1:2>K2:1").is_empty());
     }
 
     #[test]

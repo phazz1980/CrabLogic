@@ -335,13 +335,13 @@ pub fn moved_shift(layout: &PanelLayout, key: &str, dx: f32, dy: f32) -> (f32, f
     )
 }
 
-/// Puts back the automatic place of the symbol, the wire or the text `key`: the offset of a
-/// symbol, the middle segment of a wire and both of its jogs.
+/// Puts back the automatic place of the symbol or the text `key`, and the wire `key` without its
+/// bend points.
 pub fn reset_layout(layout: &mut PanelLayout, key: &str) {
     layout.clear_symbol(key);
-    layout.set_bend(key, None);
-    layout.set_jog(key, true, None);
-    layout.set_jog(key, false, None);
+    while !layout.wire_points(key).is_empty() {
+        layout.remove_wire_point(key, 0);
+    }
 }
 
 /// Deletes a wire of the panel: a wire drawn by hand is removed, an automatic one is cut (the nets

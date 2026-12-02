@@ -4,6 +4,7 @@
 //! Every operation checks everything first and changes nothing when it refuses.
 
 use crate::panel::{link_device, ContactForm, Device, DeviceKind, Panel, WireLink};
+use crate::panel_layout::{split_part, symbol_key, Placed, SheetId};
 use crate::{panel_binding, panel_tags, Library, ParamKind, ParamValue, Project};
 
 /// Designation of the controller board in the wires (the same as `crab_schematic::BOARD`).
@@ -394,11 +395,90 @@ pub fn rename_devices(project: &mut Project, names: &[(String, String)]) -> Resu
     Ok(())
 }
 
-/// Gives the auxiliary contact `id` another owner `of`: a relay or a contactor (empty: a free
-/// contact, which waits for its coil). The contact takes the next free designation of its owner
-/// (`K2_1`; a free contact is `K_1`), and its layout and links follow it. A changeover form stays
-/// only on a relay: a contactor has normally open or normally closed contacts. The contacts of a
-/// breaker or an RCD do not move. Returns the new designation.
+/// Copies the devices `ids` (`specs/panel-copy-paste`). A copy takes the first free designation of
+/// its kind (`K2`; an auxiliary contact takes `Q1_2` of its owner), keeps the kind, rating, part,
+/// poles, owner and form, and is not connected: `free`, with no binding, load, feeder, branch or
+/// coil link. Its place is the place of the original moved by `shift` (units of the layout); with
+/// `onto` the copies go to that sheet, at the original places when the original is on another
+/// sheet. A device the generator draws has no place and its copy gets none. Lines are skipped.
+/// Returns the new designations in the order of `ids`; nothing changes when an id is unknown.
+pub fn copy_devices(
+    project: &mut Project,
+    ids: &[String],
+    shift: (f32, f32),
+    onto: Option<SheetId>,
+) -> Result<Vec<String>, String> {
+    if let Some(id) = ids.iter().find(|id| project.panel.device(id).is_none()) {
+        return Err(format!("Нет устройства «{id}»"));
+    }
+    let mut copies = Vec::new();
+    for id in ids {
+        let Some(original) = project.panel.device(id).cloned() else {
+            continue;
+        };
+        if original.kind == DeviceKind::Line {
+            continue;
+        }
+        let new_id = if original.kind == DeviceKind::Aux {
+            project.panel.next_aux_id(&original.of)
+        } else {
+            project.panel.next_id(original.kind)
+        };
+        let mut copy = original.clone();
+        copy.id = new_id.clone();
+        copy.free = true;
+        copy.bind.clear();
+        copy.load.clear();
+        copy.from.clear();
+        copy.via.clear();
+        // A copy is no second main device of the panel and not a contact of the same coil circuit.
+        copy.series.clear();
+        copy.main = false;
+        project.panel.devices.push(copy);
+        copy_place(project, id, &new_id, shift, onto);
+        copies.push(new_id);
+    }
+    Ok(copies)
+}
+
+/// Puts the places (and the manual symbol offsets) of the device `from` and of its parts on the
+/// device `to`. Only the parts the layout places are copied; the generator places the rest.
+fn copy_place(
+    project: &mut Project,
+    from: &str,
+    to: &str,
+    shift: (f32, f32),
+    onto: Option<SheetId>,
+) {
+    let layout = &mut project.panel_layout;
+    let keys: Vec<(String, Placed)> = layout
+        .placed
+        .iter()
+        .filter(|(key, _)| split_part(key).0 == from)
+        .map(|(key, placed)| (key.clone(), *placed))
+        .collect();
+    for (key, placed) in keys {
+        let new_key = format!("{to}{}", &key[from.len()..]);
+        // The offset of a symbol is relative to the place on its sheet, so it moves only with the
+        // copy on the same sheet.
+        let same_sheet = onto.map_or(true, |sheet| sheet == placed.sheet);
+        let (dx, dy) = if same_sheet { shift } else { (0.0, 0.0) };
+        let sheet = onto.unwrap_or(placed.sheet);
+        layout.place(&new_key, sheet, placed.x + dx, placed.y + dy);
+        if same_sheet {
+            for view in ["control", "power"] {
+                if let Some(offset) = layout.symbols.get(&symbol_key(view, &key)).copied() {
+                    layout.symbols.insert(symbol_key(view, &new_key), offset);
+                }
+            }
+        }
+    }
+}
+
+/// Gives the auxiliary contact `id` another owner `of`: a relay, a module, a breaker or an RCD
+/// (empty: a free contact, which waits for its coil). A contactor is contacts, not an owner of
+/// auxiliary contacts. The contact takes the next free designation of its owner (`K2_1`, `Q1_1`;
+/// a free contact is `K_1`), and its layout and links follow it. Returns the new designation.
 pub fn reassign_contact(project: &mut Project, id: &str, of: &str) -> Result<String, String> {
     let panel = &project.panel;
     let contact = panel
@@ -408,14 +488,6 @@ pub fn reassign_contact(project: &mut Project, id: &str, of: &str) -> Result<Str
     if contact.of == of {
         return Ok(id.to_owned());
     }
-    if matches!(
-        panel.device(&contact.of).map(|d| d.kind),
-        Some(DeviceKind::Breaker | DeviceKind::Rcd)
-    ) {
-        return Err(format!(
-            "контакт «{id}» принадлежит автомату или УЗО и не переносится"
-        ));
-    }
     let owner_kind = if of.is_empty() {
         None
     } else {
@@ -424,10 +496,10 @@ pub fn reassign_contact(project: &mut Project, id: &str, of: &str) -> Result<Str
             .filter(|d| {
                 matches!(
                     d.kind,
-                    DeviceKind::Relay | DeviceKind::Contactor | DeviceKind::Module
+                    DeviceKind::Relay | DeviceKind::Module | DeviceKind::Breaker | DeviceKind::Rcd
                 )
             })
-            .ok_or_else(|| format!("«{of}»: нет такого реле, контактора или модуля"))?;
+            .ok_or_else(|| format!("«{of}»: нет такого реле, модуля, автомата или УЗО"))?;
         Some(owner.kind)
     };
     // A relay contact that switches a load of its own stays a relay contact: only a relay's
@@ -440,10 +512,6 @@ pub fn reassign_contact(project: &mut Project, id: &str, of: &str) -> Result<Str
             "контакт «{id}» коммутирует нагрузку: его можно перенести только на другое реле"
         ));
     }
-    let form = match (owner_kind, contact.form) {
-        (Some(DeviceKind::Contactor), ContactForm::Changeover) => ContactForm::No,
-        (_, form) => form,
-    };
     let new_id = panel.next_aux_id(&if of.is_empty() {
         DeviceKind::Relay.letter().to_string()
     } else {
@@ -453,7 +521,6 @@ pub fn reassign_contact(project: &mut Project, id: &str, of: &str) -> Result<Str
     rename_device(project, id, &new_id)?;
     if let Some(d) = project.panel.devices.iter_mut().find(|d| d.id == new_id) {
         d.of = of.to_owned();
-        d.form = form;
         // A contact of a coil never stands in series with that same coil.
         if d.series == of {
             d.series.clear();

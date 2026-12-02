@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use crab_pdf::quote;
 
+use crate::hit::{op_bounds, Bounds};
 use crate::scene::{Item, ItemKind, Port};
 
 pub type Rgb = (u8, u8, u8);
@@ -248,6 +249,12 @@ impl Canvas {
 
     pub fn end_label(&mut self) {
         self.current = self.saved.take().flatten();
+        // The texts drawn next in the same item keep its owner (`begin` of a label cleared it).
+        self.owner = self
+            .current
+            .and_then(|i| self.items.get(i))
+            .map(|item| Self::owner_of(&item.kind))
+            .unwrap_or_default();
         self.style = LabelStyle::default();
     }
 
@@ -277,6 +284,20 @@ impl Canvas {
         });
         self.current = Some(self.items.len() - 1);
         self.items.len() - 1
+    }
+
+    /// The rectangles of the symbols drawn so far (text included): a hand wire goes round them.
+    pub fn symbol_bounds(&self) -> Vec<Bounds> {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::Symbol { .. }))
+            .filter_map(|item| {
+                item.ops
+                    .iter()
+                    .filter_map(|&i| self.ops.get(i).and_then(op_bounds))
+                    .reduce(|a, b| a.union(&b))
+            })
+            .collect()
     }
 
     /// Goes on drawing the item `id`.

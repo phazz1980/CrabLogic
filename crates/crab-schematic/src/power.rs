@@ -832,6 +832,7 @@ pub fn power_sheets(
                     continue;
                 }
                 let cx = child.poles[k];
+                let bends = layout.wire_points(&w.key());
                 let line = line_of(nets, panel.supply, &d.id, k);
                 // The pole of the switching device that takes this conductor.
                 let name = pole_name(nets, panel.supply, &d.id, k).unwrap_or_default();
@@ -844,18 +845,13 @@ pub fn power_sheets(
                             from: End::new(edge.parent, format!("out:{up_pole}")),
                             to: End::new(&d.id, format!("in:{k}")),
                         });
-                        let r = route::drop_with(
-                            (cx, y),
-                            (cx, child.in_y),
-                            layout.bend(&w.key()),
-                            0.0,
-                            layout.jogs(&w.key()),
-                        );
+                        let r = route::drop((cx, y), (cx, child.in_y), 0.0, bends);
                         c.line(&r.points, THICK, INK);
                         c.dot(cx, y, DOT, INK);
                         // A drop from the row of a supply line carries no number, like the lines
                         // of the supply.
                         c.end();
+                        crate::control::draw_points(&mut c, &w.key(), bends);
                         from_rows = true;
                         continue;
                     }
@@ -880,18 +876,24 @@ pub fn power_sheets(
                     let jy = up.out_y + 12.0 + k as f32 * 4.0;
                     let gx = grid.left(s.col) + 2.0 + k as f32 * 3.0;
                     let yb = child.in_y - 8.0 - (n - 1 - k) as f32 * 4.0;
-                    c.line(
-                        &[
+                    // Through its points the wire is routed from the source instead.
+                    let line = if bends.is_empty() {
+                        vec![
                             (px, up.out_y),
                             (px, jy),
                             (gx, jy),
                             (gx, yb),
                             (cx, yb),
                             (cx, child.in_y),
-                        ],
-                        THICK,
-                        INK,
-                    );
+                        ]
+                    } else {
+                        route::through(
+                            ((px, up.out_y), Dir::Down),
+                            ((cx, child.in_y), Dir::Up),
+                            bends,
+                        )
+                    };
+                    c.line(&line, THICK, INK);
                     c.dot(px, jy, DOT, INK);
                     c.wire_number(
                         &w.label_key(),
@@ -926,21 +928,19 @@ pub fn power_sheets(
                     };
                     if by_x > cx {
                         let turn = child.in_y - 8.0;
-                        c.line(
-                            &[(by_x, y), (by_x, turn), (cx, turn), (cx, child.in_y)],
-                            THICK,
-                            INK,
-                        );
+                        let points = if bends.is_empty() {
+                            vec![(by_x, y), (by_x, turn), (cx, turn), (cx, child.in_y)]
+                        } else {
+                            route::through(
+                                ((by_x, y), Dir::Down),
+                                ((cx, child.in_y), Dir::Up),
+                                bends,
+                            )
+                        };
+                        c.line(&points, THICK, INK);
                     } else {
-                        // A drop from the bus: straight, or with its vertical moved sideways by
-                        // hand.
-                        let r = route::drop_with(
-                            (cx, y),
-                            (cx, child.in_y),
-                            layout.bend(&w.key()),
-                            0.0,
-                            layout.jogs(&w.key()),
-                        );
+                        // A drop from the bus: straight, or through the points of the wire.
+                        let r = route::drop((cx, y), (cx, child.in_y), 0.0, bends);
                         c.line(&r.points, THICK, INK);
                     }
                     c.dot(by_x, y, DOT, INK);
@@ -952,15 +952,14 @@ pub fn power_sheets(
                 } else if joined {
                     let up = &geos[edge.parent];
                     let px = up_x.unwrap_or(cx);
-                    let r = route::drop_with(
+                    let r = route::drop(
                         (px, up.out_y),
                         (cx, child.in_y),
-                        layout.bend(&w.key()),
                         route::stagger(k, n, cx - px),
-                        layout.jogs(&w.key()),
+                        bends,
                     );
                     c.line(&r.points, THICK, INK);
-                    label_y = Some(r.label_y);
+                    (label_x, label_y) = (r.label.0, Some(r.label.1));
                 } else {
                     // The chain comes from another sheet or column: a stub with the number.
                     c.line(&[(cx, child.in_y - STUB), (cx, child.in_y)], THICK, INK);
@@ -983,6 +982,7 @@ pub fn power_sheets(
                     );
                 }
                 c.end();
+                crate::control::draw_points(&mut c, &w.key(), bends);
             }
             if !joined && !from_bus && branch.is_none() && !from_rows {
                 if let (Some(from), Some(up)) = (at(edge.parent), panel.device(edge.parent)) {
@@ -1126,20 +1126,19 @@ pub fn power_sheets(
                     .flatten()
                     .filter(|a| a.sheet == SheetId::Power(index))
                     .map(|at| at.x + layout.shift(&symbol_key("control", &coil_key)).0);
-                if let Some(x) = module.or(coil) {
-                    // The wire moved sideways by hand lands further on: the line goes on to it.
-                    let moved = [
-                        format!("{}>{}", link.from, link.to),
-                        format!("{}>{}", link.to, link.from),
-                    ]
-                    .iter()
-                    .flat_map(|key| {
-                        let j = layout.jogs(key);
-                        [j.from, j.to]
+                // A contact put on this sheet: its single pole, both terminals at one x.
+                let contact = panel
+                    .device(id)
+                    .filter(|d| d.kind == DeviceKind::Aux)
+                    .and_then(|_| {
+                        layout
+                            .placed
+                            .get(id)
+                            .filter(|a| a.sheet == SheetId::Power(index))
                     })
-                    .flatten()
-                    .fold(x, f32::max);
-                    bus_end[k] = bus_end[k].max(moved);
+                    .map(|at| contacts_x(at.x + layout.shift(&symbol_key("control", id)).0));
+                if let Some(x) = module.or(coil).or(contact) {
+                    bus_end[k] = bus_end[k].max(x);
                 }
             }
         }
@@ -1259,21 +1258,12 @@ pub fn power_sheets(
                 from: End::new(term, "pe"),
                 to: End::new(&d.id, "pe"),
             });
-            let r = route::drop_with(
-                (from.0, from.1 + DOT),
-                (to.0, to.1 - DOT),
-                layout.bend(&wire.key()),
-                0.0,
-                layout.jogs(&wire.key()),
-            );
+            let bends = layout.wire_points(&wire.key());
+            let r = route::drop((from.0, from.1 + DOT), (to.0, to.1 - DOT), 0.0, bends);
             c.line(&r.points, THICK, EARTH);
-            c.wire_number(
-                &wire.label_key(),
-                (to.0, r.label_y),
-                &wire.number.to_string(),
-                EARTH,
-            );
+            c.wire_number(&wire.label_key(), r.label, &wire.number.to_string(), EARTH);
             c.end();
+            crate::control::draw_points(&mut c, &wire.key(), bends);
         }
 
         // The captions under the columns that end in a load.

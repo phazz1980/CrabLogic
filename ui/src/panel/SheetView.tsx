@@ -28,6 +28,8 @@ import {
   toMm,
   type Point,
 } from "@crab/shared/panel/geometry";
+import { followedWires } from "@crab/shared/panel/followWires";
+import { copyTargets } from "@crab/shared/panel/clipboard";
 import { hitTest, opToSvg } from "@crab/shared/panel/ops";
 import { supplyActions } from "@crab/shared/panel/supplyEdit";
 import {
@@ -36,6 +38,8 @@ import {
   selectionOfHit,
   selectionOfItem,
   mergeGroups,
+  nudgeKeys,
+  ownerOf,
   toggleInGroup,
   type PanelGroup,
   type PanelSelection,
@@ -43,16 +47,22 @@ import {
 
 /** Paper margin shown around the page, where the shadow lies. */
 const MARGIN = 40;
+/** A free text, a designation or a contact table: what Shift takes and moves. */
+function isShiftHit(hit: PanelHit): boolean {
+  return (
+    hit.what === "text" ||
+    hit.what === "label" ||
+    (hit.what === "symbol" && hit.device.endsWith("/table"))
+  );
+}
+
 /**
- * What a hit of the sheet may be, as the Shift key says: with Shift held only a free text is
- * taken (it is the only thing moved with Shift); without it a free text and a contact table are not.
+ * What a hit of the sheet may be, as the Shift key says: with Shift held only a free text, a
+ * designation or a contact table is taken; without it none of them is.
  */
 function allowedHit(hit: PanelHit | null, shift: boolean): PanelHit | null {
   if (!hit) return null;
-  if (shift) return hit.what === "text" ? hit : null;
-  if (hit.what === "text" || hit.what === "label") return null;
-  if (hit.what === "symbol" && hit.device.endsWith("/table")) return null;
-  return hit;
+  return isShiftHit(hit) === shift ? hit : null;
 }
 
 /** Screen pixels a pointer may move before a press counts as a drag. */
@@ -66,6 +76,13 @@ interface Box {
   y: number;
   w: number;
   h: number;
+}
+
+/** The device part of a label key `label:<part>:<tag>`; the part may contain `/`. */
+function labelPart(key: string): string | null {
+  const start = "label:".length;
+  const end = key.indexOf(":", start);
+  return end < 0 ? null : key.slice(start, end);
 }
 
 function fitBox(page: PageSize): Box {
@@ -106,23 +123,16 @@ interface Gesture {
   probing: boolean;
   /** Ctrl (or Cmd) was held at the press: the pick joins the group instead of replacing the selection. */
   ctrl: boolean;
-  /** Shift was held at the press: only then a free text is selected and moved. */
+  /** Shift was held at the press: only then a text, a designation or a contact table is moved. */
   shift: boolean;
   /** Shift was held and an element was under the press: it is neither moved nor panned over. */
   blocked: boolean;
 }
 
-interface Guide {
-  axis: "h" | "v";
-  /** The coordinate of the moved segment (y for a bend, x for a jog), in page units. */
-  at: number;
-  /** The extent of the segment along the other axis. */
-  from: number;
-  to: number;
-}
-
 interface Ghost {
   key: string;
+  /** The keys of a group dragged together; `key` alone when only one item moves. */
+  keys?: string[];
   dx: number;
   dy: number;
 }
@@ -224,6 +234,11 @@ export interface SheetViewProps {
   /** After an edit: the selection to show next; undefined keeps the current one. */
   onEdited: (next?: PanelSelection) => void;
   onError: (e: unknown) => void;
+  /** Whether the clipboard holds devices: «Вставить» on empty paper is offered then. */
+  canPaste: boolean;
+  /** «Копировать» on a device: the device ids of the copy (the group's when it is in a group). */
+  onCopy: (ids: string[]) => void;
+  onPaste: () => void;
   /** A click on a reference opens its sheet. */
   onOpenSheet: (ref: string) => void;
   /** A double click on an element opens its settings window. */
@@ -240,6 +255,9 @@ export function SheetView({
   onGroup,
   onEdited,
   onError,
+  canPaste,
+  onCopy,
+  onPaste,
   onOpenSheet,
   onOpenSettings,
 }: SheetViewProps) {
@@ -248,17 +266,20 @@ export function SheetView({
   const [view, setView] = useState<Box>(() => fitBox(sheet.page));
   const [hovered, setHovered] = useState<number | null>(null);
   const [ghost, setGhost] = useState<Ghost | null>(null);
-  // Where a bend (a horizontal segment, moved up and down) or a jog (a vertical one, moved left and
-  // right) of a wire will go while the press is held.
-  const [guide, setGuide] = useState<Guide | null>(null);
-  // The lines of a wire as they will be after the drag, by operation index: shown while a bend
-  // or a jog is held, the sheet's own lines of the wire are hidden meanwhile.
+  useEffect(() => setGhost(null), [sheet]);
+  // Where a dragged break point of a wire stands while the press is held, in page units.
+  const [pointAt, setPointAt] = useState<Point | null>(null);
+  // The lines of a supply line as they will be after the drag, by operation index: shown while it
+  // is held, the sheet's own lines of it are hidden meanwhile.
   const [wirePreview, setWirePreview] = useState<Record<number, PanelSheet["ops"][number]> | null>(null);
   const [rubber, setRubber] = useState<{ from: Point; to: Point } | null>(null);
   // The group frame drawn by a right-button drag.
   const [frame, setFrame] = useState<{ from: Point; to: Point } | null>(null);
   // What is under the pointer while a wire is dragged from a terminal: a port or a supply line.
   const [dropTarget, setDropTarget] = useState<PanelHit | null>(null);
+  // The terminal under the pointer when nothing is pressed: a wire can be drawn from it.
+  const [hoverPort, setHoverPort] = useState<Point | null>(null);
+  const hoverProbing = useRef(false);
   const [textAt, setTextAt] = useState<TextAt | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [ask, setAsk] = useState<SheetAsk | null>(null);
@@ -268,6 +289,7 @@ export function SheetView({
   useEffect(() => {
     setView(fitBox(sheet.page));
     setHovered(null);
+    setHoverPort(null);
     setTextAt(null);
   }, [sheet.index, sheet.page.w, sheet.page.h]);
 
@@ -275,7 +297,7 @@ export function SheetView({
   // the next pointer move sets the outline again.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Shift") setHovered(null);
+      if (e.key === "Shift" && !e.repeat) setHovered(null);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
@@ -304,11 +326,23 @@ export function SheetView({
   const localItemAt = (clientX: number, clientY: number, shift: boolean): number | null => {
     const p = toUnitsAt(clientX, clientY);
     if (shift) {
-      // Only free texts count with Shift: a smaller item over a text must not hide it.
+      // Only texts count with Shift: free texts first, then a contact table whole (its own texts
+      // must not take it apart), then designations.
       if (!p) return null;
-      const texts = sheet.items.filter((it) => it.kind === "label" && it.key?.startsWith("text:"));
-      const found = hitTest(texts, p.x, p.y);
-      return found === null ? null : sheet.items.indexOf(texts[found]);
+      for (const keep of [
+        (it: (typeof sheet.items)[number]) => it.kind === "label" && !!it.key?.startsWith("text:"),
+        (it: (typeof sheet.items)[number]) => !!it.device?.endsWith("/table"),
+        (it: (typeof sheet.items)[number]) => it.kind === "label",
+      ]) {
+        const texts = sheet.items.filter(keep);
+        const found = hitTest(texts, p.x, p.y);
+        if (found === null) continue;
+        // A text of a contact table (`label:K1/table:…`) outlines the whole table.
+        const owner = texts[found].key?.match(/^label:([^:]*\/table):/)?.[1];
+        const table = owner ? sheet.items.findIndex((it) => it.device === owner) : -1;
+        return table >= 0 ? table : sheet.items.indexOf(texts[found]);
+      }
+      return null;
     }
     const i = p ? hitTest(sheet.items, p.x, p.y) : null;
     if (i === null) return null;
@@ -368,10 +402,39 @@ export function SheetView({
     if (g.mode === "pan") {
       setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
     } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label")) {
-      setGhost({ key: hit.key, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
+      const dx = g.cur.x - g.start.x;
+      const dy = g.cur.y - g.start.y;
+      const dragKeys = groupDragKeys(hit);
+      if (hit.what === "label") {
+        setGhost({ key: hit.key, keys: dragKeys, dx, dy });
+      } else {
+        // The labels of the dragged devices move with them, and so do the wires that end on them.
+        const base = dragKeys ?? [hit.key];
+        // The contact table under a coil goes with the coil (its own drag moves the table alone).
+        const owners = new Set(
+          sheet.items.flatMap((item) => (item.kind === "symbol" && item.key && base.includes(item.key) && item.device && !item.device.endsWith("/table") ? [`${ownerOf(item.device)}/table`] : [])),
+        );
+        const tables = sheet.items.flatMap((item) =>
+          item.kind === "symbol" && item.key && item.device && owners.has(item.device) ? [item.key] : [],
+        );
+        const keys = [...base, ...tables];
+        const devices = new Set(
+          sheet.items.flatMap((item) => (item.kind === "symbol" && item.key && keys.includes(item.key) && item.device ? [item.device, ownerOf(item.device)] : [])),
+        );
+        const labels = sheet.items.flatMap((item) => {
+          const part = item.kind === "label" && item.key ? labelPart(item.key) : null;
+          return part !== null && devices.has(part) && item.key ? [item.key] : [];
+        });
+        setGhost({ key: hit.key, keys: [...new Set([...keys, ...labels])], dx, dy });
+        // Wires follow the dragged symbols; the table's wires stay on the contact rows.
+        const moved = sheet.items.flatMap((item) =>
+          item.kind === "symbol" && item.key && base.includes(item.key) ? [item.bbox] : [],
+        );
+        if (moved.length > 0) setWirePreview(followedWires(sheet.items, sheet.ops, moved, dx, dy));
+      }
     } else if (g.mode === "drag" && hit && hit.what === "bus") {
       // A supply line moves up and down only: its horizontal moves to the pointer's height and its
-      // vertical parts keep their far end, changing length (as a jog does).
+      // vertical parts keep their far end, changing length.
       const bus = sheet.items.find((item) => item.kind === "bus" && item.key === hit.key);
       if (bus) {
         const ys = bus.ops.flatMap((i) => {
@@ -386,30 +449,8 @@ export function SheetView({
           setWirePreview(moveWireLines(bus, sheet.ops, { axis: "h", from, to: from + (g.cur.y - g.start.y) }));
         }
       }
-    } else if (g.mode === "drag" && hit && hit.what === "jog_level") {
-      // A horizontal jog moves up and down: its vertical parts keep their far end and change length.
-      const wire = sheet.items.find((item) => (item.kind === "wire" || item.kind === "bus") && item.key === hit.key);
-      if (wire) {
-        setWirePreview(moveWireLines(wire, sheet.ops, { axis: "h", from: hit.y, to: g.cur.y }));
-        const [x, , w] = wire.bbox;
-        setGuide({ axis: "h", at: g.cur.y, from: x, to: x + w });
-      }
-    } else if (g.mode === "drag" && hit && (hit.what === "bend" || hit.what === "jog")) {
-      // A bend or jog belongs to a wire or to a bundle of wires (a bus): both are lines of the sheet.
-      const wire = sheet.items.find((item) => (item.kind === "wire" || item.kind === "bus") && item.key === hit.key);
-      if (wire) {
-        setWirePreview(
-          hit.what === "bend"
-            ? moveWireLines(wire, sheet.ops, { axis: "h", from: hit.y, to: g.cur.y })
-            : moveWireLines(wire, sheet.ops, { axis: "v", from: hit.x, to: g.cur.x }),
-        );
-        const [x, y, w, h] = wire.bbox;
-        setGuide(
-          hit.what === "bend"
-            ? { axis: "h", at: g.cur.y, from: x, to: x + w }
-            : { axis: "v", at: g.cur.x, from: y, to: y + h },
-        );
-      }
+    } else if (g.mode === "drag" && hit && hit.what === "point") {
+      setPointAt(g.cur);
     } else if (g.mode === "drag" && hit && hit.what === "text") {
       // A free text is an item of the sheet under the key `text:<id>`, so it moves like a label.
       setGhost({ key: `text:${hit.id}`, dx: g.cur.x - g.start.x, dy: g.cur.y - g.start.y });
@@ -429,6 +470,14 @@ export function SheetView({
           });
       }
     }
+  };
+
+  /** The keys of the group a dragged symbol belongs to (the symbol itself is one of them); none otherwise. */
+  const groupDragKeys = (hit: PanelHit): string[] | undefined => {
+    if (!group || hit.what !== "symbol" || hit.device.endsWith("/table")) return undefined;
+    if (!group.devices.includes(ownerOf(hit.device))) return undefined;
+    const keys = nudgeKeys(sheet.items, null, group);
+    return keys.length > 1 ? keys : undefined;
   };
 
   const onPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -474,10 +523,27 @@ export function SheetView({
     }
   };
 
+  /** Marks the terminal a wire can be drawn from while the pointer is over it (one request at a time). */
+  const probeHoverPort = (clientX: number, clientY: number, shift: boolean) => {
+    const p = toUnitsAt(clientX, clientY);
+    if (!p || hoverProbing.current) return;
+    hoverProbing.current = true;
+    api
+      .panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit()), shift)
+      .then(
+        (h) => setHoverPort(h?.what === "port" ? { x: h.x, y: h.y } : null),
+        () => setHoverPort(null),
+      )
+      .finally(() => {
+        hoverProbing.current = false;
+      });
+  };
+
   const onPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
     const g = dragRef.current;
     if (!g) {
       setHovered(localItemAt(e.clientX, e.clientY, e.shiftKey));
+      probeHoverPort(e.clientX, e.clientY, e.shiftKey);
       return;
     }
     update(g, e.clientX, e.clientY);
@@ -512,6 +578,14 @@ export function SheetView({
       switch (hit.what) {
         case "symbol":
         case "label": {
+          // A symbol of the group takes the whole group along, in one undo step.
+          const keys = groupDragKeys(hit);
+          const moved = keys && moveEdit(hit.key, g.start, g.cur);
+          if (keys && moved?.kind === "move") {
+            await api.panelLayoutEdit({ kind: "move_many", keys, dx: moved.dx, dy: moved.dy });
+            onEdited();
+            return;
+          }
           const edit = moveEdit(hit.key, g.start, g.cur);
           if (!edit) return;
           await api.panelLayoutEdit(edit);
@@ -526,27 +600,8 @@ export function SheetView({
           onEdited(undefined);
           return;
         }
-        case "jog_level":
-          await api.panelLayoutEdit({
-            kind: "jog_level",
-            key: hit.key,
-            start: hit.start,
-            y: Math.round(g.cur.y),
-          });
-          onEdited(undefined);
-          return;
-        case "bend":
-          await api.panelLayoutEdit({ kind: "bend", key: hit.key, y: Math.round(g.cur.y) });
-          onEdited(selectionOfHit(hit));
-          return;
-        case "jog":
-          await api.panelLayoutEdit({
-            kind: "jog",
-            key: hit.key,
-            start: hit.start,
-            both: hit.both,
-            x: Math.round(g.cur.x),
-          });
+        case "point":
+          await api.panelLayoutEdit({ kind: "move_point", key: hit.key, point: hit.index, x: g.cur.x, y: g.cur.y });
           onEdited(selectionOfHit(hit));
           return;
         case "text": {
@@ -584,8 +639,9 @@ export function SheetView({
   const onPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
     const g = dragRef.current;
     dragRef.current = null;
-    setGhost(null);
-    setGuide(null);
+    // A dropped device keeps its ghost until the redrawn sheet arrives (see the effect on `sheet`).
+    if (!(g?.mode === "drag" && g.moved)) setGhost(null);
+    setPointAt(null);
     setWirePreview(null);
     setRubber(null);
     setFrame(null);
@@ -636,8 +692,11 @@ export function SheetView({
 
   const menuItems = (hit: PanelHit): MenuItem[] => {
     switch (hit.what) {
-      case "symbol":
+      case "symbol": {
+        // A device of the group copies the whole group, as Ctrl+C does.
+        const inGroup = group?.devices.includes(ownerOf(hit.device)) ? group : null;
         return [
+          { label: "Копировать", onSelect: () => onCopy(copyTargets({ kind: "device", id: ownerOf(hit.device) }, inGroup)) },
           { label: "Вернуть на место", onSelect: () => reset(hit.key) },
           {
             label: "Удалить",
@@ -645,6 +704,7 @@ export function SheetView({
             onSelect: () => removeSelected({ kind: "device", id: hit.device }),
           },
         ];
+      }
       case "label":
         return [{ label: "Вернуть на место", onSelect: () => reset(hit.key) }];
       case "bus":
@@ -663,9 +723,17 @@ export function SheetView({
       case "bus_end":
       case "line_row":
         return supplyItems(hit);
+      case "point":
+        return [
+          {
+            label: "Удалить точку",
+            danger: true,
+            onSelect: () => removeSelected({ kind: "point", key: hit.key, index: hit.index }),
+          },
+        ];
       case "wire":
         return [
-          { label: "Вернуть на место", onSelect: () => reset(hit.key) },
+          { label: "Выпрямить", onSelect: () => reset(hit.key) },
           {
             label: "Удалить",
             danger: true,
@@ -691,7 +759,11 @@ export function SheetView({
     if (!p) return;
     api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit()), e.shiftKey).then((raw) => {
       const hit = allowedHit(raw, e.shiftKey);
-      if (!hit) return;
+      if (!hit) {
+        // Empty paper: «Вставить», offered only while the clipboard holds devices.
+        if (canPaste) setMenu({ x: e.clientX, y: e.clientY, items: [{ label: "Вставить", onSelect: onPaste }] });
+        return;
+      }
       onSelect(selectionOfHit(hit));
       const items = menuItems(hit);
       if (items.length > 0) setMenu({ x: e.clientX, y: e.clientY, items });
@@ -704,8 +776,12 @@ export function SheetView({
     if (!p) return;
     api.panelHit(sheet.index, p.x, p.y, hitTolerance(HIT_PIXELS, screenPerUnit()), e.shiftKey).then((raw) => {
       const hit = allowedHit(raw, e.shiftKey);
-      // An element under the double click opens its settings window.
-      if (hit && hit.what !== "ref") onOpenSettings(selectionOfHit(hit));
+      // A double click on a wire puts a break point there; a point has no settings window of its own.
+      if (hit?.what === "wire") {
+        api.panelLayoutEdit({ kind: "add_point", index: sheet.index, key: hit.key, x: p.x, y: p.y }).then(() => onEdited(undefined), onError);
+        return;
+      }
+      if (hit && hit.what !== "ref" && hit.what !== "point") onOpenSettings(selectionOfHit(hit));
     }, onError);
   };
 
@@ -757,11 +833,12 @@ export function SheetView({
   const selectedItem = selectedIndex >= 0 ? sheet.items[selectedIndex] : null;
 
   // Items under a drag are drawn together, shifted by the drag.
-  const ghostItem = ghost ? sheet.items.find((item) => item.key === ghost.key) : undefined;
-  const ghostOps = new Set(ghostItem?.ops ?? []);
+  const ghostKeys = ghost ? (ghost.keys ?? [ghost.key]) : [];
+  const ghostItems = sheet.items.filter((item) => !!item.key && ghostKeys.includes(item.key));
+  const ghostOps = new Set(ghostItems.flatMap((item) => item.ops));
   // The frame of an item under the drag moves with it, not only when the press is released.
   const followGhost = (item: SheetItem) =>
-    ghost && item.key === ghost.key ? `translate(${ghost.dx} ${ghost.dy})` : undefined;
+    ghost && item.key && ghostKeys.includes(item.key) ? `translate(${ghost.dx} ${ghost.dy})` : undefined;
 
   return (
     <div
@@ -781,7 +858,10 @@ export function SheetView({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerLeave={() => setHovered(null)}
+        onPointerLeave={() => {
+          setHovered(null);
+          setHoverPort(null);
+        }}
         onContextMenu={onContextMenu}
         onDoubleClick={onDoubleClick}
         onDragOver={onDragOver}
@@ -799,13 +879,25 @@ export function SheetView({
         {sheet.frame.map((op, i) => renderOp(op, `f${i}`))}
         {sheet.ops.map((op, i) => (ghostOps.has(i) || wirePreview?.[i] ? null : renderOp(op, `o${i}`)))}
         {wirePreview && Object.entries(wirePreview).map(([i, op]) => renderOp(op, `w${i}`))}
-        {ghost && ghostItem && (
+        {ghost && ghostItems.length > 0 && (
           <g transform={`translate(${ghost.dx} ${ghost.dy})`}>
-            {ghostItem.ops.map((i) => renderOp(sheet.ops[i], `g${i}`))}
+            {ghostItems.flatMap((item) => item.ops.map((i) => renderOp(sheet.ops[i], `g${i}`)))}
           </g>
         )}
         {hoverItem && <Highlight item={hoverItem} ops={sheet.ops} strong={false} transform={followGhost(hoverItem)} />}
-        {selectedItem && <Highlight item={selectedItem} ops={sheet.ops} strong transform={followGhost(selectedItem)} />}
+        {selectedItem?.kind === "point" ? (
+          <circle
+            cx={selectedItem.bbox[0] + selectedItem.bbox[2] / 2}
+            cy={selectedItem.bbox[1] + selectedItem.bbox[3] / 2}
+            r={5}
+            fill="none"
+            stroke="var(--primary)"
+            strokeWidth={1.5}
+            pointerEvents="none"
+          />
+        ) : (
+          selectedItem && <Highlight item={selectedItem} ops={sheet.ops} strong transform={followGhost(selectedItem)} />
+        )}
         {group &&
           sheet.items.map((item, i) =>
             itemInGroup(item, group) ? (
@@ -819,39 +911,15 @@ export function SheetView({
               <Highlight key={`sup${i}`} item={item} ops={sheet.ops} strong={item.key === busKey(dropTarget)} />
             ) : null,
           )}
-        {guide &&
-          (guide.axis === "h" ? (
-            <line
-              x1={guide.from}
-              x2={guide.to}
-              y1={guide.at}
-              y2={guide.at}
-              stroke="var(--primary)"
-              strokeWidth={1.5}
-              strokeDasharray="4 3"
-              pointerEvents="none"
-            />
-          ) : (
-            <line
-              x1={guide.at}
-              x2={guide.at}
-              y1={guide.from}
-              y2={guide.to}
-              stroke="var(--primary)"
-              strokeWidth={1.5}
-              strokeDasharray="4 3"
-              pointerEvents="none"
-            />
-          ))}
+        {pointAt && <circle cx={pointAt.x} cy={pointAt.y} r={3} fill="var(--primary)" pointerEvents="none" />}
+        {/* The wire being drawn: a solid orthogonal wire that follows the pointer, as a real one. */}
         {rubber && (
-          <line
-            x1={rubber.from.x}
-            y1={rubber.from.y}
-            x2={rubber.to.x}
-            y2={rubber.to.y}
-            stroke="var(--primary)"
-            strokeWidth={3}
-            strokeDasharray="12 6"
+          <polyline
+            points={`${rubber.from.x},${rubber.from.y} ${rubber.from.x},${rubber.to.y} ${rubber.to.x},${rubber.to.y}`}
+            fill="none"
+            stroke="#202020"
+            strokeWidth={2}
+            strokeLinejoin="miter"
             pointerEvents="none"
           />
         )}
@@ -870,17 +938,13 @@ export function SheetView({
             pointerEvents="none"
           />
         )}
-        {dropTarget?.what === "port" && (
-          <circle
-            cx={dropTarget.x}
-            cy={dropTarget.y}
-            r={24}
-            fill="none"
-            stroke="var(--primary)"
-            strokeWidth={4}
-            pointerEvents="none"
-          />
-        )}
+        {/* A terminal a wire can start from or end on: a small ring, lit as soon as the pointer is over it. */}
+        {(() => {
+          const at = dropTarget?.what === "port" ? { x: dropTarget.x, y: dropTarget.y } : rubber ? null : hoverPort;
+          return at ? (
+            <circle cx={at.x} cy={at.y} r={6} fill="none" stroke="var(--primary)" strokeWidth={1.5} pointerEvents="none" />
+          ) : null;
+        })()}
       </svg>
 
       {textAt && (
@@ -922,9 +986,8 @@ function renderOp(op: PanelSheet["ops"][number], key: string) {
 }
 
 /**
- * The lines of a wire after a bend (its horizontal segment at `from` goes to `to`, up or down) or a
- * jog (its vertical segment at `from` goes to `to`, left or right). The backend recalculates the wire
- * on release; this is the same movement shown while the press is held.
+ * The lines of a supply line after its segment at `from` goes to `to`, as the drag shows it while the
+ * press is held. The backend moves the line on release.
  */
 function moveWireLines(
   wire: SheetItem,

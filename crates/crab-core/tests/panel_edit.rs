@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use crab_core::{
-    bind_contacts, check_panel, migrate_relay_loads, reassign_contact, rebind_device, rewire,
-    Block, ContactForm, Library, Panel, ParamValue, Project, SheetId, WireEnd,
+    bind_contacts, check_panel, copy_devices, migrate_relay_loads, reassign_contact, rebind_device,
+    rewire, Block, ContactForm, DeviceKind, Library, Panel, ParamValue, Project, SheetId, WireEnd,
 };
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -542,11 +542,15 @@ fn a_terminal_is_connected_to_a_line_or_a_contact_and_back_to_the_generator() {
 }
 
 #[test]
-fn a_free_contact_takes_a_contactor_and_its_first_free_designation() {
+fn a_free_contact_takes_a_relay_and_its_first_free_designation_but_not_a_contactor() {
     let mut project = pump_with(
         r#"
 [[device]]
 id = "K2"
+kind = "relay"
+
+[[device]]
+id = "K3"
 kind = "contactor"
 
 [[device]]
@@ -555,12 +559,13 @@ kind = "aux"
 form = "changeover"
 "#,
     );
+    // A contactor is contacts, not a device with auxiliary contacts.
+    assert!(reassign_contact(&mut project, "K_1", "K3").is_err());
     let new = reassign_contact(&mut project, "K_1", "K2").unwrap();
     assert_eq!(new, "K2_1");
     let contact = project.panel.device("K2_1").unwrap();
     assert_eq!(contact.of, "K2");
-    // A contactor has no changeover contacts: the form becomes normally open.
-    assert_eq!(contact.form, ContactForm::No);
+    assert_eq!(contact.form, ContactForm::Changeover);
     assert!(project.panel.device("K_1").is_none());
 }
 
@@ -580,7 +585,7 @@ form = "changeover"
 
 [[device]]
 id = "K2"
-kind = "contactor"
+kind = "relay"
 
 [[device]]
 id = "K2_1"
@@ -603,7 +608,7 @@ to = "bus:L1"
     assert!(project.panel.device("K1_2").is_none());
     let contact = project.panel.device("K2_2").unwrap();
     assert_eq!(contact.of, "K2");
-    assert_eq!(contact.form, ContactForm::No);
+    assert_eq!(contact.form, ContactForm::Changeover);
     assert_eq!(project.panel.links[0].from, "K2_2:13");
     assert_eq!(project.panel.wire_numbers.get("K2_2:13>bus:L1"), Some(&7));
     assert!(!project.panel.wire_numbers.contains_key("K1_2:13>bus:L1"));
@@ -641,7 +646,7 @@ form = "changeover"
 }
 
 #[test]
-fn a_contact_of_a_breaker_does_not_move_and_a_refused_move_changes_nothing() {
+fn a_contact_moves_to_and_from_a_breaker_and_a_refused_move_changes_nothing() {
     let mut project = pump_with(
         r#"
 [[device]]
@@ -663,8 +668,6 @@ kind = "aux"
 "#,
     );
     let before = project.panel.clone();
-    assert!(reassign_contact(&mut project, "Q1_1", "K1").is_err());
-    assert!(reassign_contact(&mut project, "K_1", "Q1").is_err());
     assert!(reassign_contact(&mut project, "K_1", "M9").is_err());
     assert!(reassign_contact(&mut project, "K1", "K1").is_err());
     assert_eq!(project.panel, before);
@@ -672,6 +675,12 @@ kind = "aux"
     assert_eq!(
         reassign_contact(&mut project, "Q1_1", "Q1").unwrap(),
         "Q1_1"
+    );
+    // A breaker is an owner like a relay: a free contact takes it, its own contact may leave it.
+    assert_eq!(reassign_contact(&mut project, "K_1", "Q1").unwrap(), "Q1_2");
+    assert_eq!(
+        reassign_contact(&mut project, "Q1_1", "K1").unwrap(),
+        "K1_1"
     );
 }
 
@@ -884,4 +893,126 @@ fn migration_moves_the_relay_load_to_the_contacts_once() {
     let once = toml::to_string(&project.panel).unwrap();
     migrate_relay_loads(&mut project);
     assert_eq!(toml::to_string(&project.panel).unwrap(), once);
+}
+
+fn pump() -> Project {
+    Project::load(repo_path("examples/pump")).unwrap()
+}
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|id| id.to_string()).collect()
+}
+
+#[test]
+fn copies_take_free_designations_one_after_another() {
+    let mut project = pump();
+    let before = project.panel.devices.len();
+    let first = copy_devices(&mut project, &ids(&["K1"]), (0.0, 0.0), None).unwrap();
+    let second = copy_devices(&mut project, &ids(&["K1"]), (0.0, 0.0), None).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_ne!(first[0], "K1");
+    assert_ne!(first[0], second[0]);
+    assert!(project.panel.device(&first[0]).is_some());
+    assert!(project.panel.device(&second[0]).is_some());
+    assert_eq!(project.panel.devices.len(), before + 2);
+}
+
+#[test]
+fn a_copy_keeps_its_values_and_drops_its_links() {
+    let mut project = pump();
+    let original = project
+        .panel
+        .devices
+        .iter_mut()
+        .find(|d| d.id == "K1")
+        .unwrap();
+    original.load = "M1".to_owned();
+    original.bind = "pump.run".to_owned();
+    original.from = "Q1".to_owned();
+    original.main = true;
+    original.series = "K9".to_owned();
+    let original = project.panel.device("K1").unwrap().clone();
+
+    let new_id = copy_devices(&mut project, &ids(&["K1"]), (0.0, 0.0), None).unwrap()[0].clone();
+    let copy = project.panel.device(&new_id).unwrap();
+    assert_eq!(copy.kind, original.kind);
+    assert_eq!(copy.rating, original.rating);
+    assert_eq!(copy.part, original.part);
+    assert_eq!(copy.poles, original.poles);
+    assert_eq!(copy.form, original.form);
+    assert!(copy.free);
+    assert!(copy.load.is_empty() && copy.bind.is_empty());
+    assert!(copy.from.is_empty() && copy.via.is_empty());
+    assert!(copy.series.is_empty() && !copy.main);
+    // The original is untouched.
+    assert_eq!(project.panel.device("K1").unwrap(), &original);
+}
+
+#[test]
+fn an_auxiliary_contact_keeps_its_owner_and_gets_a_new_number() {
+    let mut project = pump();
+    let form = project.panel.device("Q1_1").unwrap().form;
+    let new_id = copy_devices(&mut project, &ids(&["Q1_1"]), (0.0, 0.0), None).unwrap()[0].clone();
+    assert_ne!(new_id, "Q1_1");
+    let copy = project.panel.device(&new_id).unwrap();
+    assert_eq!(copy.kind, DeviceKind::Aux);
+    assert_eq!(copy.of, "Q1");
+    assert_eq!(copy.form, form);
+    assert!(copy.free);
+}
+
+#[test]
+fn a_copy_goes_to_its_original_place_moved_by_the_shift() {
+    let mut project = pump();
+    project
+        .panel_layout
+        .place("K1", SheetId::Control(0), 50.0, 100.0);
+    let new_id = copy_devices(&mut project, &ids(&["K1"]), (20.0, 30.0), None).unwrap()[0].clone();
+    let placed = project.panel_layout.placed[&new_id];
+    assert_eq!(placed.sheet, SheetId::Control(0));
+    assert_eq!((placed.x, placed.y), (70.0, 130.0));
+}
+
+#[test]
+fn a_copy_onto_another_sheet_keeps_the_original_place() {
+    let mut project = pump();
+    project
+        .panel_layout
+        .place("K1", SheetId::Control(0), 50.0, 100.0);
+    let new_id = copy_devices(
+        &mut project,
+        &ids(&["K1"]),
+        (20.0, 30.0),
+        Some(SheetId::Control(1)),
+    )
+    .unwrap()[0]
+        .clone();
+    let placed = project.panel_layout.placed[&new_id];
+    assert_eq!(placed.sheet, SheetId::Control(1));
+    assert_eq!((placed.x, placed.y), (50.0, 100.0));
+}
+
+#[test]
+fn a_device_the_generator_draws_gets_no_place() {
+    let mut project = pump();
+    project.panel_layout.placed.remove("K1");
+    let new_id = copy_devices(&mut project, &ids(&["K1"]), (0.0, 0.0), None).unwrap()[0].clone();
+    assert!(project.panel.device(&new_id).is_some());
+    assert!(!project.panel_layout.placed.contains_key(&new_id));
+}
+
+#[test]
+fn a_line_is_skipped_and_an_unknown_id_changes_nothing() {
+    let mut project = pump();
+    let mut line = project.panel.device("K1").unwrap().clone();
+    line.id = "W1".to_owned();
+    line.kind = DeviceKind::Line;
+    project.panel.devices.push(line);
+    let copies = copy_devices(&mut project, &ids(&["W1"]), (0.0, 0.0), None).unwrap();
+    assert!(copies.is_empty());
+
+    let before = toml::to_string(&project.panel).unwrap();
+    let e = copy_devices(&mut project, &ids(&["K1", "нет"]), (0.0, 0.0), None).unwrap_err();
+    assert!(e.contains("нет"), "{e}");
+    assert_eq!(toml::to_string(&project.panel).unwrap(), before);
 }
