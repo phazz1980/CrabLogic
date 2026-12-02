@@ -1498,3 +1498,88 @@ load = "K9"
         "no wire to the coil in {wires:?}"
     );
 }
+
+/// The main contacts `K1` (drawn as `-K2.1`) of the relay-coil device `K2.1` feed its load `E1`:
+/// the wires `K2.1` to `E1` are lines between two terminals, never break stubs.
+const BORROWED_PANEL: &str = r#"
+supply = "ac400"
+[[device]]
+id = "X1"
+kind = "feed"
+[[device]]
+id = "Q2.1"
+kind = "switch"
+poles = 3
+main = true
+load = "Q2.2"
+[[device]]
+id = "Q2.2"
+kind = "breaker"
+poles = 3
+load = "K1"
+[[device]]
+id = "K1"
+kind = "contactor"
+poles = 3
+of = "K2.1"
+[[device]]
+id = "K2.1"
+kind = "relay"
+free = true
+load = "E1"
+[[device]]
+id = "E1"
+kind = "load"
+"#;
+
+/// The wires from `K2.1` that are drawn as a stub (a short line only) on the power sheets.
+fn stubbed_wires_to_e1(project: &Project) -> Vec<String> {
+    use crab_schematic::{ItemKind, Op};
+    let (doc, nets) = build_document(project, &library(), Lang::Ru).unwrap();
+    let keys: Vec<_> = nets
+        .wires
+        .iter()
+        .filter(|w| w.from.device == "K2.1.1" && w.to.device == "E1")
+        .map(|w| w.key())
+        .collect();
+    assert!(!keys.is_empty(), "no wires K2.1.1 to E1");
+    let mut bad = Vec::new();
+    for key in keys {
+        // A stub is at most 14 long; a line between two terminals is longer.
+        let long = doc.sheets.iter().any(|s| {
+            s.items
+                .iter()
+                .filter(|i| matches!(&i.kind, ItemKind::Wire { key: k, .. } if *k == key))
+                .any(|i| {
+                    i.ops.iter().any(|&o| match &s.ops[o] {
+                        Op::Line { points, .. } => points
+                            .windows(2)
+                            .any(|w| (w[0].0 - w[1].0).abs().max((w[0].1 - w[1].1).abs()) > 20.0),
+                        _ => false,
+                    })
+                })
+        });
+        if !long {
+            bad.push(key.to_string());
+        }
+    }
+    bad
+}
+
+#[test]
+fn main_contacts_of_a_borrowed_contactor_are_wired_to_the_load_with_lines() {
+    let mut project = pump(BORROWED_PANEL);
+    crab_core::migrate_relay_loads(&mut project);
+    assert_eq!(stubbed_wires_to_e1(&project), Vec::<String>::new());
+}
+
+#[test]
+fn main_contacts_wired_with_lines_when_the_load_is_placed_by_hand() {
+    let mut project = pump(BORROWED_PANEL);
+    crab_core::migrate_relay_loads(&mut project);
+    // E1 put on the power sheet by hand.
+    project
+        .panel_layout
+        .place("E1", SheetId::Power(0), 310.0, 565.0);
+    assert_eq!(stubbed_wires_to_e1(&project), Vec::<String>::new());
+}

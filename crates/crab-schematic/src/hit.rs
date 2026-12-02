@@ -821,7 +821,9 @@ pub fn grab_at(
 ) -> Option<Hit> {
     // With Shift held only a free text is taken: nothing else on the sheet is grabbed or moved.
     if mods.shift {
-        return label_at(sheet, p).and_then(text_id).map(|id| Hit::Text { id });
+        return label_at(sheet, p)
+            .and_then(text_id)
+            .map(|id| Hit::Text { id });
     }
     if let Some(id) = label_at(sheet, p).and_then(text_id) {
         return Some(Hit::Text { id });

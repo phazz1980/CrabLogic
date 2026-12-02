@@ -34,10 +34,31 @@ fn can_feed(kind: DeviceKind) -> bool {
             | DeviceKind::Switch
             | DeviceKind::Psu
             | DeviceKind::Contactor
-            | DeviceKind::Relay
             | DeviceKind::Terminal
             | DeviceKind::Line
     )
+}
+
+fn device_mut<'a>(panel: &'a mut Panel, id: &str) -> &'a mut crate::panel::Device {
+    panel
+        .devices
+        .iter_mut()
+        .find(|d| d.id == id)
+        .expect("checked by the caller")
+}
+
+/// Why `id` of `kind` cannot feed other devices.
+fn cannot_feed(id: &str, kind: DeviceKind) -> String {
+    if kind == DeviceKind::Relay {
+        format!(
+            "-{id}: катушка реле не питает другие устройства; подключите нагрузку к его контактам"
+        )
+    } else {
+        format!(
+            "-{id}: {} не может питать другие устройства",
+            kind_name(kind)
+        )
+    }
 }
 
 /// Name of a kind in the messages.
@@ -94,10 +115,7 @@ impl Panel {
             ));
         }
         if !can_feed(source_kind) && !source_relay_contact {
-            return Err(format!(
-                "-{source}: {} не может питать другие устройства",
-                kind_name(source_kind)
-            ));
+            return Err(cannot_feed(source, source_kind));
         }
         // Walking up from the source must not come back to the device.
         let mut up = source.to_owned();
@@ -253,10 +271,7 @@ impl Panel {
                 ));
             }
             if !can_feed(parent_kind) && !parent_relay_contact {
-                return Err(format!(
-                    "-{id}: {} не может питать другие устройства",
-                    kind_name(parent_kind)
-                ));
+                return Err(cannot_feed(id, parent_kind));
             }
             // Walk down the loads from the device: reaching the parent would close a loop.
             let mut current = device;
@@ -297,6 +312,79 @@ pub fn rename_device(project: &mut Project, old: &str, new: &str) -> Result<(), 
     project.panel.rename(old, new)?;
     project.panel_layout.rename(old, new);
     Ok(())
+}
+
+/// Binds the contactor `device` to the coil `coil` (a relay or a contactor with its own coil)
+/// and renames it `<coil>.<n>` (the first free `n` from 1), so the contacts are a device of their
+/// own and never share the coil's id. A load stored on the coil moves to the contacts. An empty
+/// `coil` unbinds: the id stays. Returns the id of the contacts.
+pub fn bind_contacts(project: &mut Project, device: &str, coil: &str) -> Result<String, String> {
+    let panel = &project.panel;
+    let d = panel
+        .device(device)
+        .filter(|d| d.kind == DeviceKind::Contactor)
+        .ok_or_else(|| format!("«{device}»: нет такого контактора"))?;
+    if coil.is_empty() {
+        device_mut(&mut project.panel, device).of.clear();
+        return Ok(device.to_owned());
+    }
+    let c = panel
+        .device(coil)
+        .filter(|c| panel.has_own_coil(c))
+        .ok_or_else(|| format!("«{coil}»: нет такой катушки"))?;
+    if c.id == device {
+        return Err(format!(
+            "-{device}: контакты не могут принадлежать своей катушке"
+        ));
+    }
+    let numbered = |id: &str| {
+        id.strip_prefix(coil)
+            .and_then(|r| r.strip_prefix('.'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if d.of == coil && numbered(device) {
+        return Ok(device.to_owned());
+    }
+    let moved = if d.load.is_empty() {
+        c.load.clone()
+    } else {
+        String::new()
+    };
+    let id = (1..)
+        .map(|n| format!("{coil}.{n}"))
+        .find(|id| panel.device(id).is_none() || id == device)
+        .unwrap();
+    let p = device_mut(&mut project.panel, device);
+    p.of = coil.to_owned();
+    if !moved.is_empty() {
+        p.load = moved;
+        device_mut(&mut project.panel, coil).load.clear();
+    }
+    if id != device {
+        rename_device(project, device, &id)?;
+    }
+    Ok(id)
+}
+
+/// Migrates old projects: a load stored on a relay moves to the contactor that borrows its coil
+/// (`bind_contacts` does the move and the rename). Does nothing on a migrated panel.
+pub fn migrate_relay_loads(project: &mut Project) {
+    let panel = &project.panel;
+    let todo: Vec<(String, String)> = panel
+        .devices
+        .iter()
+        .filter(|r| r.kind == DeviceKind::Relay && !r.load.is_empty())
+        .filter_map(|r| {
+            panel
+                .devices
+                .iter()
+                .find(|c| c.kind == DeviceKind::Contactor && c.of == r.id && c.load.is_empty())
+                .map(|c| (c.id.clone(), r.id.clone()))
+        })
+        .collect();
+    for (contacts, coil) in todo {
+        let _ = bind_contacts(project, &contacts, &coil);
+    }
 }
 
 /// Renames several panel devices at once together with the layout (see `Panel::rename_all`).

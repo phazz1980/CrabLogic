@@ -55,7 +55,7 @@ pub fn tools() -> Vec<Tool> {
         "part": text("артикул, вводится вручную"),
         "bind": text("вход или выход проекта: имя тега или «блок.порт»; у контактора и реле — выход, у датчика и кнопки — вход"),
         "load": text("обозначение устройства, которое это коммутирует или питает (у контактора K1 — M1)"),
-        "of": text("для kind=aux: обозначение аппарата (автомат, УЗО, контактор, реле), которому принадлежит доп. контакт; для kind=sensor: обозначение двигателя, температуру которого датчик меряет (термистор)"),
+        "of": text("для kind=aux: обозначение аппарата (автомат, УЗО, контактор, реле), которому принадлежит доп. контакт; для kind=contactor: катушка (реле или контактор), чьи это главные контакты, устройство переименуется в «<катушка>.<n>»; для kind=sensor: обозначение двигателя, температуру которого датчик меряет (термистор)"),
         "form": json!({"type": "string", "enum": ["no", "nc", "changeover"], "description": "только для kind=aux: no — замыкающий (клеммы 13-14), nc — размыкающий (21-22), changeover — переключающий (11-12-14)"}),
         "series": text("только для kind=aux: обозначение контактора или реле, в цепи катушки которого контакт стоит последовательно; пусто — контакт идёт на вход платы (bind); тогда bind очищается"),
         "from": text("обозначение источника, от которого питается ещё одно устройство, если источник уже питает другое по полю load (ветвление линии; точка соединения рисуется на листе сама); пусто — питается как обычно"),
@@ -619,6 +619,12 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                 if panel.device(&new).is_some() {
                     return Err(format!("обозначение «{new}» уже занято"));
                 }
+                if kind == DeviceKind::Relay && text(args, "load")?.is_some_and(|v| !v.is_empty()) {
+                    return Err(format!(
+                        "-{new}: катушка реле не питает другие устройства; подключите нагрузку к его контактам"
+                    ));
+                }
+                let contactor = kind == DeviceKind::Contactor && !of.is_empty();
                 let mut device = Device {
                     id: new.clone(),
                     kind,
@@ -641,9 +647,18 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                     series: String::new(),
                     conductors: Vec::new(),
                 };
-                apply(&mut device, args)?;
+                // A contactor's coil is bound after the device exists: bind_contacts renames it.
+                let mut rest = args.clone();
+                if contactor {
+                    rest.remove("of");
+                }
+                apply(&mut device, &rest)?;
                 panel.devices.push(device);
-                added = new;
+                added = if contactor {
+                    crab_core::bind_contacts(p, &new, &of)?
+                } else {
+                    new
+                };
                 Ok(())
             })?;
             Ok(json!({"id": added, "check": report(ctx.project(), &lib)}))
@@ -653,7 +668,33 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
             let new_kind = text(args, "kind")?.map(|k| kind(&k)).transpose()?;
             let new_id = text(args, "new_id")?.filter(|s| !s.is_empty());
             let data_set = data_arg(args)?;
+            let mut done = id.clone();
             ctx.edit(&mut |p| {
+                let kind_now = match new_kind {
+                    Some(k) => k,
+                    None => p
+                        .panel
+                        .device(&id)
+                        .ok_or_else(|| format!("в щите нет устройства «{id}»"))?
+                        .kind,
+                };
+                if kind_now == DeviceKind::Relay
+                    && text(args, "load")?.is_some_and(|v| !v.is_empty())
+                {
+                    return Err(format!(
+                        "-{id}: катушка реле не питает другие устройства; подключите нагрузку к его контактам"
+                    ));
+                }
+                // A contactor's coil is bound by bind_contacts, below, once the rest is applied.
+                let coil = if kind_now == DeviceKind::Contactor && args.contains_key("of") {
+                    Some(text(args, "of")?.unwrap_or_default())
+                } else {
+                    None
+                };
+                let mut rest = args.clone();
+                if coil.is_some() {
+                    rest.remove("of");
+                }
                 let panel = &mut p.panel;
                 let device = panel
                     .devices
@@ -663,7 +704,7 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                 if let Some(k) = new_kind {
                     device.kind = k;
                 }
-                apply(device, args)?;
+                apply(device, &rest)?;
                 if args.contains_key("data") {
                     let (kind, element_id) = (device.kind, device.element.clone());
                     let element = panel.element(&element_id).cloned();
@@ -692,13 +733,20 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                         other.main = false;
                     }
                 }
+                // The contacts take the coil's id and number (<coil>.<n>); the rest follows the new id.
+                let id = match coil {
+                    Some(coil) => crab_core::bind_contacts(p, &id, &coil)?,
+                    None => id.clone(),
+                };
+                done = id.clone();
                 // The manual layout of the sheets follows the new designation.
                 if let Some(new) = &new_id {
                     crab_core::rename_device(p, &id, new)?;
+                    done = new.clone();
                 }
                 Ok(())
             })?;
-            Ok(json!({"ok": true, "check": report(ctx.project(), &lib)}))
+            Ok(json!({"ok": true, "id": done, "check": report(ctx.project(), &lib)}))
         }
         "reconnect_panel_device" => {
             let id = need_id()?;

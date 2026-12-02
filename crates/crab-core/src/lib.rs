@@ -66,8 +66,8 @@ pub use panel::{
     PANEL_PDF,
 };
 pub use panel_edit::{
-    board_terminal_of, connect_terminal, reassign_contact, rebind_device, rename_device,
-    rename_devices, rewire, WireEnd,
+    bind_contacts, board_terminal_of, connect_terminal, migrate_relay_loads, reassign_contact,
+    rebind_device, rename_device, rename_devices, rewire, WireEnd,
 };
 pub use panel_layout::{
     bus_key, part_key, split_part, symbol_key, text_key, text_of_key, PanelLayout, Placed, SheetId,

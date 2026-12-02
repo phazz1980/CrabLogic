@@ -510,6 +510,7 @@ impl Project {
         migrate_threshold_compare(&mut self.logic);
         crate::uart::migrate_uart_send(&mut self.logic);
         migrate_i2c(&mut self.config.i2c, &self.logic);
+        crate::panel_edit::migrate_relay_loads(&mut self);
         self.logic.sync_tags();
         self
     }

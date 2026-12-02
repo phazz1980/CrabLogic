@@ -360,6 +360,23 @@ pub fn check_panel(project: &Project, lib: &Library) -> Report {
             format!("{}: контакт не привязан к катушке", device.designation()),
         );
     }
+    // A load on a coil is meaningless: only the contacts switch it.
+    for device in panel
+        .devices
+        .iter()
+        .filter(|d| d.kind == DeviceKind::Relay && !d.load.is_empty())
+    {
+        report.push(
+            DiagKind::Panel,
+            Severity::Warning,
+            None,
+            None,
+            format!(
+                "{}: нагрузка подключена к катушке реле; подключите её к контактам",
+                device.designation()
+            ),
+        );
+    }
     check_conductors(panel, &mut report);
     check_modules(panel, &mut report);
     let mut error = |message: String| {

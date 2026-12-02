@@ -1435,3 +1435,54 @@ fn panel_marks_are_set_and_the_feed_is_one() {
     )
     .is_err());
 }
+
+#[test]
+fn a_contactor_takes_its_coil_id_and_a_relay_keeps_no_load() {
+    let mut c = ctx("panel_contacts");
+    run(
+        &mut c,
+        "add_panel_device",
+        json!({"kind": "contactor", "id": "K1"}),
+    )
+    .unwrap();
+    run(
+        &mut c,
+        "add_panel_device",
+        json!({"kind": "relay", "id": "K2"}),
+    )
+    .unwrap();
+    // A relay that feeds a load (as stored before the rule): the load moves to its contacts.
+    c.project
+        .panel
+        .devices
+        .iter_mut()
+        .find(|d| d.id == "K2")
+        .unwrap()
+        .load = "E1".into();
+    let r = run(&mut c, "set_panel_device", json!({"id": "K1", "of": "K2"})).unwrap();
+    assert_eq!(r["id"], "K2.1");
+    assert!(c.project.panel.device("K1").is_none());
+    let k = c.project.panel.device("K2.1").unwrap();
+    assert_eq!((k.of.as_str(), k.load.as_str()), ("K2", "E1"));
+    assert!(c.project.panel.device("K2").unwrap().load.is_empty());
+    // A new contactor with an «of» is bound the same way.
+    let a = run(
+        &mut c,
+        "add_panel_device",
+        json!({"kind": "contactor", "of": "K2"}),
+    )
+    .unwrap();
+    assert_eq!(a["id"], "K2.2");
+    // A relay cannot feed a load; nothing changes.
+    let err = run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": "K2", "load": "E1"}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "-K2: катушка реле не питает другие устройства; подключите нагрузку к его контактам"
+    );
+    assert!(c.project.panel.device("K2").unwrap().load.is_empty());
+}

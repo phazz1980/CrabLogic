@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use crab_core::{
-    check_panel, reassign_contact, rebind_device, rewire, Block, ContactForm, Library, Panel,
-    ParamValue, Project, SheetId, WireEnd,
+    bind_contacts, check_panel, migrate_relay_loads, reassign_contact, rebind_device, rewire,
+    Block, ContactForm, Library, Panel, ParamValue, Project, SheetId, WireEnd,
 };
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -142,7 +142,7 @@ load = "K2"
 
 [[device]]
 id = "K2"
-kind = "relay"
+kind = "contactor"
 "#,
     );
     for (device, parent) in [("Q1", "K2"), ("Q1", "K1"), ("K1", "K2")] {
@@ -799,4 +799,89 @@ form = "changeover"
         ("A1", ContactForm::Changeover)
     );
     assert!(project.panel.is_relay_contact(contact));
+}
+
+const RELAY_PANEL: &str = r#"
+supply = "ac230"
+[[device]]
+id = "X1"
+kind = "feed"
+load = "K2"
+[[device]]
+id = "K2"
+kind = "relay"
+free = true
+load = "E1"
+[[device]]
+id = "KM"
+kind = "contactor"
+of = "K2"
+[[device]]
+id = "E1"
+kind = "load"
+"#;
+
+#[test]
+fn bind_contacts_renames_moves_the_load_and_layout_keys() {
+    let mut project = pump_with(RELAY_PANEL);
+    project
+        .panel_layout
+        .place("KM", SheetId::Power(0), 1.0, 2.0);
+    let id = bind_contacts(&mut project, "KM", "K2").unwrap();
+    assert_eq!(id, "K2.1");
+    assert_eq!(load_of(&project.panel, "K2.1"), "E1");
+    assert_eq!(load_of(&project.panel, "K2"), "");
+    assert_eq!(project.panel.device("K2.1").unwrap().of, "K2");
+    assert!(project.panel.device("KM").is_none());
+    assert!(project.panel_layout.placed.contains_key("K2.1"));
+    assert!(!project.panel_layout.placed.contains_key("KM"));
+    // Idempotent.
+    assert_eq!(bind_contacts(&mut project, "K2.1", "K2").unwrap(), "K2.1");
+}
+
+#[test]
+fn bind_contacts_takes_the_first_free_number_and_unbinds() {
+    let mut project = pump_with(RELAY_PANEL);
+    project.panel.devices.push(
+        toml::from_str::<Panel>("supply = \"ac230\"\n[[device]]\nid = \"K2.1\"\nkind = \"load\"\n")
+            .unwrap()
+            .devices
+            .remove(0),
+    );
+    assert_eq!(bind_contacts(&mut project, "KM", "K2").unwrap(), "K2.2");
+    assert_eq!(bind_contacts(&mut project, "K2.2", "").unwrap(), "K2.2");
+    assert_eq!(project.panel.device("K2.2").unwrap().of, "");
+}
+
+#[test]
+fn bind_contacts_errors() {
+    let mut project = pump_with(RELAY_PANEL);
+    assert!(bind_contacts(&mut project, "E1", "K2").is_err());
+    assert!(bind_contacts(&mut project, "KM", "NOPE").is_err());
+    assert!(bind_contacts(&mut project, "KM", "KM").is_err());
+}
+
+#[test]
+fn a_relay_cannot_feed_and_a_load_on_it_is_a_warning() {
+    let mut project = pump_with(RELAY_PANEL);
+    let e = project.panel.branch_power("E1", Some("K2")).unwrap_err();
+    assert!(e.contains("катушка реле"), "{e}");
+    let e = project.panel.reconnect_power("E1", Some("K2")).unwrap_err();
+    assert!(e.contains("катушка реле"), "{e}");
+    let report = check_panel(&project, &library());
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|d| d.message.contains("нагрузка подключена к катушке")));
+}
+
+#[test]
+fn migration_moves_the_relay_load_to_the_contacts_once() {
+    let mut project = pump_with(RELAY_PANEL);
+    migrate_relay_loads(&mut project);
+    assert_eq!(load_of(&project.panel, "K2.1"), "E1");
+    assert_eq!(load_of(&project.panel, "K2"), "");
+    let once = toml::to_string(&project.panel).unwrap();
+    migrate_relay_loads(&mut project);
+    assert_eq!(toml::to_string(&project.panel).unwrap(), once);
 }

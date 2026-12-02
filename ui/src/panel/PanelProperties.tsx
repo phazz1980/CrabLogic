@@ -243,6 +243,13 @@ export function PanelProperties({
     const save = (args: Record<string, unknown>, next?: PanelSelection) => {
       api.runCommand("set_panel_device", { id: device.id, ...args }).then(() => onEdited(next), onError);
     };
+    /** A contactor's coil renames the device to <coil>.<n>: select the new id. */
+    const bindCoil = (of: string) => {
+      api.runCommand("set_panel_device", { id: device.id, of }).then((res) => {
+        const id = (res as { id?: string } | null)?.id;
+        onEdited(id && id !== device.id ? { kind: "device", id } : undefined);
+      }, onError);
+    };
     /** A real link: the feeder (or a branch), checked by the panel. */
     const connect = (fedBy: string) => {
       api
@@ -369,7 +376,7 @@ export function PanelProperties({
               value={device.of}
               emptyLabel="своя"
               options={options(otherIds((d) => ["contactor", "relay"].includes(d.kind)))}
-              onCommit={(v) => save({ of: v })}
+              onCommit={bindCoil}
             />
           )}
 
