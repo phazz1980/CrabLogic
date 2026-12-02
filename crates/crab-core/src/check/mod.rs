@@ -47,6 +47,7 @@ pub fn check(logic: &Logic, lib: &Library, layout: Option<&Layout>) -> Report {
     let mut edges = check_links(logic, &defs, &mut report);
     edges.extend(check_vars(logic, &defs, &mut report));
     edges.extend(check_tags(logic, &defs, &mut report));
+    edges.extend(check_order(logic, &mut report));
     check_unconnected_inputs(logic, &defs, &mut report);
     check_retain_fast(logic, &defs, &mut report);
     if let Some(layout) = layout {
@@ -59,6 +60,7 @@ pub fn check(logic: &Logic, lib: &Library, layout: Option<&Layout>) -> Report {
     arrays::check_arrays(logic, &mut report);
     arrays::check_array_blocks(logic, &mut report);
     arrays::check_struct_blocks(logic, &mut report);
+    check_ambiguous_order(logic, &defs, &edges, &mut report);
     order_blocks(logic, &defs, &edges, &mut report);
     if !report.has_errors() {
         check_number_flow(logic, &defs, &mut report);

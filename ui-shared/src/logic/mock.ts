@@ -509,6 +509,39 @@ export function resetMockLogic(): void {
   future = [];
 }
 
+/**
+ * Benchmark: `n` logic blocks (and / or / not, cycled) on sheet 1 in a 10-column grid, each
+ * bool output chained into the next block's first input. Replaces the logic and forgets history.
+ */
+export function mockBench(n: number): void {
+  const kinds = ["and", "or", "not"];
+  const blocks: MockBlock[] = [];
+  const links: { from: string; to: string }[] = [];
+  for (let i = 1; i <= n; i += 1) {
+    const kind = kinds[(i - 1) % kinds.length];
+    const col = (i - 1) % 10;
+    const row = Math.floor((i - 1) / 10);
+    blocks.push({
+      id: `b${i}`,
+      kind,
+      sheet: 1,
+      x: 40 + col * 180,
+      y: 80 + row * 100,
+      params: paramDefaults(kind),
+      constants: {},
+      note: null,
+    });
+    if (i > 1) {
+      const port = kind === "not" ? "in" : "a";
+      links.push({ from: `b${i - 1}.out`, to: `b${i}.${port}` });
+    }
+  }
+  const base = pumpState();
+  state = { ...base, blocks, links, tags: [], vars: [] };
+  history = [];
+  future = [];
+}
+
 export function mockCanUndo(): boolean {
   return history.length > 0;
 }
@@ -718,7 +751,8 @@ export function mockLogicView(): LogicView {
   }
   return {
     sheets: sheetList(state),
-    blocks: state.blocks.map((b) => viewBlock(state, b)),
+    // The mock has no check: the scan goes in the order of the blocks (specs/canvas-rules).
+    blocks: state.blocks.map((b, i) => ({ ...viewBlock(state, b), order: i + 1 })),
     links,
   };
 }

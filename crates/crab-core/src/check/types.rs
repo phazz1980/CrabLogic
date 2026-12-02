@@ -74,6 +74,12 @@ pub enum DiagKind {
     /// The electrical panel (`panel.toml`): designations, bindings to inputs and outputs, loads.
     /// Reported by [`crate::check_panel`], never by the schema check.
     Panel,
+    /// Blocks or wires closer than the canvas allows, or an input no wire can reach
+    /// (`crab_layout::check_geometry`, specs/canvas-rules).
+    Geometry,
+    /// Two blocks share a tag, variable, array or structure (one writing) and only the order of
+    /// lines decides which runs first (specs/canvas-rules).
+    OrderAmbiguous,
 }
 
 impl DiagKind {
@@ -124,6 +130,8 @@ impl DiagKind {
         DiagKind::Array,
         DiagKind::NetworkOff,
         DiagKind::Panel,
+        DiagKind::Geometry,
+        DiagKind::OrderAmbiguous,
     ];
 
     /// Stable machine-readable id, kebab-case.
@@ -175,6 +183,8 @@ impl DiagKind {
             DiagKind::Array => "array",
             DiagKind::NetworkOff => "network-off",
             DiagKind::Panel => "panel",
+            DiagKind::Geometry => "geometry",
+            DiagKind::OrderAmbiguous => "order-ambiguous",
         }
     }
 }

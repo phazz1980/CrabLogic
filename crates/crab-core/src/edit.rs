@@ -195,7 +195,7 @@ impl Project {
             match existing {
                 None => {
                     let wpos = BlockPos {
-                        y: pos.y + 90.0,
+                        y: pos.y + 90,
                         ..pos
                     };
                     self.add_block(lib, "wifi", wpos)?;
@@ -454,20 +454,20 @@ impl Project {
             .values()
             .filter(|p| p.sheet == sheet)
             .collect();
-        let bottom = on_sheet.iter().map(|p| p.y).fold(-120.0_f32, f32::max);
+        let bottom = on_sheet.iter().map(|p| p.y).fold(-120, i32::max);
         let row: Vec<&&BlockPos> = on_sheet.iter().filter(|p| p.y == bottom).collect();
-        let right = row.iter().map(|p| p.x).fold(-140.0_f32, f32::max);
-        if right + 140.0 < 1000.0 && !row.is_empty() {
+        let right = row.iter().map(|p| p.x).fold(-140, i32::max);
+        if right + 140 < 1000 && !row.is_empty() {
             BlockPos {
                 sheet,
-                x: right + 140.0,
+                x: right + 140,
                 y: bottom,
             }
         } else {
             BlockPos {
                 sheet,
-                x: 40.0,
-                y: bottom + 120.0,
+                x: 40,
+                y: bottom + 120,
             }
         }
     }
@@ -534,6 +534,7 @@ impl Project {
                 .links
                 .retain(|l| l.from.block != id && l.to.block != id);
         }
+        self.logic.order.retain(|o| o.after != id && o.before != id);
         self.layout.blocks.remove(id);
         let prefix = format!("{id}.");
         self.layout.wires.retain(|k, _| !k.starts_with(&prefix));
@@ -579,6 +580,13 @@ impl Project {
             for end in [&mut link.from, &mut link.to] {
                 if end.block == old {
                     end.block = new.to_owned();
+                }
+            }
+        }
+        for o in &mut self.logic.order {
+            for end in [&mut o.after, &mut o.before] {
+                if end == old {
+                    *end = new.to_owned();
                 }
             }
         }
@@ -1184,7 +1192,7 @@ pub struct Fragment {
     pub links: Vec<Link>,
     /// Offsets from the top-left corner of the copied group, by block id.
     #[serde(default)]
-    pub offsets: std::collections::BTreeMap<String, (f32, f32)>,
+    pub offsets: std::collections::BTreeMap<String, (i32, i32)>,
 }
 
 impl Fragment {
@@ -1237,8 +1245,8 @@ impl Project {
             .iter()
             .filter_map(|b| Some((b.id.as_str(), *self.layout.blocks.get(&b.id)?)))
             .collect();
-        let min_x = pos.iter().map(|p| p.1.x).fold(f32::INFINITY, f32::min);
-        let min_y = pos.iter().map(|p| p.1.y).fold(f32::INFINITY, f32::min);
+        let min_x = pos.iter().map(|p| p.1.x).min().unwrap_or(0);
+        let min_y = pos.iter().map(|p| p.1.y).min().unwrap_or(0);
         let offsets = pos
             .iter()
             .map(|(id, p)| ((*id).to_owned(), (p.x - min_x, p.y - min_y)))
@@ -1379,8 +1387,8 @@ mod tests {
 
     const POS: BlockPos = BlockPos {
         sheet: 1,
-        x: 0.0,
-        y: 0.0,
+        x: 0,
+        y: 0,
     };
 
     #[test]
@@ -1793,7 +1801,7 @@ group = \"Тест\"
         let mut p = project();
         let a = p.add_block(&lib, "src", POS).unwrap();
         let b = p
-            .add_block(&lib, "sink", BlockPos { x: 100.0, ..POS })
+            .add_block(&lib, "sink", BlockPos { x: 100, ..POS })
             .unwrap();
         p.connect(&lib, PortRef::new(&a, "out"), PortRef::new(&b, "in"))
             .unwrap();
@@ -1804,13 +1812,13 @@ group = \"Тест\"
 
         let at = BlockPos {
             sheet: 2,
-            x: 40.0,
-            y: 60.0,
+            x: 40,
+            y: 60,
         };
         let ids = p.paste_fragment(&lib, &frag, at).unwrap();
         assert_eq!(ids, ["src_2", "sink_2"]);
         assert_eq!(p.logic.links.len(), 2);
-        assert_eq!(p.layout.blocks["sink_2"].x, 140.0);
+        assert_eq!(p.layout.blocks["sink_2"].x, 140);
         assert_eq!(p.layout.blocks["sink_2"].sheet, 2);
 
         // Into another project, keeping ids.

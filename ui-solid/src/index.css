@@ -1,0 +1,146 @@
+@import "tailwindcss";
+@import "@dschz/solid-flow/style.css";
+
+/* Values of the Material roles and shadcn variables are written by src/theme/apply.ts. */
+
+@theme inline {
+  --font-sans: "Roboto", system-ui, "Segoe UI", sans-serif;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-inverse-surface: var(--inverse-surface);
+  --color-inverse-on-surface: var(--inverse-on-surface);
+
+  --color-type-bool: var(--type-bool);
+  --color-type-int: var(--type-int);
+  --color-type-float: var(--type-float);
+  --color-type-string: var(--type-string);
+
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 12px;
+
+  --shadow-md: 0 1px 2px rgb(0 0 0 / 0.08), 0 4px 12px rgb(0 0 0 / 0.08);
+}
+
+/* Fallback values until apply.ts runs (light mode, Material blue). */
+:root {
+  --background: #fdfbff;
+  --foreground: #1b1b1f;
+  --card: #f3edf7;
+  --card-foreground: #1b1b1f;
+  --primary: #3b5bc9;
+  --primary-foreground: #ffffff;
+  --secondary: #dde1ff;
+  --secondary-foreground: #141b41;
+  --muted: #e6e0ec;
+  --muted-foreground: #47464f;
+  --accent: #dde1ff;
+  --accent-foreground: #141b41;
+  --border: #c8c5d0;
+  --input: #78767f;
+  --ring: #3b5bc9;
+  --destructive: #b3261e;
+  --destructive-foreground: #ffffff;
+  --inverse-surface: #1b1b1f;
+  --inverse-on-surface: #fdfbff;
+  --type-bool: var(--signal-bool);
+  --type-int: var(--signal-int);
+  --type-float: var(--signal-float);
+  --type-string: var(--signal-string);
+  --signal-bool: #000000;
+  --signal-int: #0000ff;
+  --signal-float: #7f3f3f;
+  --signal-string: #8000a0;
+  --md-warning: #b26a00;
+}
+
+html.dark {
+  --md-warning: #ffb951;
+  --signal-bool: #e1e1e1;
+  --signal-int: #6088ff;
+  --signal-float: #c47878;
+  --signal-string: #c882e6;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  /* The app fills the window; hidden tooltips at the edges must not make it scroll. */
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  color: var(--foreground);
+  background-color: var(--background);
+  /* Slightly lighter, primary-tinted top fading to the plain surface. */
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--md-primary-container) 30%, var(--md-surface)) 0%,
+    var(--md-surface) 60%
+  );
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* Text fields and the project tree may still be selected or edited. */
+input,
+textarea {
+  user-select: text;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--md-outline) 40%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* A fast-flipping bool link of the simulation: a dash running from the source to the target. */
+.react-flow__edge-path.sim-edge-flow {
+  stroke-dasharray: 6 4;
+  animation: sim-edge-flow 0.6s linear infinite;
+}
+
+@keyframes sim-edge-flow {
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__edge-path.sim-edge-flow {
+    animation: none;
+  }
+}

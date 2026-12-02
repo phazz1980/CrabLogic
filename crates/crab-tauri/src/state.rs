@@ -325,15 +325,7 @@ impl AppState {
                     x,
                     y,
                 } => p
-                    .add_struct_block(
-                        kind,
-                        name,
-                        crab_core::BlockPos {
-                            sheet: *sheet,
-                            x: *x,
-                            y: *y,
-                        },
-                    )
+                    .add_struct_block(kind, name, crab_core::BlockPos::from_f32(*sheet, *x, *y))
                     .map(|id| added = Some(id)),
             };
             done.map_err(|e| e.to_string())

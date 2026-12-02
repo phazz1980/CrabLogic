@@ -1,0 +1,13 @@
+[[block]]
+id = "a"
+type = "timer_on"
+time = "1s"
+
+[[block]]
+id = "b"
+type = "timer_on"
+time = "1s"
+
+[[link]]
+from = "a.out"
+to = "b.in"

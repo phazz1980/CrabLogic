@@ -1496,19 +1496,19 @@ fn add_to_schema(app: &mut EditorApp, kind: &str) {
 /// Position below the lowest block of the active sheet.
 pub fn free_spot(app: &EditorApp) -> BlockPos {
     let sheet = app.sheet;
-    let bottom = app.doc.as_ref().map_or(0.0, |d| {
+    let bottom = app.doc.as_ref().map_or(0, |d| {
         d.project
             .layout
             .blocks
             .values()
             .filter(|p| p.sheet == sheet)
-            .map(|p| p.y + 80.0)
-            .fold(0.0_f32, f32::max)
+            .map(|p| p.y + 80)
+            .fold(0, i32::max)
     });
     BlockPos {
         sheet,
-        x: 40.0,
-        y: bottom + 20.0,
+        x: 40,
+        y: bottom + 20,
     }
 }
 

@@ -1,0 +1,6 @@
+[project]
+name = "crooked"
+description = "Два блока друг на друге: проверка геометрии холста"
+
+[board]
+fqbn = "esp32:esp32:esp32"

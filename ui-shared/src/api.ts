@@ -343,6 +343,10 @@ export interface ViewBlock {
   note: string | null;
   /** Id of the tag (board input or output) this block shows, for a tag and its copies. */
   tag?: string | null;
+  /** Place in the scan, from 1; 0 while the check has errors (specs/canvas-rules). */
+  order?: number;
+  /** `bg` for a block of a background sheet. */
+  task?: "bg" | null;
 }
 
 export interface ViewLink {
@@ -359,6 +363,32 @@ export interface LogicView {
   links: ViewLink[];
   /** Links to widgets of the web page or of the screens: marks at the port, not blocks. */
   page_refs?: PageRef[];
+  /** Wires laid by `crab-layout`, in sheet coordinates (`view.rs`, `ViewRoute`). */
+  routes?: ViewRoute[];
+  /** «Выполнить после» links, drawn dashed. */
+  order_links?: OrderLink[];
+}
+
+export type RoutePoint = [number, number];
+
+/** The wires of one output (`view.rs`, `ViewRoute`). */
+export interface ViewRoute {
+  /** `block.port` of the output. */
+  from: string;
+  sheet: number;
+  segments: [RoutePoint, RoutePoint][];
+  /** Where a branch leaves the trunk: a dot. */
+  junctions: RoutePoint[];
+  /** Inputs no wire reaches with the clearances kept (`block.port`). */
+  broken: string[];
+  /** The wire of each routed input, corner to corner. */
+  branches: { to: string; points: RoutePoint[] }[];
+}
+
+/** Block `after` runs after block `before` though no link joins them. */
+export interface OrderLink {
+  after: string;
+  before: string;
 }
 
 /** One end of a link to a page widget, seen from the block on the sheet (`view.rs`, `PageRef`). */

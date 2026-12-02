@@ -20,8 +20,8 @@ fn setup() -> (Library, Project) {
 fn pos() -> BlockPos {
     BlockPos {
         sheet: 1,
-        x: 100.0,
-        y: 100.0,
+        x: 100,
+        y: 100,
     }
 }
 

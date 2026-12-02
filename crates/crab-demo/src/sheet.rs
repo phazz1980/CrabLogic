@@ -136,7 +136,7 @@ pub fn show(
         }
         let (x, y) = at.map_or(
             (40.0 + 180.0 * (n % 5) as f32, 40.0 + 90.0 * (n / 5) as f32),
-            |p| (p.x, p.y),
+            |p| (p.x as f32, p.y as f32),
         );
         let ins: Vec<&str> = def
             .def

@@ -28,3 +28,6 @@
 
 # npm workspace (ui, ui-shared)
 node_modules/
+
+# Plan execution ledgers (superpowers)
+.superpowers/

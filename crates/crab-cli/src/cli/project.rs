@@ -155,6 +155,8 @@ pub(crate) fn run_check(project_dir: &Path, library: Option<&Path>) -> ExitCode 
     // are reported here so the documentation can be trusted.
     let panel = crab_core::check_panel(&project, &lib);
     print_diagnostics(&panel.diagnostics);
+    // Clearances on the canvas (specs/canvas-rules): warnings only.
+    print_diagnostics(&crab_layout::check_geometry(&project, &lib));
 
     let errors = report.errors().count() + panel.errors().count();
     if errors > 0 {

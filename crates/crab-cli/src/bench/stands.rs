@@ -413,13 +413,13 @@ impl Builder {
             ..Default::default()
         };
         self.project.logic.blocks.push(block);
-        let at = self.project.layout.blocks.len() as f32 * 10.0;
+        let at = self.project.layout.blocks.len() as i32 * 10;
         self.project.layout.blocks.insert(
             id.to_owned(),
             BlockPos {
                 sheet: self.sheet,
                 x: at,
-                y: 0.0,
+                y: 0,
             },
         );
     }

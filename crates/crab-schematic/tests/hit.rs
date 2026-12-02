@@ -167,7 +167,9 @@ fn shift_takes_a_free_text_even_over_a_symbol() {
         .iter()
         .enumerate()
         .find(|(_, s)| {
-            s.items.iter().any(|i| matches!(&i.kind, ItemKind::Label { key } if *key == crab_core::text_key(id)))
+            s.items.iter().any(
+                |i| matches!(&i.kind, ItemKind::Label { key } if *key == crab_core::text_key(id)),
+            )
         })
         .expect("the text is an item of its sheet");
     let item = s
@@ -178,5 +180,8 @@ fn shift_takes_a_free_text_even_over_a_symbol() {
     let r = item_bounds(s, item).unwrap();
     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
     let hit = hit_at(&doc, index, &project.panel, cx, cy, 1.0, true);
-    assert!(matches!(hit, Some(Hit::Text { id: got }) if got == id), "{hit:?}");
+    assert!(
+        matches!(hit, Some(Hit::Text { id: got }) if got == id),
+        "{hit:?}"
+    );
 }

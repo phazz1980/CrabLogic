@@ -8,6 +8,7 @@ edition.workspace = true
 crab-codegen = { path = "../crab-codegen" }
 crab-build = { path = "../crab-build" }
 crab-core = { path = "../crab-core" }
+crab-layout = { path = "../crab-layout" }
 crab-pdf = { path = "../crab-pdf" }
 crab-schematic = { path = "../crab-schematic" }
 crab-debug = { path = "../crab-debug", features = ["serial"] }

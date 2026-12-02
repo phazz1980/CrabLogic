@@ -15,15 +15,15 @@ use std::process::{Command, Stdio};
 use crab_core::project::BOARDS_PDF;
 use crab_core::vars::{VAR_GET, VAR_SET};
 use crab_core::{
-    Block, BlockDef, Library, LocalValues, ParamShow, ParamValue, PortDef, Project, SignalType,
+    Block, BlockDef, Library, LocalValues, ParamShow, ParamValue, Project, SignalType,
 };
 
-// Geometry in canvas units, the same as in the editor.
-const HEAD_H: f32 = 16.0;
-const ROW_H: f32 = 14.0;
-const TAG_H: f32 = 18.0;
+// Geometry in canvas units: the one rule of `crab-layout` (specs/canvas-rules).
+const HEAD_H: f32 = crab_layout::HEAD_H as f32;
+const ROW_H: f32 = crab_layout::ROW_H as f32;
+/// Length of the stubs of a link no wire reaches.
+const STUB: f32 = 24.0;
 const PORT_R: f32 = 3.0;
-const GRID: f32 = 20.0;
 const SHEET_HEADER: f32 = 40.0;
 const SHEET_MIN_BODY: f32 = 300.0;
 const SHEET_MIN_W: f32 = 1200.0;
@@ -121,6 +121,14 @@ pub fn source(project: &Project, lib: &Library) -> String {
     let title = &project.config.project.name;
     let logic = &project.logic;
     let layout = &project.layout;
+    // Wires as `crab-layout` lays them, by the input they feed (one canvas, see SHEET_STRIDE).
+    let routes = crab_layout::route(&crab_layout::world(project, lib));
+    let wires: std::collections::BTreeMap<&crab_core::PortRef, &Vec<(i32, i32)>> = routes
+        .nets
+        .iter()
+        .flat_map(|n| &n.branches)
+        .map(|b| (&b.to, &b.points))
+        .collect();
 
     let mut sheets: BTreeSet<u32> = layout.blocks.values().map(|p| p.sheet).collect();
     sheets.extend(layout.sheets.iter().map(|s| s.number));
@@ -139,8 +147,8 @@ pub fn source(project: &Project, lib: &Library) -> String {
                 def,
                 sheet: pos.sheet,
                 rect: Bounds {
-                    x: pos.x,
-                    y: pos.y,
+                    x: pos.x as f32,
+                    y: pos.y as f32,
                     w,
                     h,
                 },
@@ -223,6 +231,9 @@ pub fn source(project: &Project, lib: &Library) -> String {
             ..b
         };
         // Wires first, so blocks cover their ends.
+        let sheet_x = i32::try_from(sheet.saturating_sub(1))
+            .unwrap_or(0)
+            .saturating_mul(crab_layout::SHEET_STRIDE);
         for link in &logic.links {
             let (Some(from), Some(to)) = (
                 by_id.get(link.from.block.as_str()),
@@ -245,7 +256,37 @@ pub fn source(project: &Project, lib: &Library) -> String {
                 .def
                 .and_then(|d| d.outputs.iter().find(|p| p.name == link.from.port))
                 .map_or(SignalType::Bool, |p| p.ty);
-            c.line(&route(a, b, GRID * 0.5), 1.0, signal_color(ty));
+            match wires.get(&link.to) {
+                Some(points) => {
+                    let pts: Vec<(f32, f32)> = points
+                        .iter()
+                        .map(|&(x, y)| ((x - sheet_x) as f32, y as f32 + SHEET_HEADER))
+                        .collect();
+                    c.line(&pts, 1.0, signal_color(ty));
+                }
+                // No wire keeps the clearances: two stubs named after the other end.
+                None => {
+                    let color = signal_color(ty);
+                    c.line(&[a, (a.0 + STUB, a.1)], 1.0, color);
+                    c.line(&[(b.0 - STUB, b.1), b], 1.0, color);
+                    c.text(
+                        a.0 + STUB + 2.0,
+                        a.1 - 4.0,
+                        &link.to.to_string(),
+                        7.0,
+                        Align::Left,
+                        WEAK,
+                    );
+                    c.text(
+                        b.0 - STUB - 2.0,
+                        b.1 - 4.0,
+                        &link.from.to_string(),
+                        7.0,
+                        Align::Right,
+                        WEAK,
+                    );
+                }
+            }
         }
         for item in &on_sheet {
             let fed = |port: &str| {
@@ -487,11 +528,6 @@ fn kind_of(item: &Item) -> Kind {
     }
 }
 
-/// Approximate text width, as in the editor.
-fn text_w(text: &str, size: f32) -> f32 {
-    text.chars().count() as f32 * size * 0.58
-}
-
 fn label(block: &Block, def: Option<&BlockDef>) -> String {
     if let Some(var) = block.var_name() {
         return var.to_owned();
@@ -504,35 +540,8 @@ fn label(block: &Block, def: Option<&BlockDef>) -> String {
 
 /// Block size in canvas units; must match the editor so coordinates line up.
 fn size(block: &Block, def: Option<&BlockDef>) -> (f32, f32) {
-    let text = label(block, def);
-    match block.kind.as_str() {
-        VAR_GET | VAR_SET => {
-            let en = block.kind == VAR_SET && def.is_some_and(|d| d.inputs.len() > 1);
-            (
-                text_w(&text, 11.0) + 18.0,
-                if en { TAG_H * 2.0 } else { TAG_H },
-            )
-        }
-        _ => {
-            let (ins, outs): (Vec<&PortDef>, Vec<&PortDef>) =
-                def.map_or_else(Default::default, |d| {
-                    (
-                        d.active_inputs(&block.params).collect(),
-                        d.active_outputs(&block.params).collect(),
-                    )
-                });
-            let rows = ins.len().max(outs.len()).max(1);
-            let longest = |ports: &[&PortDef]| {
-                ports
-                    .iter()
-                    .map(|p| text_w(p.title(), 9.5))
-                    .fold(0.0, f32::max)
-            };
-            let ports_w = longest(&ins) + longest(&outs) + 22.0;
-            let w = (text_w(&text, 11.0) + 16.0).max(ports_w).max(64.0);
-            ((w / 4.0).ceil() * 4.0, HEAD_H + rows as f32 * ROW_H + 4.0)
-        }
-    }
+    let (w, h) = crab_layout::block_size(block, def);
+    (w as f32, h as f32)
 }
 
 /// Index of a port among the drawn ones of its side.
@@ -563,28 +572,6 @@ fn port_pos(r: Bounds, kind: Kind, index: usize, output: bool) -> (f32, f32) {
             (x, r.y + r.h * (0.25 + 0.5 * row))
         }
         Kind::Box => (x, r.y + HEAD_H + ROW_H * (index as f32 + 0.5)),
-    }
-}
-
-/// Orthogonal route from an output to an input, as in the editor.
-fn route(a: (f32, f32), b: (f32, f32), step: f32) -> Vec<(f32, f32)> {
-    if b.0 - a.0 >= 2.0 * step {
-        let mx = (a.0 + b.0) * 0.5;
-        vec![a, (mx, a.1), (mx, b.1), b]
-    } else {
-        let my = if (b.1 - a.1).abs() > 3.0 * step {
-            (a.1 + b.1) * 0.5
-        } else {
-            a.1.max(b.1) + 2.5 * step
-        };
-        vec![
-            a,
-            (a.0 + step, a.1),
-            (a.0 + step, my),
-            (b.0 - step, my),
-            (b.0 - step, b.1),
-            b,
-        ]
     }
 }
 
@@ -782,6 +769,40 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (lib, _) = Library::load(root.join("library")).unwrap();
         (Project::load(root.join("examples/pump")).unwrap(), lib)
+    }
+
+    /// The wires of the PDF are the ones `crab-layout` lays, point for point (specs/canvas-rules).
+    #[test]
+    fn wires_are_the_routed_ones() {
+        let (project, lib) = pump();
+        let src = source(&project, &lib);
+        let routes = crab_layout::route(&crab_layout::world(&project, &lib));
+        let mut count = 0;
+        for branch in routes.nets.iter().flat_map(|n| &n.branches) {
+            let mut line = String::new();
+            for (x, y) in &branch.points {
+                let _ = write!(
+                    line,
+                    ", ({:.2}, {:.2})",
+                    *x as f32,
+                    *y as f32 + SHEET_HEADER
+                );
+            }
+            assert!(src.contains(&format!("{line})")), "no wire{line}");
+            count += 1;
+        }
+        assert_eq!(count, project.logic.links.len());
+    }
+
+    /// Blocks have the size the canvas gives them.
+    #[test]
+    fn blocks_have_the_canvas_size() {
+        let (project, lib) = pump();
+        for b in &project.logic.blocks {
+            let def = lib.resolve(&project.logic, b).map(|l| &l.def);
+            let (w, h) = crab_layout::block_size(b, def);
+            assert_eq!(size(b, def), (w as f32, h as f32), "{}", b.id);
+        }
     }
 
     #[test]

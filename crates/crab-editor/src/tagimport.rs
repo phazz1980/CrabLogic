@@ -207,7 +207,7 @@ fn add_topics(app: &mut EditorApp, view: &TagImport) {
         match result {
             Ok(Some(_)) => {
                 added += 1;
-                pos.y += 90.0;
+                pos.y += 90;
             }
             _ => skipped += 1,
         }

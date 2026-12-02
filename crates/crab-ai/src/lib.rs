@@ -112,6 +112,27 @@ pub fn tools() -> Vec<Tool> {
             }, "required": ["id", "x", "y"]}),
         },
         Tool {
+            name: "order_after",
+            description: "«Выполнить после»: блок after выполняется после блока before, хотя                 связи между ними нет (например, оба пишут в один тег). Можно между платами.",
+            input_schema: json!({"type": "object", "properties": {
+                "after": id, "before": id
+            }, "required": ["after", "before"]}),
+        },
+        Tool {
+            name: "order_remove",
+            description: "Убрать связь «выполнить после» между блоками after и before.",
+            input_schema: json!({"type": "object", "properties": {
+                "after": id, "before": id
+            }, "required": ["after", "before"]}),
+        },
+        Tool {
+            name: "untangle_sheet",
+            description: "Разложить блоки платы без наложений: минимальные сдвиги, взаимный порядок                 блоков по x и по y сохраняется. Возвращает число сдвинутых блоков.",
+            input_schema: json!({"type": "object", "properties": {
+                "sheet": {"type": "integer", "description": "номер платы"}
+            }, "required": ["sheet"]}),
+        },
+        Tool {
             name: "rename_block",
             description: "Переименовать блок; связи обновятся.",
             input_schema: json!({"type": "object", "properties": {
@@ -390,8 +411,8 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 let pos = match xy {
                     (Some(x), Some(y)) => BlockPos {
                         sheet,
-                        x: x as f32,
-                        y: y as f32,
+                        x: px(x),
+                        y: px(y),
                     },
                     _ => p.free_position(sheet),
                 };
@@ -404,6 +425,7 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 if p.is_widget(&id) {
                     p.layout.blocks.remove(&id);
                 }
+                crab_layout::place_free(p, &lib, &id);
                 for (name, value) in &params {
                     p.set_param(&lib, &id, name, value.clone())
                         .map_err(|e| e.to_string())?;
@@ -412,6 +434,42 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 Ok(())
             })?;
             Ok(json!({"id": new_id, "check": report(ctx.project(), &lib)}))
+        }
+        "order_after" | "order_remove" => {
+            let link = crab_core::OrderLink {
+                after: s("after")?,
+                before: s("before")?,
+            };
+            let add = name == "order_after";
+            ctx.edit(&mut |p| {
+                if add {
+                    for end in [&link.after, &link.before] {
+                        if p.logic.block(end).is_none() {
+                            return Err(format!("нет блока «{end}»"));
+                        }
+                    }
+                    if !p.logic.order.contains(&link) {
+                        p.logic.order.push(link.clone());
+                    }
+                } else {
+                    p.logic.order.retain(|o| *o != link);
+                }
+                Ok(())
+            })?;
+            Ok(ok(ctx, &lib))
+        }
+        "untangle_sheet" => {
+            let sheet = args
+                .get("sheet")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("нужен номер платы sheet")?;
+            let mut moved = 0;
+            ctx.edit(&mut |p| {
+                moved = crab_layout::untangle_sheet(p, &lib, sheet);
+                Ok(())
+            })?;
+            Ok(json!({"moved": moved, "check": report(ctx.project(), &lib)}))
         }
         "remove_block" => {
             let id = s("id")?;
@@ -423,14 +481,14 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
         }
         "move_block" => {
             let id = s("id")?;
-            let x = args
+            let x = px(args
                 .get("x")
                 .and_then(Value::as_f64)
-                .ok_or("нужен числовой x")? as f32;
-            let y = args
+                .ok_or("нужен числовой x")?);
+            let y = px(args
                 .get("y")
                 .and_then(Value::as_f64)
-                .ok_or("нужен числовой y")? as f32;
+                .ok_or("нужен числовой y")?);
             let sheet = args.get("sheet").and_then(Value::as_u64).map(|n| n as u32);
             ctx.edit(&mut |p| {
                 if !p.logic.blocks.iter().any(|b| b.id == id) {
@@ -445,6 +503,7 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                         y,
                     },
                 );
+                crab_layout::place_free(p, &lib, &id);
                 Ok(())
             })?;
             Ok(ok(ctx, &lib))
@@ -715,8 +774,8 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 let pos = match xy {
                     (Some(x), Some(y)) => BlockPos {
                         sheet,
-                        x: x as f32,
-                        y: y as f32,
+                        x: px(x),
+                        y: px(y),
                     },
                     _ => p.free_position(sheet),
                 };
@@ -760,14 +819,14 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 .get("sheet")
                 .and_then(Value::as_u64)
                 .ok_or("нужен целый номер платы sheet")? as u32;
-            let x = args
+            let x = px(args
                 .get("x")
                 .and_then(Value::as_f64)
-                .ok_or("нужен числовой x")? as f32;
-            let y = args
+                .ok_or("нужен числовой x")?);
+            let y = px(args
                 .get("y")
                 .and_then(Value::as_f64)
-                .ok_or("нужен числовой y")? as f32;
+                .ok_or("нужен числовой y")?);
             let mut placed = String::new();
             ctx.edit(&mut |p| {
                 if p.logic.block(&id).is_none() {
@@ -1059,7 +1118,9 @@ pub fn report(project: &Project, lib: &Library) -> Value {
         Ok(store) => project.with_local(lib, &store),
         Err(_) => project.clone(),
     };
-    let r = crab_codegen::check_project(project, lib);
+    let mut r = crab_codegen::check_project(project, lib);
+    r.diagnostics
+        .extend(crab_layout::check_geometry(project, lib));
     let list = |sev: Severity| -> Vec<Value> {
         r.diagnostics
             .iter()
@@ -1235,4 +1296,10 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// A coordinate given by a command (JSON number) as whole pixels on the sheet.
+#[allow(clippy::cast_possible_truncation)]
+fn px(v: f64) -> i32 {
+    v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }

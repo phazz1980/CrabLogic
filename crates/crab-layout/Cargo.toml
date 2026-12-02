@@ -1,0 +1,14 @@
+[package]
+name = "crab-layout"
+description = "Geometry of the logic sheets: block sizes, one canvas, wire routing, clearances (specs/canvas-rules)"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+# rlib for the Rust crates, cdylib for the browser canvas (src/wasm.rs).
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+crab-core = { path = "../crab-core" }
+serde.workspace = true
+serde_json.workspace = true

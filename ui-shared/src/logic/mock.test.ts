@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   blockSize,
+  mockBench,
   mockBlockInfo,
   mockCanUndo,
   mockCommand,
@@ -85,6 +86,30 @@ describe("mock sheets", () => {
     expect(mockLogicView().blocks.some((b) => b.id === "pump")).toBe(false);
     mockUndo();
     expect(mockLogicView().blocks.some((b) => b.id === "pump")).toBe(true);
+    resetMockLogic();
+  });
+});
+
+describe("mock benchmark", () => {
+  it("builds 200 blocks on sheet 1 with valid, unique links", () => {
+    mockBench(200);
+    const view = mockLogicView();
+    expect(view.blocks.filter((b) => b.sheet === 1)).toHaveLength(200);
+    expect(view.blocks.every((b) => b.sheet === 1)).toBe(true);
+    expect(view.links.length).toBeGreaterThanOrEqual(150);
+
+    const blockIds = new Set(view.blocks.map((b) => b.id));
+    const inputs = new Set<string>();
+    for (const link of view.links) {
+      const [fromId, fromPort] = link.from.split(".");
+      const [toId, toPort] = link.to.split(".");
+      expect(blockIds.has(fromId)).toBe(true);
+      expect(blockIds.has(toId)).toBe(true);
+      expect(view.blocks.find((b) => b.id === fromId)?.outputs.some((p) => p.name === fromPort)).toBe(true);
+      expect(view.blocks.find((b) => b.id === toId)?.inputs.some((p) => p.name === toPort)).toBe(true);
+      expect(inputs.has(link.to)).toBe(false);
+      inputs.add(link.to);
+    }
     resetMockLogic();
   });
 });

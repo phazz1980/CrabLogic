@@ -74,3 +74,26 @@ fn the_nearest_link_under_the_pointer_is_chosen() {
         Some("d.in")
     );
 }
+
+/// The editor draws the wires `crab-layout` lays, in sheet coordinates (specs/canvas-rules).
+#[test]
+fn wires_are_the_routed_ones() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (lib, _) = crab_core::Library::load(root.join("library")).unwrap();
+    let mut p = crab_core::Project::load(root.join("examples/pump")).unwrap();
+    // On sheet 2 the points stay in the sheet's own coordinates.
+    for pos in p.layout.blocks.values_mut() {
+        pos.sheet = 2;
+    }
+    let wires = laid_wires(&p, &lib);
+    let routes = crab_layout::route(&crab_layout::world(&p, &lib));
+    assert_eq!(wires.len(), p.logic.links.len());
+    for b in routes.nets.iter().flat_map(|n| &n.branches) {
+        let local: Vec<(i32, i32)> = b
+            .points
+            .iter()
+            .map(|&(x, y)| (x - crab_layout::SHEET_STRIDE, y))
+            .collect();
+        assert_eq!(wires[&b.to].0, local);
+    }
+}

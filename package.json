@@ -1,1 +1,9 @@
-{"name":"crablogic-ui-workspace","private":true,"workspaces":["ui","ui-shared"]}
+{
+  "name": "crablogic-ui-workspace",
+  "private": true,
+  "workspaces": [
+    "ui",
+    "ui-shared",
+    "ui-solid"
+  ]
+}

@@ -234,8 +234,8 @@ fn a_structure_on_two_sheets_is_refused() {
             id.into(),
             crab_core::BlockPos {
                 sheet,
-                x: 40.0,
-                y: 40.0,
+                x: 40,
+                y: 40,
             },
         );
     }

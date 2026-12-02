@@ -1,0 +1,28 @@
+{
+  "name": "crab-ui-solid",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "solid-js": "^2.0.3",
+    "@solidjs/web": "^2.0.3",
+    "@dschz/solid-flow": "^1.0.1",
+    "@kobalte/core": "^2.0.0",
+    "@crab/shared": "*",
+    "@tauri-apps/api": "^2.12.5",
+    "@fontsource/roboto": "^5.3.0"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "^3.0.1",
+    "vite": "^8.4.0",
+    "tailwindcss": "^4.3.5",
+    "@tailwindcss/vite": "^4.3.5",
+    "typescript": "~5.9",
+    "vitest": "^5.1.2"
+  }
+}

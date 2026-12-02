@@ -31,6 +31,16 @@ pub struct Logic {
     /// Execution settings for logical sheets; coordinates remain in `layout.toml`.
     #[serde(rename = "sheet", default, skip_serializing_if = "Vec::is_empty")]
     pub sheets: Vec<SheetExecution>,
+    /// «Выполнить после»: order between blocks that no link sets (specs/canvas-rules).
+    #[serde(rename = "order", default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<OrderLink>,
+}
+
+/// Block `after` runs after block `before` in the scan, though no link joins them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderLink {
+    pub after: String,
+    pub before: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
