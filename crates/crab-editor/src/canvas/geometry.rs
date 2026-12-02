@@ -46,11 +46,6 @@ pub(super) enum Kind {
     },
 }
 
-/// Approximate text width; exact layout is not needed for box sizing.
-pub(super) fn text_w(text: &str, size: f32) -> f32 {
-    text.chars().count() as f32 * size * 0.58
-}
-
 pub(super) fn label(block: &Block, def: Option<&BlockDef>) -> String {
     if let Some(var) = block.var_name() {
         return var.to_owned();
@@ -92,36 +87,12 @@ pub(super) fn kind_of(block: &Block, def: Option<&BlockDef>) -> Kind {
     }
 }
 
-/// Size of a block in world units.
+/// Size of a block in world units: the shared rule of `crab-layout`, the same in every
+/// language of the editor (a longer translated caption is cut with «…»).
+#[allow(clippy::cast_precision_loss)]
 pub(super) fn size(block: &Block, def: Option<&BlockDef>) -> Vec2 {
-    let text = label(block, def);
-    match kind_of(block, def) {
-        Kind::Tag { en, .. } => Vec2::new(
-            ((text_w(&text, 11.0) + 18.0) / GRID).ceil() * GRID,
-            if en { TAG_H * 2.0 } else { TAG_H },
-        ),
-        Kind::Box => {
-            let (ins, outs) = def.map_or((Vec::new(), Vec::new()), |d| {
-                (
-                    d.active_inputs(&block.params).collect(),
-                    d.active_outputs(&block.params).collect(),
-                )
-            });
-            let rows = ins.len().max(outs.len()).max(1);
-            let longest = |ports: &[&PortDef]| {
-                ports
-                    .iter()
-                    .map(|p| text_w(crate::i18n::tr(p.title()), 9.5))
-                    .fold(0.0, f32::max)
-            };
-            let ports_w = longest(&ins) + longest(&outs) + 22.0;
-            let w = (text_w(&text, 11.0) + 16.0).max(ports_w).max(64.0);
-            Vec2::new(
-                (w / GRID).ceil() * GRID,
-                HEAD_H + rows as f32 * ROW_H + 10.0,
-            )
-        }
-    }
+    let (w, h) = crab_layout::block_size(block, def);
+    Vec2::new(w as f32, h as f32)
 }
 
 /// Whether a variable block already has a link on either side. A block of a variable
@@ -289,7 +260,7 @@ pub(super) fn bands(app: &EditorApp, sizes: &HashMap<&str, Vec2>, grow: bool) ->
                 .filter(|(id, p)| {
                     p.sheet == sheet && (grow || app.canvas.moving.as_deref() != Some(id))
                 })
-                .map(|(id, p)| p.y + sizes.get(id.as_str()).map_or(0.0, |s| s.y))
+                .map(|(id, p)| p.xy_f32().1 + sizes.get(id.as_str()).map_or(0.0, |s| s.y))
                 .fold(0.0, f32::max);
             let collapsed = app.canvas.collapsed.contains(&sheet);
             let band = Band {
@@ -306,4 +277,53 @@ pub(super) fn bands(app: &EditorApp, sizes: &HashMap<&str, Vec2>, grow: bool) ->
             band
         })
         .collect()
+}
+
+/// Wires `crab-layout` lays for the project, by the input they feed, in coordinates of their
+/// sheet, and whether the wire starts on the trunk (a junction) rather than at the output.
+/// Laid again only when the logic or the layout changed since the last frame.
+pub(super) type LaidWire = (Vec<(i32, i32)>, bool);
+
+pub(super) fn laid_wires(
+    project: &crab_core::Project,
+    lib: &crab_core::Library,
+) -> std::sync::Arc<HashMap<crab_core::PortRef, LaidWire>> {
+    type Cache = Option<(
+        crab_core::Logic,
+        crab_core::Layout,
+        std::sync::Arc<HashMap<crab_core::PortRef, LaidWire>>,
+    )>;
+    thread_local! {
+        static CACHE: std::cell::RefCell<Cache> = const { std::cell::RefCell::new(None) };
+    }
+    CACHE.with_borrow_mut(|cache| {
+        if let Some((logic, layout, wires)) = cache {
+            if *logic == project.logic && *layout == project.layout {
+                return wires.clone();
+            }
+        }
+        let world = crab_layout::world(project, lib);
+        let routes = crab_layout::route(&world);
+        let mut wires = HashMap::new();
+        for net in &routes.nets {
+            let Some(sheet) = world
+                .nets
+                .get(net.net)
+                .and_then(|n| world.block(&n.from.block))
+            else {
+                continue;
+            };
+            let dx = i32::try_from(sheet.sheet.saturating_sub(1))
+                .unwrap_or(0)
+                .saturating_mul(crab_layout::SHEET_STRIDE);
+            for b in &net.branches {
+                let from_trunk = b.points.first().is_some_and(|p| net.junctions.contains(p));
+                let points = b.points.iter().map(|&(x, y)| (x - dx, y)).collect();
+                wires.insert(b.to.clone(), (points, from_trunk));
+            }
+        }
+        let wires = std::sync::Arc::new(wires);
+        *cache = Some((project.logic.clone(), project.layout.clone(), wires.clone()));
+        wires
+    })
 }

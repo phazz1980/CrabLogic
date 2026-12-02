@@ -87,15 +87,59 @@ impl Layout {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Place of a block: whole pixels, so a saved project opens pixel for pixel (specs/canvas-rules).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockPos {
     /// Number of the sheet (board) the block is drawn on, starting from 1.
     #[serde(default = "first_sheet")]
     pub sheet: u32,
-    pub x: f32,
-    pub y: f32,
+    #[serde(deserialize_with = "whole_px")]
+    pub x: i32,
+    #[serde(deserialize_with = "whole_px")]
+    pub y: i32,
 }
 
 fn first_sheet() -> u32 {
     1
+}
+
+impl BlockPos {
+    /// A place from drawing coordinates, rounded to whole pixels.
+    pub fn from_f32(sheet: u32, x: f32, y: f32) -> Self {
+        Self {
+            sheet,
+            x: round_px(x),
+            y: round_px(y),
+        }
+    }
+
+    /// The place as drawing coordinates.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn xy_f32(&self) -> (f32, f32) {
+        (self.x as f32, self.y as f32)
+    }
+}
+
+/// A drawing coordinate as whole pixels (half away from zero).
+#[allow(clippy::cast_possible_truncation)]
+fn round_px(v: f32) -> i32 {
+    v.round().clamp(-1.0e9, 1.0e9) as i32
+}
+
+/// A coordinate written as an integer, or as a float by older versions (rounded half away
+/// from zero).
+fn whole_px<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Px {
+        Int(i64),
+        Float(f64),
+    }
+    let v = match Px::deserialize(d)? {
+        Px::Int(v) => v,
+        // The value is a coordinate on the sheet, far below the i64 range.
+        #[allow(clippy::cast_possible_truncation)]
+        Px::Float(v) => v.round() as i64,
+    };
+    i32::try_from(v).map_err(|_| serde::de::Error::custom(format!("координата {v} вне диапазона")))
 }

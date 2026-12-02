@@ -340,7 +340,7 @@ fn place_unplaced(project: &mut Project, lib: &Library) {
         .values()
         .filter(|p| p.sheet == 1)
         .map(|p| p.y)
-        .fold(0.0_f32, f32::max);
+        .fold(0, i32::max);
     let missing: Vec<String> = project
         .logic
         .blocks
@@ -363,8 +363,8 @@ fn place_unplaced(project: &mut Project, lib: &Library) {
             id,
             BlockPos {
                 sheet: 1,
-                x: 40.0 + 200.0 * col as f32,
-                y: bottom + 160.0 + 140.0 * row as f32,
+                x: 40 + 200 * col as i32,
+                y: bottom + 160 + 140 * row as i32,
             },
         );
     }
@@ -513,8 +513,8 @@ kind = \"breaker\"
         let to: crab_core::PortRef = "delay.in".parse().unwrap();
         let pos = crab_core::BlockPos {
             sheet: 1,
-            x: 100.0,
-            y: 100.0,
+            x: 100,
+            y: 100,
         };
         let id = doc
             .edit(&lib, None, |p| {

@@ -1,6 +1,6 @@
 import { createContext } from "react";
-import type { LogicView, PortTy, ViewPort } from "@/api";
-import { isGenericTy } from "@/logic/ports";
+import type { LogicView, PortTy, ViewPort } from "@crab/shared/api";
+import { isGenericTy } from "@crab/shared/logic/ports";
 
 /**
  * A link that leaves the sheet: shown at the port as a small mark with the other sheet's number;

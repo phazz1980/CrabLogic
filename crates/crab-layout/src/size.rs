@@ -1,0 +1,93 @@
+//! Size of a block: a rule (ports, rows, caption length), not a measure of the screen, so the
+//! check and every editor get the same box.
+
+use crab_core::library::{BlockDef, PortDef};
+use crab_core::vars::{VAR_GET, VAR_SET};
+use crab_core::Block;
+
+use crate::GRID;
+
+/// Height of the head of a box (its caption), px.
+pub const HEAD_H: i32 = 20;
+/// Height of one port row of a box, px.
+pub const ROW_H: i32 = 20;
+/// Height of a variable block (`get`, or `set` without an enable input), px.
+pub const TAG_H: i32 = 20;
+/// Narrowest box, px.
+pub const MIN_BOX_W: i32 = 64;
+
+/// Caption drawn on the block: the variable of `get`/`set`, the chosen symbol (`a > b`), the
+/// library symbol (`&`, `TON`) or the block name.
+pub fn block_title(block: &Block, def: Option<&BlockDef>) -> String {
+    if let Some(var) = block.var_name() {
+        return var.to_owned();
+    }
+    def.map_or_else(
+        || block.kind.clone(),
+        |d| {
+            chosen_symbol(block, d)
+                .unwrap_or_else(|| d.info.symbol.clone().unwrap_or_else(|| d.info.name.clone()))
+        },
+    )
+}
+
+/// The caption of the chosen value of the parameter named by `symbol_param` (`a > b`).
+fn chosen_symbol(block: &Block, def: &BlockDef) -> Option<String> {
+    let param = def
+        .params
+        .iter()
+        .find(|p| Some(&p.name) == def.info.symbol_param.as_ref())?;
+    let value = block.params.get(&param.name).or(param.default.as_ref())?;
+    param.choice_label(value).map(str::to_owned)
+}
+
+/// Width and height of the block, whole px; the width is a multiple of [`GRID`].
+pub fn block_size(block: &Block, def: Option<&BlockDef>) -> (i32, i32) {
+    let text = block_title(block, def);
+    match block.kind.as_str() {
+        VAR_GET => (tag_width(&text), TAG_H),
+        VAR_SET => {
+            let en = def.is_some_and(|d| d.inputs.len() > 1);
+            (tag_width(&text), if en { TAG_H * 2 } else { TAG_H })
+        }
+        _ => {
+            let (ins, outs): (Vec<&PortDef>, Vec<&PortDef>) = def.map_or_else(
+                || (Vec::new(), Vec::new()),
+                |d| {
+                    (
+                        d.active_inputs(&block.params).collect(),
+                        d.active_outputs(&block.params).collect(),
+                    )
+                },
+            );
+            let rows = i32::try_from(ins.len().max(outs.len()).max(1)).unwrap_or(i32::MAX / 64);
+            let longest = |ports: &[&PortDef]| {
+                ports
+                    .iter()
+                    .map(|p| text_w(p.title(), 9.5))
+                    .fold(0.0, f32::max)
+            };
+            let ports_w = longest(&ins) + longest(&outs) + 22.0;
+            let w = (text_w(&text, 11.0) + 16.0)
+                .max(ports_w)
+                .max(MIN_BOX_W as f32);
+            (up_to_grid(w), HEAD_H + rows * ROW_H + 10)
+        }
+    }
+}
+
+fn tag_width(text: &str) -> i32 {
+    up_to_grid(text_w(text, 11.0) + 18.0)
+}
+
+/// Rounds a width up to the grid.
+#[allow(clippy::cast_possible_truncation)]
+fn up_to_grid(w: f32) -> i32 {
+    (w / GRID as f32).ceil() as i32 * GRID
+}
+
+/// Approximate text width: every character counts the same (Cyrillic as Latin).
+#[allow(clippy::cast_precision_loss)]
+fn text_w(text: &str, size: f32) -> f32 {
+    text.chars().count() as f32 * size * 0.58
+}

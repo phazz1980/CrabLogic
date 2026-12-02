@@ -1,5 +1,5 @@
 import { BaseEdge, getSmoothStepPath, type Edge, type EdgeProps } from "@xyflow/react";
-import { simEdgeLook } from "@/logic/simFormat";
+import { simEdgeLook } from "@crab/shared/logic/simFormat";
 import { useSimHz, useSimValue } from "@/logic/simStore";
 
 /** Corner radius of the link bends. */

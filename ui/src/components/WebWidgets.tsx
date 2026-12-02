@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import * as api from "@/api";
+import * as api from "@crab/shared/api";
 import { SubGroup } from "@/components/treeParts";
 import { widgetIcon } from "@/components/widgetIcons";
-import { sendToDesigner, startPanelDrag, widgetDragText } from "@/components/designerLink";
+import { sendToDesigner, startPanelDrag, widgetDragText } from "@crab/shared/components/designerLink";
 
 const GROUP = "Веб-интерфейс";
 

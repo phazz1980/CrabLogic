@@ -40,11 +40,8 @@ pub(super) fn apply_edits(
         let group = moves.len() > 1;
         for (id, delta) in moves {
             if let Some(&pos) = doc.project.layout.blocks.get(&id) {
-                let moved = BlockPos {
-                    x: pos.x + delta.x,
-                    y: pos.y + delta.y,
-                    ..pos
-                };
+                let (x, y) = pos.xy_f32();
+                let moved = BlockPos::from_f32(pos.sheet, x + delta.x, y + delta.y);
                 let key = if group {
                     "move:group".to_owned()
                 } else {
@@ -66,9 +63,11 @@ pub(super) fn apply_edits(
                         p.move_block(
                             id,
                             BlockPos {
-                                x: snap(pos.x),
-                                y: snap(pos.y),
-                                ..pos
+                                ..BlockPos::from_f32(
+                                    pos.sheet,
+                                    snap(pos.xy_f32().0),
+                                    snap(pos.xy_f32().1),
+                                )
                             },
                         )?;
                     }

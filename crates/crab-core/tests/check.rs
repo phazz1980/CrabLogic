@@ -200,8 +200,8 @@ fn layout_with_unknown_block_is_warning() {
         "ghost".into(),
         crab_core::BlockPos {
             sheet: 1,
-            x: 0.0,
-            y: 0.0,
+            x: 0,
+            y: 0,
         },
     );
     let report = check(&p.logic, &library(), Some(&p.layout));
@@ -802,8 +802,8 @@ fn mqtt_topic_becomes_a_block_once() {
     let lib = library();
     let pos = BlockPos {
         sheet: 1,
-        x: 0.0,
-        y: 0.0,
+        x: 0,
+        y: 0,
     };
     let id = project
         .add_mqtt_topic(&lib, "home/set", true, "float", pos)
@@ -834,8 +834,8 @@ fn mqtt_settings_switch_wifi_on() {
     let lib = library();
     let pos = BlockPos {
         sheet: 1,
-        x: 0.0,
-        y: 0.0,
+        x: 0,
+        y: 0,
     };
     let mut settings = std::collections::BTreeMap::new();
     settings.insert("broker".to_owned(), ParamValue::Text("mqtt.home".into()));
@@ -1073,4 +1073,176 @@ fn the_old_go_input_of_struct_pack_becomes_en_on_load() {
     let project = crab_core::Project::load(&dir).unwrap();
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(project.logic.links[0].to.port, "en");
+}
+
+// «Выполнить после» (specs/canvas-rules, task 10).
+
+const TWO_FREE: &str = r#"
+[[block]]
+id = "first"
+type = "not"
+[block.const]
+in = true
+
+[[block]]
+id = "second"
+type = "not"
+[block.const]
+in = true
+"#;
+
+fn ids(report: &Report, logic: &Logic) -> Vec<String> {
+    report
+        .order
+        .iter()
+        .map(|&i| logic.blocks[i].id.clone())
+        .collect()
+}
+
+#[test]
+fn order_link_puts_a_block_after_another() {
+    let src = format!(
+        "{TWO_FREE}
+[[order]]
+after = \"second\"
+before = \"first\"
+"
+    );
+    let src = src.replace(
+        "after = \"second\"
+before = \"first\"",
+        "after = \"first\"
+before = \"second\"",
+    );
+    let logic: Logic = toml::from_str(&src).unwrap();
+    assert_eq!(logic.order.len(), 1);
+    let report = check(&logic, &library(), None);
+    assert!(!report.has_errors(), "{:#?}", report.diagnostics);
+    assert_eq!(ids(&report, &logic), ["second", "first"]);
+}
+
+#[test]
+fn order_links_in_a_circle_are_an_error() {
+    let src = format!(
+        "{TWO_FREE}
+[[order]]
+after = \"first\"
+before = \"second\"
+
+[[order]]
+after = \"second\"
+before = \"first\"
+"
+    );
+    assert_single_error(&src, "цикл порядка выполнения");
+}
+
+#[test]
+fn order_link_to_a_missing_block_is_an_error() {
+    let src = format!(
+        "{TWO_FREE}
+[[order]]
+after = \"first\"
+before = \"ghost\"
+"
+    );
+    assert_single_error(&src, "ghost");
+}
+
+#[test]
+fn logic_without_order_links_saves_without_them() {
+    let logic: Logic = toml::from_str(TWO_FREE).unwrap();
+    assert!(!toml::to_string(&logic).unwrap().contains("order"));
+}
+
+#[test]
+fn removing_a_block_removes_its_order_links() {
+    let mut p = Project::load(repo_path("examples/pump")).unwrap();
+    p.logic.order.push(crab_core::OrderLink {
+        after: "pump".into(),
+        before: "delay".into(),
+    });
+    p.remove_block("delay").unwrap();
+    assert!(p.logic.order.is_empty());
+}
+
+// Ambiguous order (specs/canvas-rules, task 11).
+
+const TWO_TAG_WRITERS: &str = r#"
+[[block]]
+id = "lamp"
+type = "digital_out"
+pin = 2
+[block.const]
+in = true
+
+[[block]]
+id = "lamp_b"
+type = "digital_out"
+tag = "lamp"
+[block.const]
+in = false
+"#;
+
+fn ambiguous(report: &Report) -> Vec<String> {
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| d.kind == DiagKind::OrderAmbiguous)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn two_writes_into_one_tag_with_no_order_are_a_warning() {
+    let report = check_src(TWO_TAG_WRITERS);
+    let found = ambiguous(&report);
+    assert_eq!(found.len(), 1, "{:#?}", report.diagnostics);
+    assert!(found[0].contains("lamp") && found[0].contains("выполнить после"));
+    let ordered = format!(
+        "{TWO_TAG_WRITERS}
+[[order]]
+after = \"lamp_b\"
+before = \"lamp\"
+"
+    );
+    assert!(ambiguous(&check_src(&ordered)).is_empty());
+}
+
+#[test]
+fn two_writes_into_one_array_with_no_order_are_a_warning() {
+    let src = r#"
+[[array]]
+name = "buf"
+type = "int"
+len = 4
+
+[[block]]
+id = "w1"
+type = "array_set"
+array = "buf"
+[block.const]
+index = 0
+value = 1
+en = true
+
+[[block]]
+id = "w2"
+type = "array_set"
+array = "buf"
+[block.const]
+index = 1
+value = 2
+en = true
+"#;
+    let report = check_src(src);
+    assert_eq!(ambiguous(&report).len(), 1, "{:#?}", report.diagnostics);
+    let ordered = format!(
+        "{src}
+[[order]]
+after = \"w2\"
+before = \"w1\"
+"
+    );
+    assert!(ambiguous(&check_src(&ordered)).is_empty());
 }

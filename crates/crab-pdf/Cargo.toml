@@ -6,4 +6,5 @@ edition.workspace = true
 
 [dependencies]
 crab-core = { path = "../crab-core" }
+crab-layout = { path = "../crab-layout" }
 thiserror.workspace = true

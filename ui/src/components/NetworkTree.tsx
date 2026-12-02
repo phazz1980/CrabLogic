@@ -1,11 +1,11 @@
 import type { DragEvent, ReactNode } from "react";
-import * as api from "@/api";
-import type { NetworkTree as NetworkData, ServiceItem, TopicItem } from "@/api";
+import * as api from "@crab/shared/api";
+import type { NetworkTree as NetworkData, ServiceItem, TopicItem } from "@crab/shared/api";
 import type { MenuItem } from "@/components/ContextMenu";
 import { Switch } from "@/components/Switch";
 import { Empty, SubGroup, TreeRow } from "@/components/treeParts";
 import { cn } from "@/lib/utils";
-import { TAG_DRAG_TYPE } from "@/logic/tags";
+import { TAG_DRAG_TYPE } from "@crab/shared/logic/tags";
 
 const NOT_ON_SHEET = "Не стоит на листе";
 

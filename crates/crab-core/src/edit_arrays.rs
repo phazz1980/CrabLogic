@@ -186,8 +186,8 @@ mod tests {
 
     const POS: BlockPos = BlockPos {
         sheet: 1,
-        x: 0.0,
-        y: 0.0,
+        x: 0,
+        y: 0,
     };
 
     fn array(name: &str, ty: ElemType, len: u32) -> ArrayVar {

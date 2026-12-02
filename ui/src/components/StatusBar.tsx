@@ -1,5 +1,5 @@
 import { LoaderCircle } from "lucide-react";
-import type { JobEvent, Status } from "@/api";
+import type { JobEvent, Status } from "@crab/shared/api";
 import { cn } from "@/lib/utils";
 
 export interface StatusMessage {

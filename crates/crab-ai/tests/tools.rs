@@ -458,13 +458,42 @@ fn moves_a_block_and_reports_the_ports_in_view() {
     run(
         &mut c,
         "move_block",
-        json!({"id": "delay", "x": 300.0, "y": 120.0}),
+        json!({"id": "delay", "x": 3000.0, "y": 120.0}),
     )
     .unwrap();
     let schema = run(&mut c, "get_schema", json!({})).unwrap();
-    assert_eq!(schema["placement"]["delay"]["x"], 300.0);
+    assert_eq!(schema["placement"]["delay"]["x"], 3000.0);
     assert_eq!(schema["view"]["delay"]["inputs"][0]["name"], "in");
     assert!(run(&mut c, "move_block", json!({"id": "nope", "x": 1, "y": 1})).is_err());
+}
+
+/// specs/canvas-rules: a block put onto another one jumps to the nearest free place.
+#[test]
+fn a_block_moved_onto_another_jumps_aside() {
+    let mut c = ctx("move_onto");
+    run(&mut c, "add_block", json!({"type": "timer_on", "id": "a"})).unwrap();
+    run(&mut c, "add_block", json!({"type": "timer_on", "id": "b"})).unwrap();
+    run(
+        &mut c,
+        "move_block",
+        json!({"id": "a", "x": 3000, "y": 100}),
+    )
+    .unwrap();
+    run(
+        &mut c,
+        "move_block",
+        json!({"id": "b", "x": 3000, "y": 100}),
+    )
+    .unwrap();
+    let schema = run(&mut c, "get_schema", json!({})).unwrap();
+    let at = |id: &str| {
+        (
+            schema["placement"][id]["x"].as_i64().unwrap(),
+            schema["placement"][id]["y"].as_i64().unwrap(),
+        )
+    };
+    assert_eq!(at("a"), (3000, 100));
+    assert_ne!(at("b"), (3000, 100));
 }
 
 #[test]
@@ -1314,8 +1343,8 @@ fn place_on_sheet_places_tag_and_copies_placed_tag() {
     )
     .unwrap();
     assert_eq!(r["id"], "button");
-    assert_eq!(c.project.layout.blocks["button"].x, 50.0);
-    assert_eq!(c.project.layout.blocks["button"].y, 60.0);
+    assert_eq!(c.project.layout.blocks["button"].x, 50);
+    assert_eq!(c.project.layout.blocks["button"].y, 60);
     // A placed tag gets a copy.
     let r = run(
         &mut c,
@@ -1326,7 +1355,7 @@ fn place_on_sheet_places_tag_and_copies_placed_tag() {
     assert_eq!(r["id"], "button_2");
     let copy = c.project.logic.block("button_2").unwrap();
     assert_eq!(copy.tag.as_deref(), Some("button"));
-    assert_eq!(c.project.layout.blocks["button_2"].x, 200.0);
+    assert_eq!(c.project.layout.blocks["button_2"].x, 200);
     assert!(run(
         &mut c,
         "place_on_sheet",
@@ -1372,8 +1401,8 @@ fn variable_block_takes_given_point() {
         json!({"var": "limit", "write": false, "x": 111.0, "y": 222.0}),
     )
     .unwrap();
-    assert_eq!(c.project.layout.blocks["limit_r1"].x, 111.0);
-    assert_eq!(c.project.layout.blocks["limit_r1"].y, 222.0);
+    assert_eq!(c.project.layout.blocks["limit_r1"].x, 111);
+    assert_eq!(c.project.layout.blocks["limit_r1"].y, 222);
 }
 
 /// The feed mark (`main`), the PE mark (`no_pe`) and the terminal a sensor goes through
@@ -1485,4 +1514,57 @@ fn a_contactor_takes_its_coil_id_and_a_relay_keeps_no_load() {
         "-K2: катушка реле не питает другие устройства; подключите нагрузку к его контактам"
     );
     assert!(c.project.panel.device("K2").unwrap().load.is_empty());
+}
+
+/// specs/canvas-rules: «Разложить без наложений» moves blocks apart, keeping their order.
+#[test]
+fn untangle_sheet_moves_overlapping_blocks_apart() {
+    let mut c = ctx("untangle");
+    run(&mut c, "add_block", json!({"type": "timer_on", "id": "a"})).unwrap();
+    run(&mut c, "add_block", json!({"type": "timer_on", "id": "b"})).unwrap();
+    c.project.layout.blocks.get_mut("a").unwrap().x = 3000;
+    c.project.layout.blocks.get_mut("a").unwrap().y = 100;
+    c.project.layout.blocks.get_mut("b").unwrap().x = 3010;
+    c.project.layout.blocks.get_mut("b").unwrap().y = 100;
+    let v = run(&mut c, "untangle_sheet", json!({"sheet": 1})).unwrap();
+    assert!(v["moved"].as_u64().unwrap() >= 1, "{v}");
+    let (a, b) = (c.project.layout.blocks["a"], c.project.layout.blocks["b"]);
+    assert!(b.x > a.x, "order kept");
+    assert!(run(&mut c, "untangle_sheet", json!({})).is_err());
+}
+
+/// specs/canvas-rules: «выполнить после» sets the order of blocks with no link between them.
+#[test]
+fn order_after_and_order_remove() {
+    let mut c = ctx("order");
+    run(&mut c, "add_block", json!({"type": "not", "id": "first"})).unwrap();
+    run(&mut c, "add_block", json!({"type": "not", "id": "second"})).unwrap();
+    run(
+        &mut c,
+        "order_after",
+        json!({"after": "first", "before": "second"}),
+    )
+    .unwrap();
+    assert_eq!(c.project.logic.order.len(), 1);
+    // The same link twice is kept once; a missing block is refused.
+    run(
+        &mut c,
+        "order_after",
+        json!({"after": "first", "before": "second"}),
+    )
+    .unwrap();
+    assert_eq!(c.project.logic.order.len(), 1);
+    assert!(run(
+        &mut c,
+        "order_after",
+        json!({"after": "first", "before": "ghost"})
+    )
+    .is_err());
+    run(
+        &mut c,
+        "order_remove",
+        json!({"after": "first", "before": "second"}),
+    )
+    .unwrap();
+    assert!(c.project.logic.order.is_empty());
 }

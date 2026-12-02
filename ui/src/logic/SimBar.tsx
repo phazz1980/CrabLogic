@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Pause, Play, SkipBack, StepForward } from "lucide-react";
-import type { SimAction, SimFrame } from "@/api";
+import type { SimAction, SimFrame } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
-import { normalizeStepMs, SIM_STEP_DEFAULT_MS, SIM_STEP_MAX_MS, SIM_STEP_MIN_MS } from "@/logic/simFormat";
+import { normalizeStepMs, SIM_STEP_DEFAULT_MS, SIM_STEP_MAX_MS, SIM_STEP_MIN_MS } from "@crab/shared/logic/simFormat";
 
 /** Speeds of the simulation, as the backend takes them. */
 const SPEEDS = [0.1, 1, 10, 100];

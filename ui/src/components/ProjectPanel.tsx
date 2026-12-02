@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
-import * as api from "@/api";
+import * as api from "@crab/shared/api";
 import type {
   ArrayItem,
   ElemType,
@@ -12,13 +12,13 @@ import type {
   StructItem,
   Tree,
   VariableInfo,
-} from "@/api";
+} from "@crab/shared/api";
 import { ArrayDialog } from "@/components/ArrayDialog";
 import { StructDialog } from "@/components/StructDialog";
-import { structCaption } from "@/logic/arrays";
+import { structCaption } from "@crab/shared/logic/arrays";
 import { ExpanderDialog, hex } from "@/components/ExpanderDialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { LIBRARY_DRAG_TYPE } from "@/logic/ports";
+import { LIBRARY_DRAG_TYPE } from "@crab/shared/logic/ports";
 import { AutoHidePanel } from "@/components/AutoHidePanel";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,11 +35,11 @@ import {
 } from "@/components/BusesTree";
 import { VariableDialog } from "@/components/VariableDialog";
 import type { Mode } from "@/components/NavRail";
-import type { PanelSelection } from "@/panel/selection";
+import type { PanelSelection } from "@crab/shared/panel/selection";
 import { PanelProperties } from "@/panel/PanelProperties";
 import { WebPagePanel } from "@/components/WebPagePanel";
 import { DisplaySettings } from "@/components/ScreensPanels";
-import { designerView, onDesignerView, sendToDesigner } from "@/components/designerLink";
+import { designerView, onDesignerView, sendToDesigner } from "@crab/shared/components/designerLink";
 import {
   INPUT_TAG_TYPES,
   OUTPUT_TAG_TYPES,
@@ -48,7 +48,7 @@ import {
   VAR_DRAG_TYPE,
   variablePortTy,
   type FocusTarget,
-} from "@/logic/tags";
+} from "@crab/shared/logic/tags";
 import { cn } from "@/lib/utils";
 
 const NOT_ON_SHEET = "Не стоит на листе";

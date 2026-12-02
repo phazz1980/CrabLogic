@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import * as api from "@/api";
-import type { BlockInfo } from "@/api";
-import type { I2cTree } from "@/api";
+import * as api from "@crab/shared/api";
+import type { BlockInfo } from "@crab/shared/api";
+import type { I2cTree } from "@crab/shared/api";
 import { I2cDialog } from "@/components/I2cDialog";
 import { SubGroup } from "@/components/treeParts";
 import {
@@ -10,7 +10,7 @@ import {
   sendToDesigner,
   startPanelDrag,
   widgetDragText,
-} from "@/components/designerLink";
+} from "@crab/shared/components/designerLink";
 import { ParamField } from "@/logic/PropertiesPanel";
 import { WidgetName } from "@/components/WebWidgets";
 import { Button } from "@/components/ui/button";

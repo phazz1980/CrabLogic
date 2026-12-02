@@ -193,7 +193,7 @@ pub fn show(app: &mut EditorApp, ui: &mut Ui) {
         .layout
         .blocks
         .iter()
-        .map(|(id, p)| p.x + sizes.get(id.as_str()).map_or(0.0, |s| s.x) + SHEET_PAD)
+        .map(|(id, p)| p.xy_f32().0 + sizes.get(id.as_str()).map_or(0.0, |s| s.x) + SHEET_PAD)
         .fold(SHEET_MIN_W, f32::max);
     let world_rect: HashMap<&str, Rect> = logic
         .blocks
@@ -209,7 +209,7 @@ pub fn show(app: &mut EditorApp, ui: &mut Ui) {
             }
             let pos = pos?;
             let band = band_of(pos.sheet).filter(|b| !b.collapsed)?;
-            let min = Pos2::new(pos.x, band.body_top() + pos.y);
+            let min = Pos2::new(pos.xy_f32().0, band.body_top() + pos.xy_f32().1);
             Some((
                 b.id.as_str(),
                 Rect::from_min_size(min, sizes[b.id.as_str()]),
@@ -515,11 +515,11 @@ pub fn show(app: &mut EditorApp, ui: &mut Ui) {
         let band = open()
             .find(|b| w.y >= b.top && w.y < b.top + b.height)
             .or(open().next_back())?;
-        Some(BlockPos {
-            sheet: band.sheet,
-            x: (w.x / GRID).round().max(0.0) * GRID,
-            y: ((w.y - band.body_top()) / GRID).round().max(0.0) * GRID,
-        })
+        Some(BlockPos::from_f32(
+            band.sheet,
+            (w.x / GRID).round().max(0.0) * GRID,
+            ((w.y - band.body_top()) / GRID).round().max(0.0) * GRID,
+        ))
     };
     app.canvas.hover = pointer.filter(|p| rect.contains(*p)).and_then(drop_at);
     if ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
@@ -601,11 +601,11 @@ pub fn show(app: &mut EditorApp, ui: &mut Ui) {
                         open().next_back()
                     })
             })?;
-        Some(BlockPos {
-            sheet: band.sheet,
-            x: (r.min.x / GRID).round().max(0.0) * GRID,
-            y: ((r.min.y - band.body_top()) / GRID).round().max(0.0) * GRID,
-        })
+        Some(BlockPos::from_f32(
+            band.sheet,
+            (r.min.x / GRID).round().max(0.0) * GRID,
+            ((r.min.y - band.body_top()) / GRID).round().max(0.0) * GRID,
+        ))
     });
 
     // Pan and zoom.

@@ -59,7 +59,7 @@ pub use library::{
 };
 pub use link_insert::Insert;
 pub use local::LocalValues;
-pub use logic::{Block, Link, Logic, PortRef, PortRefError};
+pub use logic::{Block, Link, Logic, OrderLink, PortRef, PortRefError};
 pub use logic::{SheetExecution, SheetSpeed};
 pub use panel::{
     link_bus, link_device, ContactForm, Device, DeviceKind, Panel, Supply, WireLink, PANEL_FILE,

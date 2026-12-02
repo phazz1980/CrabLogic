@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { SEEDS, toHex } from "@/theme/material";
+import { SEEDS, toHex } from "@crab/shared/theme/material";
 import type { ThemeControls } from "@/theme/useTheme";
 
 /** Settings button with a small popover: light/dark switch and the seed colour picker. */

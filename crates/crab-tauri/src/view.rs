@@ -4,7 +4,7 @@
 //! Sizes and labels follow `crab-editor/src/canvas/geometry.rs`, so the canvas draws the same
 //! boxes as the egui editor. The front end gets the ports and their sides; it draws the wires.
 
-use crab_core::library::{BlockDef, Choice, ParamDef, ParamKind, PortDef};
+use crab_core::library::{BlockDef, Choice, ParamDef, ParamKind};
 use crab_core::pins::{pin_uses, BoardLayout, PinUse};
 
 use crab_core::vars::{VAR_GET, VAR_SET};
@@ -13,17 +13,6 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::state::{pin_text, sheet_items, SheetItem};
-
-/// Height of the head of a box (its caption), world units.
-const HEAD_H: f32 = 20.0;
-/// Height of one port row of a box.
-const ROW_H: f32 = 20.0;
-/// Height of a variable block (`get`, or `set` without an enable input).
-const TAG_H: f32 = 20.0;
-/// Sizes are rounded up to this grid.
-const GRID: f32 = 10.0;
-/// Narrowest box.
-const MIN_BOX_W: f32 = 64.0;
 
 /// Everything the logic canvas draws.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -36,6 +25,31 @@ pub struct LogicView {
     /// Links between a shown block and a widget of the web page or of a display screen: the
     /// widgets are not drawn on a sheet, the link is a mark at the port.
     pub page_refs: Vec<PageRef>,
+    /// Wires of every signal, routed by `crab-layout` (specs/canvas-rules).
+    pub routes: Vec<ViewRoute>,
+    /// «Выполнить после» links, drawn dashed.
+    pub order_links: Vec<crab_core::OrderLink>,
+}
+
+/// The drawn wires of one output, in coordinates of its sheet.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewRoute {
+    /// `block.port` of the output.
+    pub from: String,
+    pub sheet: u32,
+    pub segments: Vec<[(i32, i32); 2]>,
+    /// Where a branch leaves the trunk (a dot).
+    pub junctions: Vec<(i32, i32)>,
+    /// Inputs no wire reaches with the clearances kept (`block.port`).
+    pub broken: Vec<String>,
+    /// The wire of each routed input (`to` is `block.port`), corner to corner.
+    pub branches: Vec<ViewBranch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewBranch {
+    pub to: String,
+    pub points: Vec<(i32, i32)>,
 }
 
 /// One end of a link to a page widget, seen from the block on the sheet.
@@ -76,6 +90,10 @@ pub struct ViewBlock {
     pub note: Option<String>,
     /// Id of the tag (board input or output) the block shows: the tag itself or a copy.
     pub tag: Option<String>,
+    /// Place in the scan, from 1 (0 while the check has errors).
+    pub order: u32,
+    /// `bg` for a block of a background sheet, which runs in its own task.
+    pub task: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -172,16 +190,29 @@ pub fn logic_view(p: &Project, lib: &Library) -> LogicView {
             .filter(|b| crab_core::project::is_web_kind(&b.kind) && b.kind != "web_ui")
     };
     let shown = |id: &str| p.layout.blocks.contains_key(id) && page_widget(id).is_none();
-    let blocks = p
-        .logic
-        .blocks
-        .iter()
-        .filter(|block| shown(&block.id))
-        .filter_map(|block| {
-            let pos = p.layout.blocks.get(&block.id)?;
-            Some(view_block(p, lib, block, pos))
-        })
-        .collect();
+    let report = crab_core::check_project(p, lib);
+    let mut number = vec![0u32; p.logic.blocks.len()];
+    for (k, &i) in report.order.iter().enumerate() {
+        number[i] = u32::try_from(k + 1).unwrap_or(u32::MAX);
+    }
+    let blocks =
+        p.logic
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| shown(&block.id))
+            .filter_map(|(i, block)| {
+                let pos = p.layout.blocks.get(&block.id)?;
+                let mut v = view_block(p, lib, block, pos);
+                v.order = number[i];
+                let bg =
+                    p.logic.sheets.iter().any(|s| {
+                        s.number == pos.sheet && s.speed == crab_core::SheetSpeed::Background
+                    });
+                v.task = bg.then_some("bg");
+                Some(v)
+            })
+            .collect();
     let mut page_refs = Vec::new();
     for l in &p.logic.links {
         let (end, other, side) = if shown(&l.from.block) {
@@ -228,7 +259,46 @@ pub fn logic_view(p: &Project, lib: &Library) -> LogicView {
         blocks,
         links,
         page_refs,
+        routes: routes(p, lib),
+        order_links: p.logic.order.clone(),
     }
+}
+
+/// Wires of the canvas from `crab-layout`, moved back from the one canvas to their sheets.
+fn routes(p: &Project, lib: &Library) -> Vec<ViewRoute> {
+    let world = crab_layout::world(p, lib);
+    let routes = crab_layout::route(&world);
+    routes
+        .nets
+        .iter()
+        .filter_map(|path| {
+            let net = world.nets.get(path.net)?;
+            let sheet = world.block(&net.from.block)?.sheet;
+            let dx = i32::try_from(sheet.saturating_sub(1))
+                .unwrap_or(0)
+                .saturating_mul(crab_layout::SHEET_STRIDE);
+            let back = |(x, y): (i32, i32)| (x - dx, y);
+            Some(ViewRoute {
+                from: net.from.to_string(),
+                sheet,
+                segments: path
+                    .segments
+                    .iter()
+                    .map(|s| [back(s[0]), back(s[1])])
+                    .collect(),
+                junctions: path.junctions.iter().map(|&j| back(j)).collect(),
+                broken: path.broken.iter().map(ToString::to_string).collect(),
+                branches: path
+                    .branches
+                    .iter()
+                    .map(|b| ViewBranch {
+                        to: b.to.to_string(),
+                        points: b.points.iter().map(|&p| back(p)).collect(),
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 /// Properties of the block `id`.
@@ -407,12 +477,12 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
     ViewBlock {
         id: block.id.clone(),
         kind: block.kind.clone(),
-        label: label(block, def),
+        label: crab_layout::block_title(block, def),
         group: def.map_or_else(String::new, |d| d.info.group.clone()),
         shape,
         sheet: pos.sheet,
-        x: pos.x,
-        y: pos.y,
+        x: pos.x as f32,
+        y: pos.y as f32,
         w,
         h,
         inputs,
@@ -422,76 +492,15 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
             .tag
             .clone()
             .or_else(|| p.is_tag(lib, &block.id).then(|| block.id.clone())),
+        order: 0,
+        task: None,
     }
 }
 
-/// Symbol of the block drawn on it (see `geometry::label`).
-fn label(block: &Block, def: Option<&BlockDef>) -> String {
-    if let Some(var) = block.var_name() {
-        return var.to_owned();
-    }
-    def.map_or_else(
-        || block.kind.clone(),
-        |d| {
-            chosen_symbol(block, d)
-                .unwrap_or_else(|| d.info.symbol.clone().unwrap_or_else(|| d.info.name.clone()))
-        },
-    )
-}
-
-/// The caption of the chosen value of the parameter named by `symbol_param` (`a > b`).
-fn chosen_symbol(block: &Block, def: &BlockDef) -> Option<String> {
-    let param = def
-        .params
-        .iter()
-        .find(|p| Some(&p.name) == def.info.symbol_param.as_ref())?;
-    let value = block.params.get(&param.name).or(param.default.as_ref())?;
-    param.choice_label(value).map(str::to_owned)
-}
-
-/// Size of the block in world units (see `geometry::size`).
+/// Size of the block in world units: the shared rule of `crab-layout`.
 fn size(block: &Block, def: Option<&BlockDef>) -> (f32, f32) {
-    let text = label(block, def);
-    match block.kind.as_str() {
-        VAR_GET => (tag_width(&text), TAG_H),
-        VAR_SET => {
-            let en = def.is_some_and(|d| d.inputs.len() > 1);
-            (tag_width(&text), if en { TAG_H * 2.0 } else { TAG_H })
-        }
-        _ => {
-            let (ins, outs): (Vec<&PortDef>, Vec<&PortDef>) = def.map_or_else(
-                || (Vec::new(), Vec::new()),
-                |d| {
-                    (
-                        d.active_inputs(&block.params).collect(),
-                        d.active_outputs(&block.params).collect(),
-                    )
-                },
-            );
-            let rows = ins.len().max(outs.len()).max(1);
-            let longest = |ports: &[&PortDef]| {
-                ports
-                    .iter()
-                    .map(|p| text_w(p.title(), 9.5))
-                    .fold(0.0, f32::max)
-            };
-            let ports_w = longest(&ins) + longest(&outs) + 22.0;
-            let w = (text_w(&text, 11.0) + 16.0).max(ports_w).max(MIN_BOX_W);
-            (
-                (w / GRID).ceil() * GRID,
-                HEAD_H + rows as f32 * ROW_H + 10.0,
-            )
-        }
-    }
-}
-
-fn tag_width(text: &str) -> f32 {
-    ((text_w(text, 11.0) + 18.0) / GRID).ceil() * GRID
-}
-
-/// Approximate text width; exact layout is not needed for box sizing.
-fn text_w(text: &str, size: f32) -> f32 {
-    text.chars().count() as f32 * size * 0.58
+    let (w, h) = crab_layout::block_size(block, def);
+    (w as f32, h as f32)
 }
 
 /// Short line under the block: the wiring of its pin, if it has one.
@@ -651,13 +660,67 @@ mod tests {
         let state = open_pump();
         let view = state.logic_view().expect("logic view");
         for b in &view.blocks {
-            assert_eq!(b.w.rem_euclid(GRID), 0.0, "{} width", b.id);
-            assert_eq!(b.h.rem_euclid(GRID), 0.0, "{} height", b.id);
+            let grid = crab_layout::GRID as f32;
+            assert_eq!(b.w.rem_euclid(grid), 0.0, "{} width", b.id);
+            assert_eq!(b.h.rem_euclid(grid), 0.0, "{} height", b.id);
             if b.shape == "box" {
-                assert!(b.w >= MIN_BOX_W, "{} is at least 64 wide", b.id);
+                assert!(
+                    b.w >= crab_layout::MIN_BOX_W as f32,
+                    "{} is at least 64 wide",
+                    b.id
+                );
                 let rows = b.inputs.len().max(b.outputs.len()).max(1);
-                assert_eq!(b.h, HEAD_H + ROW_H * rows as f32 + 10.0, "{} height", b.id);
+                assert_eq!(
+                    b.h,
+                    (crab_layout::HEAD_H + crab_layout::ROW_H * rows as i32 + 10) as f32,
+                    "{} height",
+                    b.id
+                );
             }
+        }
+    }
+
+    /// The number on a block is its place in the scan, as the module runs it (specs/canvas-rules).
+    #[test]
+    fn blocks_carry_their_execution_number() {
+        let view = open_pump().logic_view().expect("logic view");
+        let mut by_number: Vec<(u32, &str)> = view
+            .blocks
+            .iter()
+            .map(|b| (b.order, b.id.as_str()))
+            .collect();
+        by_number.sort_unstable();
+        let ids: Vec<&str> = by_number.iter().map(|(_, id)| *id).collect();
+        assert_eq!(ids, ["sensor", "pressure", "low", "delay", "pump"]);
+        assert_eq!(by_number[0].0, 1);
+    }
+
+    /// Wires come routed from `crab-layout`, in sheet coordinates.
+    #[test]
+    fn links_come_routed() {
+        let view = open_pump().logic_view().expect("logic view");
+        assert_eq!(view.routes.len(), 4);
+        for r in &view.routes {
+            assert!(!r.segments.is_empty() && r.broken.is_empty(), "{r:?}");
+            assert!(r.segments.iter().flatten().all(|p| p.0 < 2000));
+            assert_eq!(r.branches.len(), 1, "{r:?}");
+        }
+        assert!(view.order_links.is_empty());
+    }
+
+    /// The block size is one rule shared by every editor and the check (specs/canvas-rules).
+    #[test]
+    fn sizes_come_from_crab_layout() {
+        let state = open_pump();
+        let view = state.logic_view().expect("logic view");
+        let project = pump_project();
+        let (lib, _) = Library::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library"))
+            .expect("library loads");
+        for b in &view.blocks {
+            let block = project.logic.block(&b.id).expect("block in logic");
+            let (w, h) =
+                crab_layout::block_size(block, lib.resolve(&project.logic, block).map(|l| &l.def));
+            assert_eq!((b.w, b.h), (w as f32, h as f32), "{}", b.id);
         }
     }
 

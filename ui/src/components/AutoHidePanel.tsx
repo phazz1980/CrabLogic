@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, type DragEvent, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Pin, PinOff } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { CLOSE_DELAY_MS, OPEN_DELAY_MS, initialPanelState, panelReducer } from "@/components/panelState";
+import { CLOSE_DELAY_MS, OPEN_DELAY_MS, initialPanelState, panelReducer } from "@crab/shared/components/panelState";
 
 /** Width of the collapsed strip, in pixels. */
 const STRIP_WIDTH = 28;

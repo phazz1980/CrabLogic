@@ -114,4 +114,22 @@ mod tests {
             std::fs::write(out, &pdf).unwrap();
         }
     }
+
+    /// `boards.pdf` goes into the project archive, which must save byte for byte
+    /// (specs/canvas-rules): no date or random id in the PDF.
+    #[test]
+    fn same_project_same_pdf() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (lib, _) = Library::load(root.join("library")).unwrap();
+        let project = Project::load(root.join("examples/pump")).unwrap();
+        let source = crab_pdf::source(&project, &lib);
+        let a = super::render(&source).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let b = super::render(&source).unwrap();
+        assert!(a == b, "the PDF differs between two renders");
+        assert!(
+            !a.windows(12).any(|w| w == b"CreationDate"),
+            "the PDF holds a date"
+        );
+    }
 }

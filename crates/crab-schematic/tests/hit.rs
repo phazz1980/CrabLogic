@@ -152,3 +152,36 @@ fn a_relay_coil_entry_is_named_by_its_sheet() {
     );
     assert_eq!(id, "K4.1");
 }
+
+#[test]
+fn shift_takes_a_free_text_even_over_a_symbol() {
+    let (mut project, lib, _) = pump();
+    let sheet = SheetId::Power(0);
+    let id = project
+        .panel_layout
+        .add_text(sheet, 100.0, 100.0, "Надпись")
+        .unwrap();
+    let (doc, _) = build_document(&project, &lib, Lang::Ru).unwrap();
+    let (index, s) = doc
+        .sheets
+        .iter()
+        .enumerate()
+        .find(|(_, s)| {
+            s.items.iter().any(
+                |i| matches!(&i.kind, ItemKind::Label { key } if *key == crab_core::text_key(id)),
+            )
+        })
+        .expect("the text is an item of its sheet");
+    let item = s
+        .items
+        .iter()
+        .find(|i| matches!(&i.kind, ItemKind::Label { key } if *key == crab_core::text_key(id)))
+        .unwrap();
+    let r = item_bounds(s, item).unwrap();
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let hit = hit_at(&doc, index, &project.panel, cx, cy, 1.0, true);
+    assert!(
+        matches!(hit, Some(Hit::Text { id: got }) if got == id),
+        "{hit:?}"
+    );
+}

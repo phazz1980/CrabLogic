@@ -8,24 +8,38 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Maximize2, Minus, Plus } from "lucide-react";
-import * as api from "@/api";
-import type { PageSize, PanelHit, PanelSheet, SheetItem } from "@/api";
+import * as api from "@crab/shared/api";
+import type { PageSize, PanelHit, PanelLayoutEdit, PanelSheet, SheetItem } from "@crab/shared/api";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { Button } from "@/components/ui/button";
-import { deleteSelection, textPlace } from "@/panel/actions";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { deleteSelection, textPlace } from "@crab/shared/panel/actions";
 import { TEXT_PALETTE_ID } from "@/panel/PanelPalette";
 import {
   PALETTE_DRAG_TYPE,
   deltaMm,
   hitTolerance,
+  frameStarts,
   isDragHit,
-  linkArgs,
+  busKey,
   moveEdit,
+  onTerminal,
+  portRef,
   toMm,
   type Point,
-} from "@/panel/geometry";
-import { hitTest, opToSvg } from "@/panel/ops";
-import { itemIsSelected, selectionOfHit, selectionOfItem, type PanelSelection } from "@/panel/selection";
+} from "@crab/shared/panel/geometry";
+import { hitTest, opToSvg } from "@crab/shared/panel/ops";
+import { supplyActions } from "@crab/shared/panel/supplyEdit";
+import {
+  itemInGroup,
+  itemIsSelected,
+  selectionOfHit,
+  selectionOfItem,
+  mergeGroups,
+  toggleInGroup,
+  type PanelGroup,
+  type PanelSelection,
+} from "@crab/shared/panel/selection";
 
 /** Paper margin shown around the page, where the shadow lies. */
 const MARGIN = 40;
@@ -46,8 +60,6 @@ const DRAG_SLOP = 3;
 /** Screen pixels around the pointer that a hit still counts. */
 const HIT_PIXELS = 6;
 const ZOOM_STEP = 1.1;
-
-type PortHit = Extract<PanelHit, { what: "port" }>;
 
 interface Box {
   x: number;
@@ -89,9 +101,11 @@ interface Gesture {
   /** What is under the press; undefined while `panel_hit` runs. */
   hit: PanelHit | null | undefined;
   moved: boolean;
-  mode: "pan" | "drag" | "port" | "none" | null;
+  mode: "pan" | "drag" | "port" | "frame" | "none" | null;
   /** A hover probe of a port is in flight. */
   probing: boolean;
+  /** Ctrl (or Cmd) was held at the press: the pick joins the group instead of replacing the selection. */
+  ctrl: boolean;
   /** Shift was held at the press: only then a free text is selected and moved. */
   shift: boolean;
   /** Shift was held and an element was under the press: it is neither moved nor panned over. */
@@ -127,12 +141,86 @@ interface MenuState {
   items: MenuItem[];
 }
 
+/** A pending question of the sheet number of a supply line. */
+interface SheetAsk {
+  title: string;
+  min: number;
+  max: number;
+  initial: number;
+  onSubmit: (to: number) => void;
+}
+
+/** Small window asking a whole sheet number within `min`..`max`; «Применить» sends it. */
+function SheetNumberDialog({
+  title,
+  min,
+  max,
+  initial,
+  onSubmit,
+  onClose,
+}: SheetAsk & { onClose: () => void }) {
+  const [text, setText] = useState(String(initial));
+  const n = Number(text);
+  const valid = Number.isInteger(n) && n >= min && n <= max;
+  const submit = () => {
+    if (!valid) return;
+    onSubmit(n);
+    onClose();
+  };
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <Card role="dialog" aria-modal="true" className="w-full max-w-xs">
+        <CardHeader className="px-4 pb-2 pt-3">
+          <CardTitle className="text-sm">{title}</CardTitle>
+        </CardHeader>
+        <CardContent className="px-4 pb-2 pt-0">
+          <label className="flex items-center gap-2 text-xs">
+            Номер листа
+            <input
+              type="number"
+              min={min}
+              max={max}
+              autoFocus
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") submit();
+              }}
+              className="h-7 w-20 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            />
+          </label>
+          <p className="mt-1 text-[11px] text-muted-foreground">от {min} до {max}</p>
+        </CardContent>
+        <div className="flex justify-end gap-2 px-4 pb-3">
+          <Button type="button" size="sm" variant="outline" onClick={onClose}>
+            Отмена
+          </Button>
+          <Button type="button" size="sm" disabled={!valid} onClick={submit}>
+            Применить
+          </Button>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
 export interface SheetViewProps {
   sheet: PanelSheet;
   /** Sheet id for new texts (`power:0`); null where texts cannot be added (title, tables). */
   sheetId: string | null;
   selection: PanelSelection;
   onSelect: (sel: PanelSelection) => void;
+  /** The group of the last frame (right-button drag), or null. */
+  group: PanelGroup | null;
+  onGroup: (group: PanelGroup | null) => void;
   /** After an edit: the selection to show next; undefined keeps the current one. */
   onEdited: (next?: PanelSelection) => void;
   onError: (e: unknown) => void;
@@ -148,6 +236,8 @@ export function SheetView({
   sheetId,
   selection,
   onSelect,
+  group,
+  onGroup,
   onEdited,
   onError,
   onOpenSheet,
@@ -165,9 +255,13 @@ export function SheetView({
   // or a jog is held, the sheet's own lines of the wire are hidden meanwhile.
   const [wirePreview, setWirePreview] = useState<Record<number, PanelSheet["ops"][number]> | null>(null);
   const [rubber, setRubber] = useState<{ from: Point; to: Point } | null>(null);
-  const [portTarget, setPortTarget] = useState<PortHit | null>(null);
+  // The group frame drawn by a right-button drag.
+  const [frame, setFrame] = useState<{ from: Point; to: Point } | null>(null);
+  // What is under the pointer while a wire is dragged from a terminal: a port or a supply line.
+  const [dropTarget, setDropTarget] = useState<PanelHit | null>(null);
   const [textAt, setTextAt] = useState<TextAt | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [ask, setAsk] = useState<SheetAsk | null>(null);
   const dragRef = useRef<Gesture | null>(null);
 
   // A new sheet is shown whole.
@@ -209,12 +303,18 @@ export function SheetView({
   // without it the outline would sit in the way of moving the elements under it.
   const localItemAt = (clientX: number, clientY: number, shift: boolean): number | null => {
     const p = toUnitsAt(clientX, clientY);
+    if (shift) {
+      // Only free texts count with Shift: a smaller item over a text must not hide it.
+      if (!p) return null;
+      const texts = sheet.items.filter((it) => it.kind === "label" && it.key?.startsWith("text:"));
+      const found = hitTest(texts, p.x, p.y);
+      return found === null ? null : sheet.items.indexOf(texts[found]);
+    }
     const i = p ? hitTest(sheet.items, p.x, p.y) : null;
     if (i === null) return null;
     const item = sheet.items[i];
-    const isText = item.kind === "label" && item.key?.startsWith("text:");
-    if (shift) return isText ? i : null;
-    if (isText) return null;
+    // Labels (designations) are outlined and taken like texts: not without Shift, as in allowedHit.
+    if (item.kind === "label") return null;
     // A contact table is moved with Shift only, as in the editor.
     if (item.device?.endsWith("/table")) return null;
     return i;
@@ -253,13 +353,18 @@ export function SheetView({
     if (cur) g.cur = cur;
     const hit = g.hit;
     if (g.moved && g.mode === null && hit !== undefined) {
-      if (g.button === 1 || (hit === null && !g.blocked)) g.mode = "pan";
+      if (g.button === 1) g.mode = "pan";
+      else if (frameStarts(g.button, hit === null, g.blocked)) g.mode = "frame";
       else if (hit === null) g.mode = "none";
       else if (hit.what === "port") g.mode = "port";
       else if (isDragHit(hit)) g.mode = "drag";
       else g.mode = "none";
     }
     if (!g.moved) return;
+    if (g.mode === "frame") {
+      setFrame({ from: g.start, to: g.cur });
+      return;
+    }
     if (g.mode === "pan") {
       setView({ ...g.view, x: g.view.x - dx / g.scale, y: g.view.y - dy / g.scale });
     } else if (g.mode === "drag" && hit && (hit.what === "symbol" || hit.what === "label")) {
@@ -317,7 +422,7 @@ export function SheetView({
           .panelHit(sheet.index, g.cur.x, g.cur.y, tol, g.shift)
           .then((h) => {
             g.probing = false;
-            if (dragRef.current === g) setPortTarget(h && h.what === "port" ? h : null);
+            if (dragRef.current === g) setDropTarget(h);
           })
           .catch(() => {
             g.probing = false;
@@ -344,6 +449,7 @@ export function SheetView({
       mode: e.button === 1 ? "pan" : null,
       probing: false,
       shift: e.shiftKey,
+      ctrl: e.ctrlKey || e.metaKey,
       blocked: false,
     };
     dragRef.current = g;
@@ -377,20 +483,27 @@ export function SheetView({
     update(g, e.clientX, e.clientY);
   };
 
+  /** A click picks `sel`; with Ctrl a device or a wire joins the group (or leaves it). */
+  const pick = (g: Gesture, sel: PanelSelection) => {
+    const grouped = g.ctrl ? toggleInGroup(selection, group, sel) : null;
+    if (g.ctrl && (sel?.kind === "device" || sel?.kind === "wire")) onGroup(grouped);
+    else onSelect(sel);
+  };
+
   /** A press without a move: select what is under it, or nothing; a reference opens its sheet. */
   const click = (g: Gesture, clientX: number, clientY: number) => {
     const hit = g.hit;
     if (hit === undefined) {
       const i = localItemAt(clientX, clientY, g.shift);
       const item = i === null ? undefined : sheet.items[i];
-      onSelect(item ? selectionOfItem(item) : null);
+      pick(g, item ? selectionOfItem(item) : null);
       return;
     }
     if (hit?.what === "ref") {
       onOpenSheet(hit.sheet);
       return;
     }
-    onSelect(selectionOfHit(hit));
+    pick(g, selectionOfHit(hit));
   };
 
   /** Commits a drag on release: one layout edit, a text move, or a link between terminals. */
@@ -454,12 +567,18 @@ export function SheetView({
     }
     if (g.mode === "port" && hit.what === "port") {
       const tol = hitTolerance(HIT_PIXELS, screenPerUnit());
-      const dest = await api.panelHit(sheet.index, g.cur.x, g.cur.y, tol);
-      const args = dest?.what === "port" ? linkArgs(hit, dest) : null;
-      if (!args) return;
-      await api.runCommand("link_panel_terminals", args);
+      if (onTerminal(hit, g.cur, tol)) return;
+      // The command decides what the release point means: a terminal, a supply line or nothing.
+      await api.panelConnect(sheet.index, portRef(hit.device, hit.port), g.cur.x, g.cur.y, tol);
       onEdited({ kind: "device", id: hit.device });
     }
+  };
+
+  /** A frame released: the devices and wires inside it become the group (none clears it). */
+  const selectInFrame = async (from: Point, to: Point, merge: boolean) => {
+    const res = await api.panelGroup(sheet.index, from.x, from.y, to.x, to.y);
+    const found = merge ? mergeGroups(selection, group, res) : res;
+    onGroup(found.devices.length > 0 || found.wires.length > 0 ? found : null);
   };
 
   const onPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -469,8 +588,13 @@ export function SheetView({
     setGuide(null);
     setWirePreview(null);
     setRubber(null);
-    setPortTarget(null);
+    setFrame(null);
+    setDropTarget(null);
     if (!g) return;
+    if (g.mode === "frame") {
+      selectInFrame(g.start, toUnitsAt(e.clientX, e.clientY) ?? g.cur, g.ctrl).catch(onError);
+      return;
+    }
     if (!g.moved) {
       if (g.button === 0) click(g, e.clientX, e.clientY);
       return;
@@ -489,6 +613,26 @@ export function SheetView({
       if (done) onEdited(null);
     }, onError);
   };
+
+  const runLayoutEdit = (edit: PanelLayoutEdit) => {
+    api.panelLayoutEdit(edit).then(() => onEdited(), onError);
+  };
+
+  /** Asks the sheet number of a supply line: the sheets from the next one to the sheet count plus 8. */
+  const askSheet = (title: string, initial: number, onSubmit: (to: number) => void) => {
+    api.panelSheets().then((info) => {
+      const min = sheet.index + 2;
+      setAsk({ title, min, max: info.sheets.length + 8, initial: Math.max(min, initial), onSubmit });
+    }, onError);
+  };
+
+  const supplyItems = (hit: PanelHit): MenuItem[] =>
+    supplyActions(hit).map((a) => ({
+      label: a.label,
+      onSelect: a.ask
+        ? () => askSheet(a.label, hit.what === "bus_end" ? hit.to : sheet.index + 2, (to) => runLayoutEdit(a.edit(to)))
+        : () => runLayoutEdit(a.edit(null)),
+    }));
 
   const menuItems = (hit: PanelHit): MenuItem[] => {
     switch (hit.what) {
@@ -514,7 +658,11 @@ export function SheetView({
                 },
               ]
             : []),
+          ...supplyItems(hit),
         ];
+      case "bus_end":
+      case "line_row":
+        return supplyItems(hit);
       case "wire":
         return [
           { label: "Вернуть на место", onSelect: () => reset(hit.key) },
@@ -658,6 +806,19 @@ export function SheetView({
         )}
         {hoverItem && <Highlight item={hoverItem} ops={sheet.ops} strong={false} transform={followGhost(hoverItem)} />}
         {selectedItem && <Highlight item={selectedItem} ops={sheet.ops} strong transform={followGhost(selectedItem)} />}
+        {group &&
+          sheet.items.map((item, i) =>
+            itemInGroup(item, group) ? (
+              <Highlight key={`grp${i}`} item={item} ops={sheet.ops} strong transform={followGhost(item)} />
+            ) : null,
+          )}
+        {/* While a wire is dragged from a terminal every supply line is lit; the one under the pointer brightly. */}
+        {rubber &&
+          sheet.items.map((item, i) =>
+            item.kind === "bus" ? (
+              <Highlight key={`sup${i}`} item={item} ops={sheet.ops} strong={item.key === busKey(dropTarget)} />
+            ) : null,
+          )}
         {guide &&
           (guide.axis === "h" ? (
             <line
@@ -694,10 +855,25 @@ export function SheetView({
             pointerEvents="none"
           />
         )}
-        {portTarget && (
+        {frame && (
+          <rect
+            x={Math.min(frame.from.x, frame.to.x)}
+            y={Math.min(frame.from.y, frame.to.y)}
+            width={Math.abs(frame.to.x - frame.from.x)}
+            height={Math.abs(frame.to.y - frame.from.y)}
+            fill="var(--primary)"
+            fillOpacity={0.12}
+            stroke="var(--primary)"
+            strokeOpacity={0.6}
+            strokeWidth={2}
+            strokeDasharray="6 4"
+            pointerEvents="none"
+          />
+        )}
+        {dropTarget?.what === "port" && (
           <circle
-            cx={portTarget.x}
-            cy={portTarget.y}
+            cx={dropTarget.x}
+            cy={dropTarget.y}
             r={24}
             fill="none"
             stroke="var(--primary)"
@@ -723,6 +899,7 @@ export function SheetView({
       )}
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+      {ask && <SheetNumberDialog {...ask} onClose={() => setAsk(null)} />}
 
       <div className="absolute right-2 top-2 flex gap-1 rounded-md bg-card/90 p-1 shadow-sm">
         <Button variant="ghost" size="icon-sm" aria-label="По размеру" onClick={() => setView(fitBox(sheet.page))}>

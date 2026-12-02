@@ -1,10 +1,10 @@
 import { createElement, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import * as api from "@/api";
-import type { PaletteGroup, PaletteItem } from "@/api";
+import * as api from "@crab/shared/api";
+import type { PaletteGroup, PaletteItem } from "@crab/shared/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { PALETTE_DRAG_TYPE } from "@/panel/geometry";
-import { opToSvg } from "@/panel/ops";
+import { PALETTE_DRAG_TYPE } from "@crab/shared/panel/geometry";
+import { opToSvg } from "@crab/shared/panel/ops";
 
 export const TEXT_PALETTE_ID = "text/new";
 

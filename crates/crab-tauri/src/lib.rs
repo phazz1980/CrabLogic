@@ -22,7 +22,7 @@ use tauri::{AppHandle, State};
 
 use crate::jobs::{Jobs, Kind, PortItem};
 use crate::newproject::{CreateArgs, NewProjectOptions};
-use crate::panel::{HitJson, PaletteGroupJson, PanelSheet, PanelSheets};
+use crate::panel::{HitJson, PaletteGroupJson, PanelGroup, PanelSheet, PanelSheets};
 use crate::sim::{Action as SimAction, SimFrame, SimHandle};
 use crate::state::{AppState, PanelEdit, PanelSheetEdit, SheetEdit, Status, Tree};
 use crate::view::{BlockInfo, LogicView};
@@ -183,6 +183,19 @@ fn panel_hit(
     lock(&state)?.panel_hit(index, x, y, tol, shift)
 }
 
+/// The devices and wires the rubber-band frame from `(x0, y0)` to `(x1, y1)` takes on the sheet `index`.
+#[tauri::command]
+fn panel_group(
+    state: Shared<'_>,
+    index: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) -> Result<PanelGroup, String> {
+    lock(&state)?.panel_group(index, x0, y0, x1, y1)
+}
+
 /// The palette of the panel: the groups with their entries and pictures.
 #[tauri::command]
 fn panel_palette(state: Shared<'_>) -> Result<Vec<PaletteGroupJson>, String> {
@@ -217,6 +230,20 @@ fn panel_sheet_edit(state: Shared<'_>, edit: PanelSheetEdit) -> Result<(), Strin
 #[tauri::command]
 fn panel_delete_wire(state: Shared<'_>, key: String) -> Result<(), String> {
     lock(&state)?.panel_delete_wire(&key)
+}
+
+/// Connects the terminal `from` (`K1:A1`) to what a wire released at `(x, y)` on the sheet `index`
+/// ends on (see `AppState::panel_connect`).
+#[tauri::command]
+fn panel_connect(
+    state: Shared<'_>,
+    index: usize,
+    from: String,
+    x: f32,
+    y: f32,
+    tol: f32,
+) -> Result<(), String> {
+    lock(&state)?.panel_connect(index, &from, x, y, tol)
 }
 
 /// Checks the project: the `check` command of the shared set (errors, warnings, order).
@@ -455,11 +482,13 @@ pub fn run() {
             panel_sheets,
             panel_sheet,
             panel_hit,
+            panel_group,
             panel_palette,
             panel_drop,
             panel_layout_edit,
             panel_sheet_edit,
             panel_delete_wire,
+            panel_connect,
             build_modules,
             list_ports,
             upload,

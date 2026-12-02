@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react";
-import type { ViewPort } from "@/api";
+import type { ViewPort } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { parseConst } from "@/logic/canvasMenu";
+import { parseConst } from "@crab/shared/logic/canvasMenu";
 
 export interface ConstDialogProps {
   block: string;

@@ -220,12 +220,8 @@ mod tests {
     use super::*;
     use crate::{Block, Link, ParamValue, PortRef};
 
-    fn at(x: f32) -> BlockPos {
-        BlockPos {
-            sheet: 1,
-            x,
-            y: 0.0,
-        }
+    fn at(x: i32) -> BlockPos {
+        BlockPos { sheet: 1, x, y: 0 }
     }
 
     fn project() -> Project {
@@ -256,14 +252,14 @@ fqbn = \"x:y:z\"
             kind: "not".into(),
             ..Default::default()
         });
-        p.layout.blocks.insert("btn".into(), at(0.0));
+        p.layout.blocks.insert("btn".into(), at(0));
         p
     }
 
     #[test]
     fn copy_follows_tag() {
         let mut p = project();
-        let pos = at(100.0);
+        let pos = at(100);
         assert_eq!(p.add_tag_copy("btn", pos).unwrap(), "btn_2");
         assert_eq!(p.add_tag_copy("btn_2", pos).unwrap(), "btn_3");
         assert_eq!(p.logic.block("btn_3").unwrap().tag.as_deref(), Some("btn"));
@@ -285,7 +281,7 @@ fqbn = \"x:y:z\"
     #[test]
     fn removing_tag_keeps_it_in_place_of_copy() {
         let mut p = project();
-        let pos = at(300.0);
+        let pos = at(300);
         p.add_tag_copy("btn", pos).unwrap();
         p.logic.links.push(Link {
             from: PortRef::new("btn_2", "out"),
@@ -294,7 +290,7 @@ fqbn = \"x:y:z\"
         p.remove_block("btn").unwrap();
         assert!(p.logic.block("btn_2").is_none());
         assert_eq!(p.logic.links[0].from, PortRef::new("btn", "out"));
-        assert_eq!(p.layout.blocks["btn"].x, 300.0);
+        assert_eq!(p.layout.blocks["btn"].x, 300);
         // Without copies the tag goes away.
         p.remove_block("btn").unwrap();
         assert!(p.logic.block("btn").is_none());
@@ -303,7 +299,7 @@ fqbn = \"x:y:z\"
     #[test]
     fn taking_off_board_keeps_tag() {
         let mut p = project();
-        p.add_tag_copy("btn", at(300.0)).unwrap();
+        p.add_tag_copy("btn", at(300)).unwrap();
         p.logic.links.push(Link {
             from: PortRef::new("btn", "out"),
             to: PortRef::new("not", "in"),
@@ -311,13 +307,13 @@ fqbn = \"x:y:z\"
         // The copy takes the tag's place, the tag's own links go.
         p.take_off_board("btn").unwrap();
         assert!(p.logic.block("btn_2").is_none());
-        assert_eq!(p.layout.blocks["btn"].x, 300.0);
+        assert_eq!(p.layout.blocks["btn"].x, 300);
         assert!(p.logic.links.is_empty());
         // The last image leaves the sheet, the tag stays in the project.
         p.take_off_board("btn").unwrap();
         assert!(p.logic.block("btn").is_some());
         assert!(!p.layout.blocks.contains_key("btn"));
-        p.add_tag_copy("btn", at(0.0)).unwrap();
+        p.add_tag_copy("btn", at(0)).unwrap();
         p.remove_tag("btn_2").unwrap();
         assert!(p.logic.block("btn").is_none());
         assert!(p.logic.block("btn_2").is_none());
@@ -326,7 +322,7 @@ fqbn = \"x:y:z\"
     #[test]
     fn rename_moves_copies() {
         let mut p = project();
-        p.add_tag_copy("btn", at(0.0)).unwrap();
+        p.add_tag_copy("btn", at(0)).unwrap();
         p.rename_block("btn", "button").unwrap();
         assert_eq!(
             p.logic.block("btn_2").unwrap().tag.as_deref(),

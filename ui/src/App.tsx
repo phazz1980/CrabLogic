@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as api from "@/api";
-import type { JobEvent, Status, Tree } from "@/api";
-import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@/checkreport";
+import * as api from "@crab/shared/api";
+import type { JobEvent, Status, Tree } from "@crab/shared/api";
+import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@crab/shared/checkreport";
 import { AppBar } from "@/components/AppBar";
 import { usePanelPins } from "@/components/panelPins";
 import { NavRail, type Mode } from "@/components/NavRail";
@@ -17,9 +17,9 @@ import { setSimFrame } from "@/logic/simStore";
 import { BlockDialog } from "@/logic/BlockDialog";
 import { CheckPanel } from "@/logic/CheckPanel";
 import { LogicCanvas } from "@/logic/LogicCanvas";
-import type { FocusRequest, FocusTarget } from "@/logic/tags";
+import type { FocusRequest, FocusTarget } from "@crab/shared/logic/tags";
 import { PanelView } from "@/panel/PanelView";
-import type { PanelSelection } from "@/panel/selection";
+import type { PanelGroup, PanelSelection } from "@crab/shared/panel/selection";
 import { usePanelData, type PanelData } from "@/panel/usePanel";
 import { useTheme } from "@/theme/useTheme";
 
@@ -46,6 +46,8 @@ export interface CentreAreaProps {
   onPanelIndexChange: (index: number) => void;
   panelSelected: PanelSelection;
   onPanelSelect: (sel: PanelSelection) => void;
+  panelGroup: PanelGroup | null;
+  onPanelGroup: (group: PanelGroup | null) => void;
   onPanelEdited: (next?: PanelSelection) => void;
   onPanelError: (e: unknown) => void;
   onPanelNotice: (text: string) => void;
@@ -75,6 +77,8 @@ function CentreArea({
   onPanelIndexChange,
   panelSelected,
   onPanelSelect,
+  panelGroup,
+  onPanelGroup,
   onPanelEdited,
   onPanelError,
   onPanelNotice,
@@ -110,6 +114,8 @@ function CentreArea({
       index={panelIndex}
       onIndexChange={onPanelIndexChange}
       selection={panelSelected}
+      group={panelGroup}
+      onGroup={onPanelGroup}
       revision={revision}
       onSelect={onPanelSelect}
       onEdited={onPanelEdited}
@@ -144,6 +150,16 @@ export default function App() {
   /** The panel sheet shown (its index) and the selected item of it. */
   const [panelIndex, setPanelIndex] = useState(0);
   const [panelSelected, setPanelSelected] = useState<PanelSelection>(null);
+  /** The group of the last frame: a selection and a group are never both set. */
+  const [panelGroup, setPanelGroup] = useState<PanelGroup | null>(null);
+  const selectPanel = useCallback((sel: PanelSelection) => {
+    setPanelSelected(sel);
+    setPanelGroup(null);
+  }, []);
+  const onPanelGroup = useCallback((group: PanelGroup | null) => {
+    setPanelGroup(group);
+    setPanelSelected(null);
+  }, []);
   const panel = usePanelData(panelIndex, mode === "panel", revision);
   /** The last job (upload or flash) from the backend. */
   const [job, setJob] = useState<JobEvent | null>(null);
@@ -247,7 +263,10 @@ export default function App() {
   /** A panel edit is done: the selection it names is shown, and every view is read again. */
   const onPanelEdited = useCallback(
     (next?: PanelSelection) => {
-      if (next !== undefined) setPanelSelected(next);
+      if (next !== undefined) {
+        setPanelSelected(next);
+        setPanelGroup(null);
+      }
       void reload();
     },
     [reload],
@@ -502,9 +521,12 @@ export default function App() {
           onPanelIndexChange={(next) => {
             setPanelIndex(next);
             setPanelSelected(null);
+            setPanelGroup(null);
           }}
           panelSelected={panelSelected}
-          onPanelSelect={setPanelSelected}
+          onPanelSelect={selectPanel}
+          panelGroup={panelGroup}
+          onPanelGroup={onPanelGroup}
           onPanelEdited={onPanelEdited}
           onPanelError={onPanelError}
           onPanelNotice={showInfo}

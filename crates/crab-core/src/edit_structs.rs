@@ -275,8 +275,8 @@ fqbn = \"x:y:z\"
     fn pos() -> BlockPos {
         BlockPos {
             sheet: 1,
-            x: 0.0,
-            y: 0.0,
+            x: 0,
+            y: 0,
         }
     }
 

@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip } from "@/components/ui/tooltip";
-import type { Status } from "@/api";
+import type { Status } from "@crab/shared/api";
 import type { ThemeControls } from "@/theme/useTheme";
 import { SettingsPopover } from "@/components/SettingsPopover";
 import { UploadPopover } from "@/components/UploadPopover";

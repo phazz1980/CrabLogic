@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
-import * as api from "@/api";
-import type { PanelSheets } from "@/api";
+import * as api from "@crab/shared/api";
+import type { PanelSheets } from "@crab/shared/api";
 import { Card, CardContent } from "@/components/ui/card";
-import type { PanelSelection } from "@/panel/selection";
+import type { PanelSelection } from "@crab/shared/panel/selection";
 
 export const LANGUAGE_NAMES: Record<string, string> = {
   ru: "Русский",

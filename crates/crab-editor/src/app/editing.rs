@@ -59,9 +59,11 @@ impl EditorApp {
                     p.move_block(
                         id,
                         crab_core::layout::BlockPos {
-                            x: (pos.x + delta.0).max(0.0),
-                            y: (pos.y + delta.1).max(0.0),
-                            ..pos
+                            ..crab_core::layout::BlockPos::from_f32(
+                                pos.sheet,
+                                (pos.xy_f32().0 + delta.0).max(0.0),
+                                (pos.xy_f32().1 + delta.1).max(0.0),
+                            )
                         },
                     )?;
                 }

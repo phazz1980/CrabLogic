@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from "react";
-import * as api from "@/api";
-import type { VariableInfo } from "@/api";
+import * as api from "@crab/shared/api";
+import type { VariableInfo } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { VARIABLE_TYPES } from "@/logic/tags";
+import { VARIABLE_TYPES } from "@crab/shared/logic/tags";
 
 function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;

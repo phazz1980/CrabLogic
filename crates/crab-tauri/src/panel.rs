@@ -10,7 +10,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use crab_core::panel_element::ElementDef;
 use crab_core::{check_panel, DeviceKind, Library, Project, SheetId};
 use crab_schematic::edit;
-use crab_schematic::hit::Hit;
+use crab_schematic::hit::{self, Bounds, Hit};
 use crab_schematic::{
     build_document_in, element_preview, Align, Document, Format, Item, ItemKind, Lang, Op, Sheet,
 };
@@ -467,6 +467,21 @@ pub fn hit_json(hit: Hit) -> HitJson {
     }
 }
 
+/// What a rubber-band frame on a sheet takes: the devices whose symbols touch it and the wire keys
+/// with a point in it.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct PanelGroup {
+    pub devices: Vec<String>,
+    pub wires: Vec<String>,
+}
+
+/// The group picked by the frame from the corner `(x0, y0)` to `(x1, y1)` (any order) on `sheet`.
+pub fn group(sheet: &Sheet, x0: f32, y0: f32, x1: f32, y1: f32) -> PanelGroup {
+    let frame = Bounds::from_min_max(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+    let (devices, wires) = hit::group_in(sheet, frame);
+    PanelGroup { devices, wires }
+}
+
 /// A group of the palette and its entries.
 #[derive(Debug, Serialize)]
 pub struct PaletteGroupJson {
@@ -795,5 +810,58 @@ mod tests {
             panel.cut.contains(&wire) || !panel.links.iter().any(|l| l.key() == wire),
             "{wire}"
         );
+    }
+
+    #[test]
+    fn a_frame_takes_the_devices_on_the_page_and_nothing_far_outside() {
+        let state = open_pump();
+        let drawing = state
+            .panel_sheets()
+            .expect("sheets")
+            .sheets
+            .iter()
+            .find(|s| matches!(s.kind, "power" | "control"))
+            .map(|s| s.index)
+            .expect("drawing sheet");
+        let page = state.panel_sheet(drawing).expect("sheet").page;
+        // The corners in either order give the same frame.
+        let whole = state
+            .panel_group(drawing, page.w, page.h, 0.0, 0.0)
+            .expect("group");
+        assert!(!whole.devices.is_empty(), "no device on the page");
+        let far = state
+            .panel_group(drawing, -9000.0, -9000.0, -8000.0, -8000.0)
+            .expect("group");
+        assert!(far.devices.is_empty() && far.wires.is_empty());
+    }
+
+    #[test]
+    fn moving_many_keys_is_one_undo_step() {
+        let mut state = open_pump();
+        let count = state.panel_sheets().expect("sheets").sheets.len();
+        let keys: Vec<String> = (1..count)
+            .filter_map(|index| state.panel_sheet(index).ok())
+            .flat_map(|sheet| sheet.items)
+            .filter(|item| item.kind == "symbol")
+            .filter_map(|item| item.key)
+            .take(2)
+            .collect();
+        assert_eq!(keys.len(), 2, "two movable symbols in pump");
+        state
+            .panel_layout_edit(PanelEdit::MoveMany {
+                keys: keys.clone(),
+                dx: 8.0,
+                dy: 4.0,
+            })
+            .expect("move many");
+        let layout = state.project_copy().expect("project").panel_layout;
+        for key in &keys {
+            assert_ne!(layout.shift(key), (0.0, 0.0), "{key}");
+        }
+        assert!(state.undo());
+        let layout = state.project_copy().expect("project").panel_layout;
+        for key in &keys {
+            assert_eq!(layout.shift(key), (0.0, 0.0), "{key}");
+        }
     }
 }

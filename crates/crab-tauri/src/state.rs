@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use crab_core::library::{ParamDef, ParamKind};
 use crab_core::panel_element::ElementDef;
-use crab_core::{Block, Library, Project};
+use crab_core::{symbol_key, Block, Library, Project, WireLink};
 use crab_schematic::edit;
-use crab_schematic::hit::hit_at;
+use crab_schematic::hit::{bus_hit, hit_at, port_at, power_feed, PowerEnd};
+use crab_schematic::nets;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -324,15 +325,7 @@ impl AppState {
                     x,
                     y,
                 } => p
-                    .add_struct_block(
-                        kind,
-                        name,
-                        crab_core::BlockPos {
-                            sheet: *sheet,
-                            x: *x,
-                            y: *y,
-                        },
-                    )
+                    .add_struct_block(kind, name, crab_core::BlockPos::from_f32(*sheet, *x, *y))
                     .map(|id| added = Some(id)),
             };
             done.map_err(|e| e.to_string())
@@ -668,6 +661,8 @@ pub enum PanelEdit {
     /// The symbol, the text, the rows or the supply line `key` moved by `(dx, dy)`, along the axes
     /// it can move (`edit::move_axes`).
     Move { key: String, dx: f32, dy: f32 },
+    /// Every item of `keys` moved by `(dx, dy)` as `Move` does, in one undo step.
+    MoveMany { keys: Vec<String>, dx: f32, dy: f32 },
     /// The middle segment of the wire `key` put at the height `y`.
     Bend { key: String, y: f32 },
     /// The vertical segment at the start (`start`) or the end of the wire `key` put at `x`; `both`:
@@ -683,6 +678,22 @@ pub enum PanelEdit {
     JogLevel { key: String, start: bool, y: f32 },
     /// The automatic place of `key` is back: its offset, its bend and its jogs.
     Reset { key: String },
+    /// The supply line `k` of the power sheet `index` carried on to the document sheet `to`; without
+    /// `k` the whole sheet. `None` takes the setting back.
+    BusTo {
+        index: usize,
+        #[serde(default)]
+        k: Option<usize>,
+        #[serde(default)]
+        to: Option<usize>,
+    },
+    /// The rows of the supply line device `device` carried on to the document sheet `to`; `None`
+    /// takes the setting back.
+    LineTo {
+        device: String,
+        #[serde(default)]
+        to: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -775,6 +786,25 @@ impl AppState {
         Ok(hit_at(&doc, index, &project.panel, x, y, tol, shift).map(panel::hit_json))
     }
 
+    /// The devices and wires a rubber-band frame from `(x0, y0)` to `(x1, y1)` takes on the sheet
+    /// `index`, see [`panel::group`].
+    pub fn panel_group(
+        &self,
+        index: usize,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    ) -> Result<panel::PanelGroup, String> {
+        let project = self.open_project()?;
+        let doc = panel::build(project, &self.library)?;
+        let sheet = doc
+            .sheets
+            .get(index)
+            .ok_or_else(|| format!("Нет листа {index}"))?;
+        Ok(panel::group(sheet, x0, y0, x1, y1))
+    }
+
     /// The palette of the panel, see [`panel::palette`].
     pub fn panel_palette(&self) -> Result<Vec<PaletteGroupJson>, String> {
         let project = self.open_project()?;
@@ -819,6 +849,75 @@ impl AppState {
         Ok(id)
     }
 
+    /// Connects the terminal `from` (`K1:A1`) to what a wire released at `(x, y)` on the sheet
+    /// `index` ends on, as the editor does on release (`canvas.rs`, `Drag::Link`): a switching pole
+    /// on a supply line or on the load side of another device feeds the device («Питается от»); a
+    /// free terminal joins a supply line (`bus:<line>`) or another terminal. One undo step; nothing
+    /// changes when the wire ends nowhere.
+    pub fn panel_connect(
+        &mut self,
+        index: usize,
+        from: &str,
+        x: f32,
+        y: f32,
+        tol: f32,
+    ) -> Result<(), String> {
+        let (from_dev, from_term) = from
+            .split_once(':')
+            .filter(|(d, t)| !d.is_empty() && !t.is_empty())
+            .ok_or_else(|| format!("вывод «{from}»: нужен вид устройство:вывод, например K1:A2"))?;
+        let project = self.open_project()?;
+        let doc = panel::build(project, &self.library)?;
+        let sheet = doc
+            .sheets
+            .get(index)
+            .ok_or_else(|| format!("Нет листа {index}"))?;
+        // The terminal the wire started from is not its own end.
+        let target = port_at(sheet, &project.panel, (x, y), tol).filter(|(device, terminal, _)| {
+            (device.as_str(), terminal.as_str()) != (from_dev, from_term)
+        });
+        let bus = bus_hit(sheet, (x, y), tol).filter(|_| target.is_none());
+        let end = match (&target, &bus) {
+            (Some((device, terminal, _)), _) => Some(PowerEnd::Pin(device, terminal)),
+            (None, Some(_)) => Some(PowerEnd::Bus),
+            (None, None) => None,
+        };
+        let feed = end.and_then(|end| power_feed(&project.panel, (from_dev, from_term), end));
+        let link = match (&feed, &target, &bus) {
+            (Some(_), _, _) => None,
+            (None, None, Some((_, k))) => {
+                nets::mains(project.panel.supply)
+                    .get(*k)
+                    .map(|line| WireLink {
+                        from: from.to_owned(),
+                        to: format!("bus:{line}"),
+                    })
+            }
+            (None, Some((device, terminal, _)), None) => Some(WireLink {
+                from: from.to_owned(),
+                to: format!("{device}:{terminal}"),
+            }),
+            (None, _, _) => None,
+        };
+        if feed.is_none() && link.is_none() {
+            return Err("Провод не попал ни на вывод, ни на линию питания".to_owned());
+        }
+        self.edit_project(|project| {
+            if let Some((device, parent)) = &feed {
+                project.panel.feed_from(device, parent.as_deref())?;
+                // The device goes under its new place by itself.
+                project
+                    .panel_layout
+                    .clear_symbol(&symbol_key("power", device));
+            } else if let Some(link) = &link {
+                if !project.panel.links.contains(link) {
+                    project.panel.links.push(link.clone());
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Moves, bends, jogs or resets a part of the manual layout. One undo step.
     pub fn panel_layout_edit(&mut self, change: PanelEdit) -> Result<(), String> {
         self.open_project()?;
@@ -828,6 +927,12 @@ impl AppState {
                 PanelEdit::Move { key, dx, dy } => {
                     let (x, y) = edit::moved_shift(layout, key, *dx, *dy);
                     layout.set_shift(key, x, y);
+                }
+                PanelEdit::MoveMany { keys, dx, dy } => {
+                    for key in keys {
+                        let (x, y) = edit::moved_shift(layout, key, *dx, *dy);
+                        layout.set_shift(key, x, y);
+                    }
                 }
                 PanelEdit::Bend { key, y } => layout.set_bend(key, Some(*y)),
                 PanelEdit::JogLevel { key, start, y } => {
@@ -845,6 +950,11 @@ impl AppState {
                     }
                 }
                 PanelEdit::Reset { key } => edit::reset_layout(layout, key),
+                PanelEdit::BusTo { index, k, to } => match k {
+                    Some(k) => layout.set_bus_line_to(*index, *k, *to),
+                    None => layout.set_bus_to(*index, *to),
+                },
+                PanelEdit::LineTo { device, to } => layout.set_line_to(device, *to),
             }
             Ok(())
         })
@@ -1124,6 +1234,31 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("crab-tauri-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir.join("saved.crab")
+    }
+
+    #[test]
+    fn bus_and_line_carry_on_are_set_and_taken_back() {
+        let mut state = open_pump();
+        let bus = |k: Option<usize>, to: Option<usize>| PanelEdit::BusTo { index: 0, k, to };
+        state
+            .panel_layout_edit(bus(Some(1), Some(3)))
+            .expect("bus line set");
+        assert_eq!(current(&state).panel_layout.bus_line_to(0, 1), Some(3));
+        state
+            .panel_layout_edit(bus(Some(1), None))
+            .expect("bus line taken back");
+        assert_eq!(current(&state).panel_layout.bus_line_to(0, 1), None);
+
+        let line = |to: Option<usize>| PanelEdit::LineTo {
+            device: "L2.1".to_owned(),
+            to,
+        };
+        state.panel_layout_edit(line(Some(2))).expect("line set");
+        assert_eq!(current(&state).panel_layout.line_to("L2.1"), Some(2));
+        state
+            .panel_layout_edit(line(None))
+            .expect("line taken back");
+        assert_eq!(current(&state).panel_layout.line_to("L2.1"), None);
     }
 
     #[test]
@@ -1533,5 +1668,74 @@ mod tests {
             "reopened project equals the saved one"
         );
         std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    /// Where the wire is let go on the sheet of the pump's power side (index 1): a supply line
+    /// at `y` 74, the terminal `M1:L` (a motor, no switching pole) and the terminal `Q2:1` (a
+    /// supply pole of a breaker).
+    const BUS_POINT: (f32, f32) = (250.0, 74.0);
+    const Q2_SUPPLY: (f32, f32) = (430.0, 154.0);
+    const EMPTY_PAPER: (f32, f32) = (5.0, 5.0);
+
+    #[test]
+    fn a_wire_let_go_on_a_supply_line_joins_the_line() {
+        let mut state = open_pump();
+        let line =
+            crab_schematic::nets::mains(state.open_project().expect("project").panel.supply)[0];
+        state
+            .panel_connect(1, "M1:L", BUS_POINT.0, BUS_POINT.1, 1.0)
+            .expect("connect to the line");
+        let project = current(&state);
+        let link = WireLink {
+            from: "M1:L".to_owned(),
+            to: format!("bus:{line}"),
+        };
+        assert!(
+            project.panel.links.contains(&link),
+            "{:?}",
+            project.panel.links
+        );
+        // One undo step takes the wire back.
+        assert!(state.undo());
+        assert!(!current(&state).panel.links.contains(&link));
+    }
+
+    #[test]
+    fn a_supply_pole_let_go_on_a_supply_line_feeds_its_device() {
+        let mut state = open_pump();
+        state
+            .panel_connect(1, "Q1:1", BUS_POINT.0, BUS_POINT.1, 1.0)
+            .expect("the breaker is fed from the line");
+        assert!(state.undo());
+    }
+
+    #[test]
+    fn a_wire_let_go_on_a_terminal_joins_it_and_its_own_start_is_refused() {
+        let mut state = open_pump();
+        state
+            .panel_connect(1, "M1:L", Q2_SUPPLY.0, Q2_SUPPLY.1, 1.0)
+            .expect("connect to the terminal");
+        let link = WireLink {
+            from: "M1:L".to_owned(),
+            to: "Q2:1".to_owned(),
+        };
+        assert!(current(&state).panel.links.contains(&link));
+        // Released on its own terminal: nothing ends there, no edit.
+        let before = state.status().can_undo;
+        assert!(state.panel_connect(1, "M1:L", 255.0, 574.0, 1.0).is_err());
+        assert_eq!(state.status().can_undo, before);
+    }
+
+    #[test]
+    fn a_wire_let_go_on_empty_paper_is_refused_without_an_edit() {
+        let mut state = open_pump();
+        let before = state.status().can_undo;
+        let project = current(&state);
+        let error = state
+            .panel_connect(1, "M1:L", EMPTY_PAPER.0, EMPTY_PAPER.1, 1.0)
+            .expect_err("empty paper");
+        assert!(error.contains("Провод не попал"), "{error}");
+        assert_eq!(state.status().can_undo, before);
+        assert_eq!(current(&state).panel.links, project.panel.links);
     }
 }

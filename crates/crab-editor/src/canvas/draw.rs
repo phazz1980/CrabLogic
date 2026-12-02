@@ -380,6 +380,7 @@ pub(super) fn draw_links(ui: &mut Ui, f: &Frame, live: Live, click_pos: Option<P
     let mut wire_labels = Vec::new();
     let mut text_labels = Vec::new();
     let mut wire_lines = Vec::new();
+    let laid = laid_wires(project, f.lib);
     for link in &logic.links {
         let (Some((a, ty)), Some((b, _))) =
             (port_screen(&link.from, true), port_screen(&link.to, false))
@@ -418,13 +419,36 @@ pub(super) fn draw_links(ui: &mut Ui, f: &Frame, live: Live, click_pos: Option<P
                     xf.pos(Pos2::new(0.0, band.body_top() + v)).y
                 }
             });
-            let raw = route(a, b, 12.0 * z, bend);
-            // The middle segment can be dragged to reroute the link.
-            let seg = if forward {
-                (raw[1], raw[2])
-            } else {
-                (raw[2], raw[3])
-            };
+            // The wire `crab-layout` laid, while its ends sit on the ports; a block being
+            // dragged gets the plain route until the drop lays it again.
+            let routed = laid.get(&link.to).and_then(|(pts, from_trunk)| {
+                let pos = project.layout.blocks.get(&link.from.block)?;
+                let wr = f.world_rect.get(link.from.block.as_str())?;
+                let (ox, oy) = (wr.min.x - pos.x as f32, wr.min.y - pos.y as f32);
+                let s: Vec<Pos2> = pts
+                    .iter()
+                    .map(|&(x, y)| xf.pos(Pos2::new(x as f32 + ox, y as f32 + oy)))
+                    .collect();
+                let fits = s.last()?.distance(b) < 1.0 && (*from_trunk || s[0].distance(a) < 1.0);
+                fits.then_some(s)
+            });
+            let raw = routed.unwrap_or_else(|| route(a, b, 12.0 * z, bend));
+            // The middle segment can be dragged to reroute the link: the first inner one along
+            // y (forward) or along x (backward).
+            let seg = raw
+                .windows(2)
+                .skip(1)
+                .take(raw.len().saturating_sub(3))
+                .map(|w| (w[0], w[1]))
+                .find(|(p, q)| {
+                    if forward {
+                        (p.x - q.x).abs() < 0.5
+                    } else {
+                        (p.y - q.y).abs() < 0.5
+                    }
+                })
+                // A straight wire has no middle segment: no handle.
+                .unwrap_or((raw[0], raw[0]));
             if let (Some(band), true) = (band, seg.0.distance(seg.1) > 4.0) {
                 handle = Some((Rect::from_two_pos(seg.0, seg.1).expand(4.0), forward, *band));
             }

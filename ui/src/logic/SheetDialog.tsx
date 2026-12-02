@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { SheetInfo } from "@/api";
+import type { SheetInfo } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
-import * as api from "@/api";
-import type { UartConfig } from "@/api";
+import * as api from "@crab/shared/api";
+import type { UartConfig } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 

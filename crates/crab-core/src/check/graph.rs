@@ -8,6 +8,8 @@ pub(super) struct Edge {
     pub(super) link: Option<usize>,
     pub(super) from: usize,
     pub(super) to: usize,
+    /// From a «выполнить после» link: never taken for a feedback through memory.
+    pub(super) order: bool,
 }
 
 /// Resolves link ends to blocks and ports.
@@ -121,6 +123,7 @@ pub(super) fn check_links(
             link: Some(li),
             from: fi,
             to: ti,
+            order: false,
         });
     }
     edges
@@ -236,6 +239,7 @@ pub(super) fn check_vars(
                 link: None,
                 from,
                 to,
+                order: false,
             })
         })
         .collect()
@@ -289,6 +293,7 @@ pub(super) fn check_tags(
                         link: None,
                         from: t,
                         to: i,
+                        order: false,
                     });
                 }
                 None
@@ -296,6 +301,40 @@ pub(super) fn check_tags(
         };
         if let Some(message) = problem {
             report.block_error(DiagKind::Tag, id, message);
+        }
+    }
+    edges
+}
+
+/// «Выполнить после» links as edges; a link naming a missing block is an error.
+pub(super) fn check_order(logic: &Logic, report: &mut Report) -> Vec<Edge> {
+    let index = |id: &str| logic.blocks.iter().position(|b| b.id == id);
+    let mut edges = Vec::new();
+    for o in &logic.order {
+        match (index(&o.before), index(&o.after)) {
+            (Some(from), Some(to)) => edges.push(Edge {
+                link: None,
+                from,
+                to,
+                order: true,
+            }),
+            _ => {
+                let missing = if index(&o.before).is_none() {
+                    &o.before
+                } else {
+                    &o.after
+                };
+                report.push(
+                    DiagKind::LinkEnds,
+                    Severity::Error,
+                    None,
+                    None,
+                    format!(
+                        "«{}» выполнить после «{}»: нет блока «{missing}»",
+                        o.after, o.before
+                    ),
+                );
+            }
         }
     }
     edges
@@ -322,7 +361,7 @@ pub(super) fn order_blocks(
     let mut indegree = vec![0usize; n];
     let mut active = vec![Vec::new(); n];
     for e in edges {
-        if in_loop(e) && has_memory(e.to) {
+        if in_loop(e) && has_memory(e.to) && !e.order {
             report.feedback.extend(e.link);
         } else {
             active[e.from].push(e.to);
@@ -357,14 +396,21 @@ pub(super) fn order_blocks(
         stuck.sort_by_key(|&i| (scc[i], i));
         for group in stuck.chunk_by(|&a, &b| scc[a] == scc[b]) {
             let ids: Vec<&str> = group.iter().map(|&i| logic.blocks[i].id.as_str()).collect();
-            report.block_error(
-                DiagKind::Loop,
-                ids[0],
+            let by_order = edges
+                .iter()
+                .any(|e| e.order && group.contains(&e.from) && group.contains(&e.to));
+            let message = if by_order {
+                format!(
+                    "цикл порядка выполнения: {} — уберите одну из связей «выполнить после»",
+                    ids.join(", ")
+                )
+            } else {
                 format!(
                     "цикл без блока с памятью: {} — разорвите его триггером или таймером",
                     ids.join(", ")
-                ),
-            );
+                )
+            };
+            report.block_error(DiagKind::Loop, ids[0], message);
         }
     }
 }
@@ -448,4 +494,101 @@ pub(super) fn strongly_connected(succ: &[Vec<usize>]) -> Vec<usize> {
         }
     }
     s.comp
+}
+
+/// Blocks sharing a variable, tag, array or structure, at least one of them writing, with no
+/// path of links (or «выполнить после») between them: only the order of lines decides.
+pub(super) fn check_ambiguous_order(
+    logic: &Logic,
+    defs: &[Option<&BlockDef>],
+    edges: &[Edge],
+    report: &mut Report,
+) {
+    use crate::array_blocks::{array_name, ArrayOp, DEST_PARAM};
+    use crate::struct_blocks::{struct_name, PACK};
+
+    let n = logic.blocks.len();
+    let mut succ = vec![Vec::new(); n];
+    for e in edges {
+        succ[e.from].push(e.to);
+    }
+    // An output block (no outputs of its own) drives its tag; any other one reads it.
+    let drives = |i: usize| defs[i].is_some_and(|d| d.outputs.is_empty());
+    let mut uses: std::collections::BTreeMap<(&str, String), Vec<(usize, bool)>> =
+        std::collections::BTreeMap::new();
+    let mut add = |kind: &'static str, name: &str, i: usize, writes: bool| {
+        uses.entry((kind, name.to_owned()))
+            .or_default()
+            .push((i, writes));
+    };
+    for (i, b) in logic.blocks.iter().enumerate() {
+        if let Some(v) = b.var_name() {
+            add("var", v, i, b.kind == crate::vars::VAR_SET);
+        }
+        if let Some(t) = &b.tag {
+            add("tag", t, i, drives(i));
+            if let Some(owner) = logic.blocks.iter().position(|o| o.id == *t) {
+                add("tag", t, owner, drives(owner));
+            }
+        }
+        if let Some(a) = array_name(b) {
+            let op = ArrayOp::from_kind(&b.kind);
+            let writes = matches!(
+                op,
+                Some(
+                    ArrayOp::Set | ArrayOp::Fill | ArrayOp::Shift | ArrayOp::Ring | ArrayOp::Stack
+                )
+            );
+            add("array", a, i, writes);
+            if op == Some(ArrayOp::Copy) {
+                if let Some(ParamValue::Text(dest)) = b.params.get(DEST_PARAM) {
+                    add("array", dest, i, true);
+                }
+            }
+        }
+        if let Some(s) = struct_name(b) {
+            add("struct", s, i, b.kind == PACK);
+        }
+    }
+    let reaches = |from: usize, to: usize| {
+        let mut seen = vec![false; n];
+        let mut stack = vec![from];
+        while let Some(k) = stack.pop() {
+            if k == to {
+                return true;
+            }
+            for &m in &succ[k] {
+                if !std::mem::replace(&mut seen[m], true) {
+                    stack.push(m);
+                }
+            }
+        }
+        false
+    };
+    let mut told = std::collections::BTreeSet::new();
+    for group in uses.values() {
+        for (x, &(i, wi)) in group.iter().enumerate() {
+            for &(j, wj) in &group[x + 1..] {
+                let pair = (i.min(j), i.max(j));
+                if i == j || !(wi || wj) || told.contains(&pair) {
+                    continue;
+                }
+                if reaches(i, j) || reaches(j, i) {
+                    continue;
+                }
+                told.insert(pair);
+                let (a, b) = (&logic.blocks[pair.0].id, &logic.blocks[pair.1].id);
+                report.push(
+                    DiagKind::OrderAmbiguous,
+                    Severity::Warning,
+                    Some(a),
+                    None,
+                    format!(
+                        "порядок блоков «{a}» и «{b}» задан только порядком строк — свяжите их \
+                         или добавьте «выполнить после»"
+                    ),
+                );
+            }
+        }
+    }
 }

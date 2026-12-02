@@ -24,6 +24,7 @@ crab-build = { path = "../crab-build" }
 crab-web = { path = "../crab-web" }
 crab-pdf = { path = "../crab-pdf" }
 crab-schematic = { path = "../crab-schematic" }
+crab-layout = { path = "../crab-layout" }
 crab-sim = { path = "../crab-sim" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 

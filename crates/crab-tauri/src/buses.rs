@@ -716,12 +716,12 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 .blocks
                 .values()
                 .filter(|pos| pos.sheet == sheet)
-                .map(|pos| pos.y + 80.0)
-                .fold(0.0_f32, f32::max);
+                .map(|pos| pos.y + 80)
+                .fold(0, i32::max);
             let pos = crab_core::BlockPos {
                 sheet,
-                x: 40.0,
-                y: bottom + 20.0,
+                x: 40,
+                y: bottom + 20,
             };
             let id = p.add_block(lib, MENU, pos).map_err(|e| e.to_string())?;
             set(p, &id, "display", ParamValue::Text(display.clone()))
