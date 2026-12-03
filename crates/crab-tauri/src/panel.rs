@@ -98,7 +98,7 @@ pub enum OpJson {
         size: f32,
         align: &'static str,
         bold: bool,
-        vertical: bool,
+        turn: u8,
         rgb: String,
     },
 }
@@ -117,6 +117,13 @@ pub struct ItemJson {
     /// The position of a wire point among the points of its wire (`kind: "point"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
+    /// Turn and font size set by hand on a label (`size` 0 as drawn), and the size it is drawn at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawn_size: Option<f32>,
     pub ops: Vec<usize>,
     pub bbox: [f32; 4],
 }
@@ -160,7 +167,7 @@ pub fn sheet(p: &Project, lib: &Library, index: usize) -> Result<PanelSheet, Str
         items: sheet
             .items
             .iter()
-            .map(|item| item_json(item, &sheet.ops))
+            .map(|item| item_json(item, &sheet.ops, &p.panel_layout))
             .collect(),
     })
 }
@@ -271,7 +278,7 @@ pub(crate) fn op_json(op: &Op) -> OpJson {
             size,
             align,
             bold,
-            vertical,
+            turn,
             rgb,
         } => OpJson::Text {
             x: *x,
@@ -280,19 +287,22 @@ pub(crate) fn op_json(op: &Op) -> OpJson {
             size: *size,
             align: align_text(*align),
             bold: *bold,
-            vertical: *vertical,
+            turn: *turn,
             rgb: rgb_text(*rgb),
         },
     }
 }
 
-fn item_json(item: &Item, ops: &[Op]) -> ItemJson {
+fn item_json(item: &Item, ops: &[Op], layout: &crab_core::PanelLayout) -> ItemJson {
     let mut json = ItemJson {
         kind: "",
         device: None,
         view: None,
         key: None,
         index: None,
+        turn: None,
+        size: None,
+        drawn_size: None,
         ops: item.ops.clone(),
         bbox: [0.0; 4],
     };
@@ -316,6 +326,19 @@ fn item_json(item: &Item, ops: &[Op]) -> ItemJson {
         ItemKind::Label { key } => {
             json.kind = "label";
             json.key = Some(key.clone());
+            let (turn, size) = layout.label_style(key);
+            json.turn = Some(turn);
+            json.size = Some(size);
+            // The first text of the label shows the size it is drawn at now.
+            json.drawn_size = Some(
+                item.ops
+                    .iter()
+                    .find_map(|&i| match ops.get(i) {
+                        Some(Op::Text { size, .. }) => Some(*size),
+                        _ => None,
+                    })
+                    .unwrap_or(12.0),
+            );
         }
         ItemKind::Bus { index, k } => {
             json.kind = "bus";
@@ -362,27 +385,24 @@ fn extent(op: &Op) -> Vec<(f32, f32, f32, f32)> {
             text,
             size,
             align,
-            vertical,
+            turn,
             ..
         } => {
             let len = text.chars().count() as f32 * CHAR_RATIO * size;
-            // Horizontal text: `x` is the left edge, the middle or the right edge. Vertical text
-            // reads upwards, so its start (the left edge) is at `y`, and `x` is its middle line.
-            if *vertical {
-                let (y0, y1) = match align {
-                    Align::Left => (y - len, *y),
-                    Align::Center => (y - len / 2.0, y + len / 2.0),
-                    Align::Right => (*y, y + len),
-                };
-                vec![(x - size / 2.0, y0, x + size / 2.0, y1)]
-            } else {
-                let (x0, x1) = match align {
-                    Align::Left => (*x, x + len),
-                    Align::Center => (x - len / 2.0, x + len / 2.0),
-                    Align::Right => (x - len, *x),
-                };
-                vec![(x0, y - size / 2.0, x1, y + size / 2.0)]
-            }
+            // Along the run of the text from its start: `a` to `b` (as `hit::op_bounds`).
+            let (a, b) = match align {
+                Align::Left => (0.0, len),
+                Align::Center => (-len / 2.0, len / 2.0),
+                Align::Right => (-len, 0.0),
+            };
+            // Turned text: 1 runs up from `y`, 2 runs left from `x`, 3 runs down from `y`.
+            let (x0, y0, x1, y1) = match turn % 4 {
+                1 => (x - size / 2.0, y - b, x + size / 2.0, y - a),
+                2 => (x - b, y - size / 2.0, x - a, y + size / 2.0),
+                3 => (x - size / 2.0, y + a, x + size / 2.0, y + b),
+                _ => (x + a, y - size / 2.0, x + b, y + size / 2.0),
+            };
+            vec![(x0, y0, x1, y1)]
         }
     }
 }

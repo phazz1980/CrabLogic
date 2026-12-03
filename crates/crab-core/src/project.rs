@@ -1040,6 +1040,7 @@ fqbn = \"x:y:z\"
             data: Default::default(),
             rating: "230 В, 9 А".into(),
             part: String::new(),
+            comment: String::new(),
             bind: "pump.out".into(),
             load: "M1".into(),
             poles: None,

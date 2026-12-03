@@ -59,7 +59,7 @@ fn calls(markup: &str) -> (usize, usize, usize, usize, Vec<String>) {
             circles += 1;
         } else if line.starts_with("D(") {
             dots += 1;
-        } else if ["T(", "TB(", "TV("].iter().any(|c| line.starts_with(c)) {
+        } else if ["T(", "TB(", "TU("].iter().any(|c| line.starts_with(c)) {
             // The text is the last quoted argument.
             let text = line.rsplit_once(", \"").map_or("", |(_, t)| t);
             texts.push(text.trim_end_matches(')').trim_end_matches('"').to_owned());

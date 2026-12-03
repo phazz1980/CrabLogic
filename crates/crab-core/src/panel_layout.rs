@@ -215,24 +215,60 @@ impl TryFrom<PlacedFile> for Placed {
 
 /// Offset of a device symbol from its automatic place, in units of 1/4 mm.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SymbolShiftFile")]
 pub struct SymbolShift {
     pub dx: f32,
     pub dy: f32,
-    /// For a text: turned by 90°.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub vertical: bool,
+    /// For a text: quarter turns counter-clockwise, 0..=3 (0 to 3 times 90°).
+    #[serde(default, skip_serializing_if = "is_zero_turn")]
+    pub turn: u8,
     /// For a text: the size of the font in units of 1/4 mm; 0 is the size the drawing gives it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub size: f32,
+}
+
+/// The file form of a shift: files written before the turn read `vertical = true` as one turn.
+#[derive(Deserialize)]
+struct SymbolShiftFile {
+    #[serde(default)]
+    dx: f32,
+    #[serde(default)]
+    dy: f32,
+    #[serde(default)]
+    vertical: bool,
+    #[serde(default)]
+    turn: u8,
+    #[serde(default)]
+    size: f32,
+}
+
+impl From<SymbolShiftFile> for SymbolShift {
+    fn from(file: SymbolShiftFile) -> Self {
+        let turn = if file.turn == 0 && file.vertical {
+            1
+        } else {
+            file.turn % 4
+        };
+        Self {
+            dx: file.dx,
+            dy: file.dy,
+            turn,
+            size: file.size,
+        }
+    }
 }
 
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
 }
 
+fn is_zero_turn(v: &u8) -> bool {
+    *v == 0
+}
+
 impl SymbolShift {
     fn is_default(&self) -> bool {
-        self.dx == 0.0 && self.dy == 0.0 && !self.vertical && self.size == 0.0
+        self.dx == 0.0 && self.dy == 0.0 && self.turn == 0 && self.size == 0.0
     }
 }
 
@@ -557,17 +593,16 @@ impl PanelLayout {
         }
     }
 
-    /// Turn and font size of a text: `(vertical, size)`, size 0 for the one of the drawing.
-    pub fn label_style(&self, key: &str) -> (bool, f32) {
-        self.symbols
-            .get(key)
-            .map_or((false, 0.0), |s| (s.vertical, s.size))
+    /// Turn (quarter turns counter-clockwise, 0..=3) and font size of a text: `(turn, size)`, size 0
+    /// for the one of the drawing.
+    pub fn label_style(&self, key: &str) -> (u8, f32) {
+        self.symbols.get(key).map_or((0, 0.0), |s| (s.turn, s.size))
     }
 
-    /// Sets the turn and the font size of a text; the shift stays.
-    pub fn set_label_style(&mut self, key: &str, vertical: bool, size: f32) {
+    /// Sets the turn (taken modulo four quarter turns) and the font size of a text; the shift stays.
+    pub fn set_label_style(&mut self, key: &str, turn: u8, size: f32) {
         let mut entry = self.symbols.get(key).copied().unwrap_or_default();
-        entry.vertical = vertical;
+        entry.turn = turn % 4;
         entry.size = if size.is_finite() && size > 0.0 {
             size.round().clamp(4.0, 80.0)
         } else {
@@ -720,6 +755,12 @@ impl PanelLayout {
             .or_else(|| self.bus_to(index))
     }
 
+    /// Whether the line `k` of the power sheet `index` is set not to be carried on at all (the
+    /// target `0`): it ends there, with no reference to a later sheet.
+    pub fn bus_line_off(&self, index: usize, k: usize) -> bool {
+        self.bus_line_to(index, k) == Some(0)
+    }
+
     /// Carries the single line `k` of the power sheet `index` on to the sheet `to`; `None` takes its
     /// own setting back (it follows the whole sheet again).
     pub fn set_bus_line_to(&mut self, index: usize, k: usize, to: Option<usize>) {
@@ -810,6 +851,7 @@ mod tests {
                     data: Default::default(),
                     rating: String::new(),
                     part: String::new(),
+                    comment: String::new(),
                     bind: String::new(),
                     load: String::new(),
                     poles: None,
@@ -1082,11 +1124,30 @@ y = 0.0
     fn bus_to_survives_a_toml_round_trip() {
         let mut layout = PanelLayout::default();
         layout.set_bus_to(0, Some(4));
-        layout.set_label_style("label:K1:name", true, 20.0);
+        layout.set_label_style("label:K1:name", 3, 20.0);
         let text = toml::to_string(&layout).unwrap();
         let back: PanelLayout = toml::from_str(&text).unwrap();
         assert_eq!(back, layout);
         assert_eq!(back.bus_to(0), Some(4));
+        assert_eq!(back.label_style("label:K1:name"), (3, 20.0));
+    }
+
+    #[test]
+    fn old_vertical_flag_reads_as_one_turn_and_turns_wrap() {
+        let old: PanelLayout = toml::from_str(
+            "[symbols.\"text:1\"]
+dx = 0.0
+dy = 0.0
+vertical = true
+",
+        )
+        .unwrap();
+        assert_eq!(old.label_style("text:1"), (1, 0.0));
+        let mut layout = old;
+        layout.set_label_style("text:1", 4, 0.0);
+        assert_eq!(layout.label_style("text:1"), (0, 0.0));
+        let text = toml::to_string(&layout).unwrap();
+        assert!(!text.contains("vertical"), "{text}");
     }
 
     #[test]

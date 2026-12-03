@@ -178,6 +178,8 @@ pub const RUN_STEP: f32 = 10.0;
 const RUN_STUB: f32 = 30.0;
 /// The name of a row stands this far above it (as the names of the other buses).
 const RUN_NAME_DY: f32 = 9.0;
+/// How far left of the start of a carried row its reference stands (as on a bus).
+const CUT_REF_DX: f32 = 38.0;
 
 /// Y where pole `k` of a supply line with `n` poles turns away from its device.
 fn run_turn(top: f32, k: usize, n: usize, cut: bool) -> f32 {
@@ -230,14 +232,17 @@ pub fn draw_run_rows(c: &mut Canvas, poles: &[f32], top: f32, names: &[String], 
             }
             Some(cut) => {
                 c.line(&[(cut.start, y), (run.end, y)], THICK, INK);
+                // As a bus that comes from another sheet: the reference before the line, by the
+                // frame, and the name above the start.
                 c.text(
-                    cut.start,
-                    y - RUN_NAME_DY,
-                    &format!("{} {name}", cut.to_cut),
+                    cut.start - CUT_REF_DX,
+                    y,
+                    &cut.to_cut,
                     TEXT,
                     Align::Left,
                     INK,
                 );
+                c.text(cut.start, y - RUN_NAME_DY, name, TEXT, Align::Left, INK);
             }
         }
         c.text(run.end, y - RUN_NAME_DY, name, TEXT, Align::Right, INK);

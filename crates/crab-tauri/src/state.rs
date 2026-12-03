@@ -682,6 +682,9 @@ pub enum PanelEdit {
     RemovePoint { key: String, point: usize },
     /// The automatic place of `key` is back: its offset and its break points.
     Reset { key: String },
+    /// The text or the label `key` turned `turn` quarter turns counter-clockwise (0..=3, each 90°)
+    /// and drawn at the font size `size` (0 as drawn); its offset stays.
+    LabelStyle { key: String, turn: u8, size: f32 },
     /// The supply line `k` of the power sheet `index` carried on to the document sheet `to`; without
     /// `k` the whole sheet. `None` takes the setting back.
     BusTo {
@@ -990,6 +993,9 @@ impl AppState {
                     }
                 }
                 PanelEdit::Reset { key } => edit::reset_layout(layout, key),
+                PanelEdit::LabelStyle { key, turn, size } => {
+                    layout.set_label_style(key, *turn, *size)
+                }
                 PanelEdit::BusTo { index, k, to } => match k {
                     Some(k) => layout.set_bus_line_to(*index, *k, *to),
                     None => layout.set_bus_to(*index, *to),
@@ -1403,6 +1409,31 @@ mod tests {
             .panel_layout_edit(line(None))
             .expect("line taken back");
         assert_eq!(current(&state).panel_layout.line_to("L2.1"), None);
+    }
+
+    #[test]
+    fn label_turn_and_size_are_set_and_undone_per_change() {
+        let mut state = open_pump();
+        let key = "text:1";
+        let style = |turn: u8, size: f32| PanelEdit::LabelStyle {
+            key: key.to_owned(),
+            turn,
+            size,
+        };
+        state
+            .panel_layout_edit(style(1, 20.0))
+            .expect("label turned and sized");
+        assert_eq!(current(&state).panel_layout.label_style(key), (1, 20.0));
+        state
+            .panel_layout_edit(style(0, 0.0))
+            .expect("label back to its drawn look");
+        assert_eq!(current(&state).panel_layout.label_style(key), (0, 0.0));
+
+        // Each change is one undo step.
+        assert!(state.undo());
+        assert_eq!(current(&state).panel_layout.label_style(key), (1, 20.0));
+        assert!(state.undo());
+        assert_eq!(current(&state).panel_layout.label_style(key), (0, 0.0));
     }
 
     #[test]

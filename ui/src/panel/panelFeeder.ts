@@ -4,9 +4,15 @@ export const NOT_CONNECTED = "?";
 export interface FeederDeviceLike {
   id: string;
   kind: string;
+  comment?: string;
   load: string;
   from: string;
   free?: boolean;
+}
+
+/** A device in a list: `−Q2.1`, or `−Q2.1 — насос подпитки` with a comment. */
+export function designationLabel(d: { id: string; comment?: string }): string {
+  return d.comment ? `−${d.id} — ${d.comment}` : `−${d.id}`;
 }
 
 const FEEDER_KINDS = new Set([
@@ -36,7 +42,7 @@ export function feederOptions(
     { value: NOT_CONNECTED, label: "Отключен" },
     ...devices
       .filter((d) => d.id !== device.id && FEEDER_KINDS.has(d.kind))
-      .map((d) => ({ value: d.id, label: `−${d.id}` })),
+      .map((d) => ({ value: d.id, label: designationLabel(d) })),
   ];
 }
 

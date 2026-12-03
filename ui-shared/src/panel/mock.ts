@@ -47,9 +47,9 @@ function text(
   size = 14,
   align: TextAlign = "left",
   bold = false,
-  vertical = false,
+  turn = 0,
 ): SheetOp {
-  return { op: "text", x, y, text: value, size, align, bold, vertical, rgb: INK };
+  return { op: "text", x, y, text: value, size, align, bold, turn, rgb: INK };
 }
 
 /** Width of a text line on the sheet, by the contract's estimate. */
@@ -98,15 +98,23 @@ export function opsBox(ops: SheetOp[]): [number, number, number, number] {
       case "text": {
         const len = textWidth(op.text, op.size);
         const half = op.size / 2;
-        if (op.vertical) {
-          // Reads upwards: the line runs along y from the anchor; x is its middle line.
-          const top = { left: op.y - len, center: op.y - len / 2, right: op.y }[op.align];
-          add(op.x - half, top);
-          add(op.x + half, top + len);
+        // Quarter turns counter-clockwise: 1 runs up from y, 2 runs left from x, 3 runs down from y.
+        // The run from the anchor: `a` to `b` (as hit.rs op_bounds in crab-schematic).
+        const turn = ((op.turn % 4) + 4) % 4;
+        const [a, b] = { left: [0, len], center: [-len / 2, len / 2], right: [-len, 0] }[op.align];
+        if (turn === 1) {
+          // x is the middle line; the line runs up from y.
+          add(op.x - half, op.y - b);
+          add(op.x + half, op.y - a);
+        } else if (turn === 3) {
+          add(op.x - half, op.y + a);
+          add(op.x + half, op.y + b);
+        } else if (turn === 2) {
+          add(op.x - b, op.y - half);
+          add(op.x - a, op.y + half);
         } else {
-          const left = { left: op.x, center: op.x - len / 2, right: op.x - len }[op.align];
-          add(left, op.y - half);
-          add(left + len, op.y + half);
+          add(op.x + a, op.y - half);
+          add(op.x + b, op.y + half);
         }
         break;
       }
@@ -193,6 +201,7 @@ interface MockDevice {
   kind: string;
   rating: string;
   part: string;
+  comment?: string;
   bind: string;
   load: string;
   poles: number | null;
@@ -209,6 +218,7 @@ function device(id: string, kind: string, extra: Partial<MockDevice> = {}): Mock
     kind,
     rating: "",
     part: "",
+    comment: "",
     bind: "",
     load: "",
     poles: null,
@@ -548,7 +558,7 @@ function findPart(key: string): MockPart | undefined {
 
 /** Layout edit of the mock: moves add to the shift, reset clears it; break points and supply lines do nothing. */
 export function mockPanelLayoutEdit(edit: PanelLayoutEdit): { ok: true } {
-  if (edit.kind === "add_point" || edit.kind === "move_point" || edit.kind === "remove_point" || edit.kind === "bus_to" || edit.kind === "line_to") {
+  if (edit.kind === "add_point" || edit.kind === "move_point" || edit.kind === "remove_point" || edit.kind === "bus_to" || edit.kind === "line_to" || edit.kind === "label_style") {
     return { ok: true };
   }
   if (edit.kind === "move_many") {
@@ -644,7 +654,7 @@ function readPanel(): unknown {
   };
 }
 
-const TEXT_FIELDS = ["rating", "part", "bind", "load", "of", "series", "from"] as const;
+const TEXT_FIELDS = ["rating", "part", "comment", "bind", "load", "of", "series", "from"] as const;
 
 function setDevice(a: Record<string, unknown>): unknown {
   const id = str(a, "id");

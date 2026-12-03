@@ -249,6 +249,7 @@ impl Panel {
             kind: DeviceKind::Line,
             rating: String::new(),
             part: String::new(),
+            comment: String::new(),
             bind: String::new(),
             load,
             poles: None,

@@ -16,14 +16,17 @@ export function supplyActions(hit: PanelHit): SupplyAction[] {
       return [
         { label: "Продлить линию питания до листа…", ask: true, edit: (to) => ({ kind: "bus_to", index, k, to }) },
         { label: "Все линии этого листа…", ask: true, edit: (to) => ({ kind: "bus_to", index, k: null, to }) },
-        { label: "Автоматически", ask: false, edit: () => ({ kind: "bus_to", index, k, to: null }) },
+        { label: "Убрать перенос", ask: false, edit: () => ({ kind: "bus_to", index, k, to: 0 }) },
+        { label: "Убрать перенос всех линий листа", ask: false, edit: () => ({ kind: "bus_to", index, k: null, to: 0 }) },
+        { label: "Перенос автоматически", ask: false, edit: () => ({ kind: "bus_to", index, k, to: null }) },
       ];
     }
     case "line_row": {
       const { device } = hit;
       return [
         { label: "Продлить до листа…", ask: true, edit: (to) => ({ kind: "line_to", device, to }) },
-        { label: "Автоматически", ask: false, edit: () => ({ kind: "line_to", device, to: null }) },
+        { label: "Убрать перенос", ask: false, edit: () => ({ kind: "line_to", device, to: 0 }) },
+        { label: "Перенос автоматически", ask: false, edit: () => ({ kind: "line_to", device, to: null }) },
       ];
     }
     default:

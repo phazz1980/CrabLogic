@@ -552,7 +552,7 @@ fn text(x: f32, y: f32, text: &str) -> Op {
         size: 17.0,
         align: Align::Left,
         bold: false,
-        vertical: false,
+        turn: 0,
         rgb: (0, 0, 0),
     }
 }
@@ -594,6 +594,7 @@ fn a_contact_is_in_one_circuit_only() {
         data: Default::default(),
         rating: String::new(),
         part: String::new(),
+        comment: String::new(),
         bind: "button".into(),
         load: String::new(),
         poles: None,
@@ -772,6 +773,7 @@ fn an_element_of_the_palette_dropped_on_a_sheet_makes_a_module_there() {
         group: String::new(),
         svg: String::new(),
         grid: Default::default(),
+        power_phases: None,
         fields: Vec::new(),
         groups: vec![
             TerminalGroup {

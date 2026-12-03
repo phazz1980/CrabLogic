@@ -389,12 +389,13 @@ fn a_line_with_its_way_up_taken_is_cut_with_a_reference() {
         })
         .collect();
     assert!(texts.iter().any(|t| t.starts_with("L1.1 /")), "{texts:?}");
+    // The target sheet starts the row like a bus: the reference alone before the line, the name
+    // above its start.
     assert!(
-        texts
-            .iter()
-            .any(|t| t.starts_with('/') && t.ends_with(" L1.1")),
+        texts.iter().any(|t| t.starts_with('/') && !t.contains(' ')),
         "{texts:?}"
     );
+    assert!(texts.iter().filter(|t| **t == "L1.1").count() >= 2, "{texts:?}");
 }
 
 /// The breaker Q1 of the example marked as the main device.

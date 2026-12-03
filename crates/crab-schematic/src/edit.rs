@@ -139,6 +139,7 @@ pub fn new_device(id: String, kind: DeviceKind) -> crab_core::Device {
         kind,
         rating: String::new(),
         part: String::new(),
+        comment: String::new(),
         bind: String::new(),
         load: String::new(),
         poles: None,

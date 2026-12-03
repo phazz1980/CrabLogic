@@ -251,6 +251,7 @@ impl ElementForm {
             groups: Vec::new(),
             svg: self.svg.clone(),
             grid: Default::default(),
+            power_phases: None,
         };
         // A pin without a name stays: it has no text, and a hidden name of its own.
         let pins: Vec<GridPin> = self

@@ -250,7 +250,7 @@ pub(super) fn draw_ops(painter: &egui::Painter, view: &View, ops: &[Op]) {
                 size,
                 align,
                 bold,
-                vertical,
+                turn,
                 rgb,
             } => {
                 let font = egui::FontId::proportional(size * view.scale * FONT);
@@ -261,20 +261,35 @@ pub(super) fn draw_ops(painter: &egui::Painter, view: &View, ops: &[Op]) {
                 let ink = color(*rgb);
                 // A bold line is the same text printed twice, a hair apart.
                 let copies: &[f32] = if *bold { &[0.0, 0.5] } else { &[0.0] };
-                if *vertical {
+                if *turn % 4 != 0 {
                     let galley = painter.layout_no_wrap(text.clone(), font, ink);
                     let (w, h) = (galley.size().x, galley.size().y);
-                    // Turned by 90° counter-clockwise: the text runs up from `pos`.
-                    let along = match align {
+                    // Turned counter-clockwise by `turn` quarter turns: the text starts at `start`
+                    // (the anchor moved back by the align along the run), its middle line on it.
+                    let k = match align {
                         Align::Left => 0.0,
-                        Align::Center => w / 2.0,
-                        Align::Right => w,
+                        Align::Center => 0.5,
+                        Align::Right => 1.0,
                     };
+                    let run = match *turn % 4 {
+                        1 => Vec2::new(0.0, -1.0),
+                        2 => Vec2::new(-1.0, 0.0),
+                        _ => Vec2::new(0.0, 1.0),
+                    };
+                    let start = at - run * (w * k);
+                    // The galley turns about its top left corner: that corner is moved back by half
+                    // the line height in the turned frame.
+                    let back = match *turn % 4 {
+                        1 => Vec2::new(h / 2.0, 0.0),
+                        2 => Vec2::new(0.0, -h / 2.0),
+                        _ => Vec2::new(-h / 2.0, 0.0),
+                    };
+                    let angle = -f32::from(*turn % 4) * std::f32::consts::FRAC_PI_2;
                     for dx in copies {
-                        let pos = Pos2::new(at.x - h / 2.0 + dx, at.y + along);
+                        let pos = (start - back) + Vec2::new(*dx, 0.0);
                         painter.add(
                             egui::epaint::TextShape::new(pos, galley.clone(), ink)
-                                .with_angle(-std::f32::consts::FRAC_PI_2),
+                                .with_angle(angle),
                         );
                     }
                 } else {
@@ -1316,13 +1331,14 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             .fixed_pos(anchor)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let (vertical, size) = doc.project.panel_layout.label_style(&key);
+                    let (turn, size) = doc.project.panel_layout.label_style(&key);
                     let mut size_now = if size > 0.0 { size } else { drawn };
-                    let mut vertical_now = vertical;
+                    let mut turn_now = turn;
                     let mut changed = false;
                     ui.horizontal(|ui| {
                         if ui.button(tr("Повернуть на 90°")).clicked() {
-                            vertical_now = !vertical;
+                            // Each click is a quarter turn on: 0, 90, 180, 270 and back to 0.
+                            turn_now = (turn_now + 1) % 4;
                             changed = true;
                         }
                         ui.label(tr("Размер шрифта"));
@@ -1344,11 +1360,11 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
                             size_now
                         };
                         doc.edit_panel_layout(Some(format!("style:{key}")), |l| {
-                            l.set_label_style(&key, vertical_now, stored);
+                            l.set_label_style(&key, turn_now, stored);
                         });
                     }
                     let (dx, dy) = doc.project.panel_layout.shift(&key);
-                    let moved = dx != 0.0 || dy != 0.0 || vertical_now || size_now != drawn;
+                    let moved = dx != 0.0 || dy != 0.0 || turn_now != 0 || size_now != drawn;
                     if ui
                         .add_enabled(moved, egui::Button::new(tr("Вернуть положение и вид")))
                         .clicked()

@@ -43,6 +43,7 @@ pub fn preview(kind: DeviceKind, part: PalettePart, supply: Supply) -> Preview {
         data: Default::default(),
         rating: String::new(),
         part: String::new(),
+        comment: String::new(),
         bind: String::new(),
         load: String::new(),
         poles: None,
@@ -82,7 +83,7 @@ pub fn preview(kind: DeviceKind, part: PalettePart, supply: Supply) -> Preview {
             if kind == DeviceKind::Terminal {
                 // The numbers of the terminals are the sheet's wire numbers: not in a picture.
                 ops.into_iter()
-                    .filter(|op| !matches!(op, Op::Text { vertical: true, .. }))
+                    .filter(|op| !matches!(op, Op::Text { turn: 1, .. }))
                     .collect()
             } else {
                 ops
@@ -157,6 +158,7 @@ pub fn element_preview(element: &crab_core::panel_element::ElementDef) -> Previe
         data: Default::default(),
         rating: String::new(),
         part: String::new(),
+        comment: String::new(),
         bind: String::new(),
         load: String::new(),
         poles: None,
@@ -237,19 +239,30 @@ fn bounds(ops: &[Op]) -> ((f32, f32), (f32, f32)) {
                 text,
                 size,
                 align,
-                vertical,
+                turn,
                 ..
             } => {
                 let length = text.chars().count() as f32 * size * 0.6;
-                if *vertical {
-                    // Turned text: `x` is its middle line; `Left` runs up from `y` (5.2).
+                if turn % 2 == 1 {
+                    // Turned text: `x` is its middle line; `Left` runs up from `y` (5.2), turn 3
+                    // runs down from it.
+                    let (from, to) = match (align, turn % 4) {
+                        (Align::Left, 1) => (-length, 0.0),
+                        (Align::Center, _) => (-length / 2.0, length / 2.0),
+                        (Align::Right, 1) => (0.0, length),
+                        (Align::Left, _) => (0.0, length),
+                        (Align::Right, _) => (-length, 0.0),
+                    };
+                    add(x - size / 2.0, y + from);
+                    add(x + size / 2.0, y + to);
+                } else if *turn == 2 {
                     let (from, to) = match align {
                         Align::Left => (-length, 0.0),
                         Align::Center => (-length / 2.0, length / 2.0),
                         Align::Right => (0.0, length),
                     };
-                    add(x - size / 2.0, y + from);
-                    add(x + size / 2.0, y + to);
+                    add(x + from, y - size / 2.0);
+                    add(x + to, y + size / 2.0);
                 } else {
                     let (from, to) = match align {
                         Align::Left => (0.0, length),

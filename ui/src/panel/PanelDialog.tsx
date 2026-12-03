@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { PanelSheets } from "@crab/shared/api";
+import type { PanelSheets, SheetItem } from "@crab/shared/api";
 import { PanelProperties } from "@/panel/PanelProperties";
 import type { PanelSelection } from "@crab/shared/panel/selection";
 
@@ -11,6 +11,8 @@ export interface PanelDialogProps {
   onEdited: (next?: PanelSelection) => void;
   onError: (e: unknown) => void;
   onClose: () => void;
+  /** The items of the sheet shown (labels keep their turn and size there). */
+  sheetItems?: SheetItem[];
 }
 
 /** The title of the window: what it shows settings of. */
@@ -34,7 +36,7 @@ function titleOf(selection: PanelSelection): string {
  * Settings window of the panel (double click on an element, «Свойства» in its menu): the selected
  * device, text or wire, or the schema itself; edits apply at once, as in `PanelProperties`.
  */
-export function PanelDialog({ info, selection, revision, onEdited, onError, onClose }: PanelDialogProps) {
+export function PanelDialog({ info, selection, revision, onEdited, onError, onClose, sheetItems }: PanelDialogProps) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
@@ -58,6 +60,7 @@ export function PanelDialog({ info, selection, revision, onEdited, onError, onCl
             revision={revision}
             onEdited={onEdited}
             onError={onError}
+            sheetItems={sheetItems}
           />
         </CardContent>
         <div className="flex justify-end px-4 pb-3">

@@ -25,6 +25,7 @@ fn panel() -> Panel {
         data: Default::default(),
         rating: String::new(),
         part: String::new(),
+        comment: String::new(),
         bind: String::new(),
         load: String::new(),
         poles: None,

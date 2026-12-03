@@ -167,7 +167,7 @@ pub fn op_bounds(op: &Op) -> Option<Bounds> {
             text,
             size,
             align,
-            vertical,
+            turn,
             ..
         } => {
             let w = text.chars().count() as f32 * size * 0.5;
@@ -176,11 +176,14 @@ pub fn op_bounds(op: &Op) -> Option<Bounds> {
                 Align::Center => (-w / 2.0, w / 2.0),
                 Align::Right => (-w, 0.0),
             };
-            Some(if *vertical {
+            Some(match turn % 4 {
                 // Turned counter-clockwise: it runs up from `y`.
-                rect(x - size / 2.0, y - b, x + size / 2.0, y - a)
-            } else {
-                rect(x + a, y - size / 2.0, x + b, y + size / 2.0)
+                1 => rect(x - size / 2.0, y - b, x + size / 2.0, y - a),
+                // Upside down: it runs left from `x`, the align mirrored.
+                2 => rect(x - b, y - size / 2.0, x - a, y + size / 2.0),
+                // Turned clockwise: it runs down from `y`.
+                3 => rect(x - size / 2.0, y + a, x + size / 2.0, y + b),
+                _ => rect(x + a, y - size / 2.0, x + b, y + size / 2.0),
             })
         }
     }
@@ -881,4 +884,43 @@ pub fn hit_at(
         return Some(Hit::BusEnd { index, k, to });
     }
     wire_any_at(sheet, p, tol).map(|key| Hit::Wire { key })
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use crate::canvas::Op;
+
+    fn text(turn: u8, align: Align) -> Op {
+        Op::Text {
+            x: 100.0,
+            y: 50.0,
+            text: "ABCD".to_owned(),
+            size: 10.0,
+            align,
+            bold: false,
+            turn,
+            rgb: (0, 0, 0),
+        }
+    }
+
+    /// The box of a text turned by `turn` quarter turns, as `(x0, y0, x1, y1)`.
+    fn box_of(turn: u8, align: Align) -> (f32, f32, f32, f32) {
+        let b = op_bounds(&text(turn, align)).expect("a text has bounds");
+        (b.x, b.y, b.x + b.w, b.y + b.h)
+    }
+
+    #[test]
+    fn turns_run_in_their_direction_and_wrap_at_four() {
+        // The text is 4 letters of 5 units: 20 units long, 10 high.
+        assert_eq!(box_of(0, Align::Left), (100.0, 45.0, 120.0, 55.0));
+        assert_eq!(box_of(1, Align::Left), (95.0, 30.0, 105.0, 50.0));
+        assert_eq!(box_of(2, Align::Left), (80.0, 45.0, 100.0, 55.0));
+        assert_eq!(box_of(3, Align::Left), (95.0, 50.0, 105.0, 70.0));
+        assert_eq!(box_of(4, Align::Left), box_of(0, Align::Left));
+        // Centred on the anchor, along the run.
+        assert_eq!(box_of(1, Align::Center), (95.0, 40.0, 105.0, 60.0));
+        // Right-aligned: the text ends at the anchor, mirrored for 2.
+        assert_eq!(box_of(2, Align::Right), (100.0, 45.0, 120.0, 55.0));
+    }
 }

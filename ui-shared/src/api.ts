@@ -1059,7 +1059,8 @@ export type SheetOp =
       size: number;
       align: TextAlign;
       bold: boolean;
-      vertical: boolean;
+      /** Quarter turns counter-clockwise, 0..3 (each 90°); the text runs along the turn. */
+      turn: number;
       rgb: string;
     };
 
@@ -1076,6 +1077,12 @@ export interface SheetItem {
   view?: string;
   /** Index of a break point (kind point). */
   index?: number;
+  /** Label (`label:` or `text:` key): quarter turns by hand, 0..3 (each 90°). */
+  turn?: number;
+  /** Label: font size set by hand, 0 as drawn. */
+  size?: number;
+  /** Label: font size the text is drawn at now. */
+  drawn_size?: number;
   ops: number[];
   /** x, y, width, height of the item on the sheet. */
   bbox: [number, number, number, number];
@@ -1141,7 +1148,9 @@ export type PanelLayoutEdit =
   /** Carries a supply line on to sheet `to` (null: automatically); `k` null means all lines of the sheet. */
   | { kind: "bus_to"; index: number; k: number | null; to: number | null }
   /** Carries a supply line device (`L2.1`) on to sheet `to` (null: automatically). */
-  | { kind: "line_to"; device: string; to: number | null };
+  | { kind: "line_to"; device: string; to: number | null }
+  /** Sets a label's (`label:…` or `text:N`) quarter turns, 0..3 (each 90°), and font size (0 as drawn); its offset stays. */
+  | { kind: "label_style"; key: string; turn: number; size: number };
 
 export interface PaletteItem {
   /** Id for `panel_drop`, such as `breaker/whole`. */

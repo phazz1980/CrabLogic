@@ -74,22 +74,27 @@ describe("supply lines", () => {
     expect(bus.map((a) => a.label)).toEqual([
       "Продлить линию питания до листа…",
       "Все линии этого листа…",
-      "Автоматически",
+      "Убрать перенос",
+      "Убрать перенос всех линий листа",
+      "Перенос автоматически",
     ]);
     expect(supplyActions({ what: "bus_end", index: 1, k: 0, to: 3 }).map((a) => a.label)).toEqual(bus.map((a) => a.label));
   });
 
   it("builds the bus_to payloads: one line, all lines, automatic", () => {
-    const [one, all, auto] = supplyActions({ what: "bus", index: 1, k: 0, key: "bus:1:0" });
+    const [one, all, off, offAll, auto] = supplyActions({ what: "bus", index: 1, k: 0, key: "bus:1:0" });
     expect(one.edit(4)).toEqual({ kind: "bus_to", index: 1, k: 0, to: 4 });
     expect(all.edit(4)).toEqual({ kind: "bus_to", index: 1, k: null, to: 4 });
+    expect(off.edit(null)).toEqual({ kind: "bus_to", index: 1, k: 0, to: 0 });
+    expect(offAll.edit(null)).toEqual({ kind: "bus_to", index: 1, k: null, to: 0 });
     expect(auto.edit(null)).toEqual({ kind: "bus_to", index: 1, k: 0, to: null });
   });
 
   it("builds the line_to payloads for a supply line row", () => {
-    const [ask, auto] = supplyActions({ what: "line_row", device: "L2.1" });
+    const [ask, off, auto] = supplyActions({ what: "line_row", device: "L2.1" });
     expect(ask.ask).toBe(true);
     expect(ask.edit(5)).toEqual({ kind: "line_to", device: "L2.1", to: 5 });
+    expect(off.edit(null)).toEqual({ kind: "line_to", device: "L2.1", to: 0 });
     expect(auto.ask).toBe(false);
     expect(auto.edit(null)).toEqual({ kind: "line_to", device: "L2.1", to: null });
   });

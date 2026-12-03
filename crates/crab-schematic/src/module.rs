@@ -432,12 +432,12 @@ pub(crate) fn draw_module(
     for t in &layout.terminals {
         let (px, py) = (x + t.at.0, y + t.at.1);
         c.circle(px, py, DOT, THIN, INK);
-        // The names of the terminals stand inside the frame, by their terminals.
+        // The names of the terminals stand outside the frame, by their terminals.
         let (tx, ty, align) = match t.dir {
-            Dir::Up => (px + 5.0, py + 12.0, Align::Left),
-            Dir::Down => (px + 5.0, py - 12.0, Align::Left),
-            Dir::Left => (px + 7.0, py + 4.0, Align::Left),
-            Dir::Right => (px - 7.0, py + 4.0, Align::Right),
+            Dir::Up => (px + 5.0, py - 6.0, Align::Left),
+            Dir::Down => (px + 5.0, py + 14.0, Align::Left),
+            Dir::Left => (px - 7.0, py + 4.0, Align::Right),
+            Dir::Right => (px + 7.0, py + 4.0, Align::Left),
         };
         // A terminal without a name has no text.
         if !crab_core::panel_grid::is_unnamed(&t.name) {

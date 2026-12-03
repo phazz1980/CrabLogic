@@ -53,6 +53,7 @@ pub fn tools() -> Vec<Tool> {
     let fields = json!({
         "rating": text("номинал для чертежа и спецификации, например «C16» или «24 В, 5 А»"),
         "part": text("артикул, вводится вручную"),
+        "comment": text("свободный комментарий к устройству, например «насос подпитки»: показывается рядом с обозначением в списках «Питается от»; пустая строка очищает"),
         "bind": text("вход или выход проекта: имя тега или «блок.порт»; у контактора и реле — выход, у датчика и кнопки — вход"),
         "load": text("обозначение устройства, которое это коммутирует или питает (у контактора K1 — M1)"),
         "of": text("для kind=aux: обозначение аппарата (реле, модуль, автомат, УЗО; не контактор), которому принадлежит доп. контакт, при смене контакт переименуется в «<аппарат>_<n>»; для kind=contactor: катушка (реле или контактор), чьи это главные контакты, устройство переименуется в «<катушка>.<n>»; для kind=sensor: обозначение двигателя, температуру которого датчик меряет (термистор)"),
@@ -96,7 +97,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "set_panel_device",
-            description: "Изменить устройство щита. Указанные поля заменяются; пустая строка или null очищает номинал, артикул, привязку и load. new_id переименовывает устройство, ссылки load и номера проводов следуют за ним.",
+            description: "Изменить устройство щита. Указанные поля заменяются; пустая строка или null очищает номинал, артикул, комментарий, привязку и load. new_id переименовывает устройство, ссылки load и номера проводов следуют за ним.",
             input_schema: json!({"type": "object", "properties": with(json!({
                 "id": text("обозначение устройства"),
                 "new_id": text("новое обозначение"),
@@ -396,6 +397,7 @@ fn new_module(id: String, element: &str) -> Device {
         data: Default::default(),
         rating: String::new(),
         part: String::new(),
+        comment: String::new(),
         bind: String::new(),
         load: String::new(),
         poles: None,
@@ -550,6 +552,9 @@ fn apply(device: &mut Device, args: &Map<String, Value>) -> Result<(), String> {
     if let Some(v) = text(args, "part")? {
         device.part = v;
     }
+    if let Some(v) = text(args, "comment")? {
+        device.comment = v;
+    }
     if let Some(v) = text(args, "bind")? {
         device.bind = v;
     }
@@ -701,6 +706,7 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                     data: Default::default(),
                     rating: String::new(),
                     part: String::new(),
+                    comment: String::new(),
                     bind: String::new(),
                     load: String::new(),
                     poles: None,

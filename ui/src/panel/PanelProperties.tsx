@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import * as api from "@crab/shared/api";
 import type { PanelSheets } from "@crab/shared/api";
 import { Card, CardContent } from "@/components/ui/card";
-import { feederOptions, feederValue, NOT_CONNECTED, reconnectFeederArgs } from "@/panel/panelFeeder";
+import { designationLabel, feederOptions, feederValue, NOT_CONNECTED, reconnectFeederArgs } from "@/panel/panelFeeder";
 import type { PanelSelection } from "@crab/shared/panel/selection";
 
 export const LANGUAGE_NAMES: Record<string, string> = {
@@ -41,6 +41,7 @@ export interface PanelDeviceFull {
   kind: string;
   rating: string;
   part: string;
+  comment?: string;
   bind: string;
   load: string;
   poles: number | null;
@@ -201,6 +202,8 @@ export interface PanelPropertiesProps {
   onError: (e: unknown) => void;
   /** Nothing is selected: the settings of the schema and the sheets only (the left panel). */
   schemaOnly?: boolean;
+  /** The items of the sheet shown: the turn and size of a label are read from them. */
+  sheetItems?: api.SheetItem[];
 }
 
 /**
@@ -215,8 +218,13 @@ export function PanelProperties({
   onEdited,
   onError,
   schemaOnly = false,
+  sheetItems,
 }: PanelPropertiesProps) {
   const [read, setRead] = useState<PanelRead | null>(null);
+  const labelItem = (key: string) => sheetItems?.find((it) => it.kind === "label" && it.key === key);
+  // Quarter turns go round: 0, 90, 180, 270 and back to 0.
+  const saveLabel = (key: string, turn: number, size: number) =>
+    api.panelLayoutEdit({ kind: "label_style", key, turn, size }).then(() => onEdited(), onError);
   // The schema settings need the supply too, so the document is read when nothing is selected.
   const wanted = schemaOnly || (selection !== null && selection.kind !== "wire" && selection.kind !== "label");
 
@@ -271,7 +279,7 @@ export function PanelProperties({
     const otherIds = (filter: (d: PanelDeviceFull) => boolean) =>
       devices.filter((d) => d.id !== device.id && filter(d));
     const currentFeeder = feederValue(devices, device);
-    const options = (list: PanelDeviceFull[]) => list.map((d) => ({ value: d.id, label: `−${d.id}` }));
+    const options = (list: PanelDeviceFull[]) => list.map((d) => ({ value: d.id, label: designationLabel(d) }));
 
     return (
       <Card className="shadow-none">
@@ -310,6 +318,7 @@ export function PanelProperties({
             </Field>
           )}
           <TextField label="Артикул" value={device.part} onCommit={(v) => save({ part: v })} />
+          <TextField label="Комментарий" value={device.comment ?? ""} onCommit={(v) => save({ comment: v })} />
 
           {kind === "module" && (
             <>
@@ -484,6 +493,16 @@ export function PanelProperties({
               if (Number.isFinite(size) && size >= 6 && size <= 60 && size !== text.size) save({ size });
             }}
           />
+          <button
+            type="button"
+            className="rounded-md border px-2 py-1 text-xs hover:bg-accent/60"
+            onClick={() => {
+              const key = `text:${text.text_id}`;
+              saveLabel(key, ((labelItem(key)?.turn ?? 0) + 1) % 4, labelItem(key)?.size ?? 0);
+            }}
+          >
+            Повернуть на 90°
+          </button>
           <label className="flex items-center justify-between gap-2 py-1 text-sm">
             <span className="text-muted-foreground">Жирный</span>
             <input
@@ -510,11 +529,52 @@ export function PanelProperties({
     );
   }
 
-  if (selection && (selection.kind === "wire" || selection.kind === "label")) {
+  if (selection && selection.kind === "label") {
+    const item = labelItem(selection.key);
+    const turn = (item?.turn ?? 0) % 4;
+    const size = item?.size ?? 0;
+    const drawn = item?.drawn_size ?? 12;
+    return (
+      <Card className="shadow-none">
+        <CardContent className="space-y-2 pt-0">
+          <p className="pb-1 text-sm font-medium">Надпись</p>
+          <Static label="Ключ" value={selection.key} />
+          <button
+            type="button"
+            className="rounded-md border px-2 py-1 text-xs hover:bg-accent/60"
+            onClick={() => saveLabel(selection.key, (turn + 1) % 4, size)}
+          >
+            Повернуть на 90°
+          </button>
+          <Static label="Поворот" value={`${turn * 90}°`} />
+          <TextField
+            label="Размер шрифта (4–80)"
+            value={String(size || drawn)}
+            onCommit={(v) => {
+              const n = Number(v);
+              // The size it is drawn at anyway is the same as no size.
+              if (Number.isInteger(n) && n >= 4 && n <= 80) saveLabel(selection.key, turn, n === drawn ? 0 : n);
+            }}
+          />
+          {(turn !== 0 || size !== 0) && (
+            <button
+              type="button"
+              className="rounded-md border px-2 py-1 text-xs hover:bg-accent/60"
+              onClick={() => saveLabel(selection.key, 0, 0)}
+            >
+              Вернуть вид
+            </button>
+          )}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (selection && selection.kind === "wire") {
     return (
       <Card className="shadow-none">
         <CardContent className="space-y-1 pt-0">
-          <p className="pb-1 text-sm font-medium">{selection.kind === "wire" ? "Провод" : "Надпись"}</p>
+          <p className="pb-1 text-sm font-medium">Провод</p>
           <Static label="Ключ" value={selection.key} />
         </CardContent>
       </Card>

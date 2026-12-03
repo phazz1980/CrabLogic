@@ -67,7 +67,8 @@ export function opToSvg(op: SheetOp): SvgShape {
         fontWeight: op.bold ? 700 : 400,
         fill: op.rgb,
       };
-      if (op.vertical) props.transform = `rotate(-90 ${op.x} ${op.y})`;
+      const turn = ((op.turn % 4) + 4) % 4;
+      if (turn) props.transform = `rotate(${-90 * turn} ${op.x} ${op.y})`;
       return { tag: "text", props, text: op.text };
     }
   }

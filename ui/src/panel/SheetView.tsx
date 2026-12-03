@@ -1023,7 +1023,7 @@ function Highlight({
   strong: boolean;
   transform?: string;
 }) {
-  if (item.kind !== "wire" && item.kind !== "bus") {
+  if (item.kind !== "wire" && item.kind !== "bus" && item.kind !== "line_row") {
     return (
       <g transform={transform}>
         <Outline bbox={item.bbox} strong={strong} />

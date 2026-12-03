@@ -36,7 +36,7 @@ describe("opToSvg", () => {
 
   it("maps text alignment to the anchor and centres it on the baseline", () => {
     const anchor = (align: "left" | "center" | "right") => {
-      const op: SheetOp = { op: "text", x: 0, y: 0, text: "A", size: 14, align, bold: false, vertical: false, rgb: "#000" };
+      const op: SheetOp = { op: "text", x: 0, y: 0, text: "A", size: 14, align, bold: false, turn: 0, rgb: "#000" };
       return opToSvg(op).props.textAnchor;
     };
     expect(anchor("left")).toBe("start");
@@ -45,7 +45,7 @@ describe("opToSvg", () => {
   });
 
   it("sets bold weight, size, font and content of text", () => {
-    const shape = opToSvg({ op: "text", x: 3, y: 4, text: "QF1", size: 20, align: "left", bold: true, vertical: false, rgb: "#000" });
+    const shape = opToSvg({ op: "text", x: 3, y: 4, text: "QF1", size: 20, align: "left", bold: true, turn: 0, rgb: "#000" });
     expect(shape.tag).toBe("text");
     expect(shape.text).toBe("QF1");
     expect(shape.props).toMatchObject({
@@ -59,10 +59,14 @@ describe("opToSvg", () => {
     expect("transform" in shape.props).toBe(false);
   });
 
-  it("turns vertical text by -90 degrees around its anchor", () => {
-    const shape = opToSvg({ op: "text", x: 10, y: 50, text: "L1", size: 12, align: "center", bold: false, vertical: true, rgb: "#000" });
-    expect(shape.props.transform).toBe("rotate(-90 10 50)");
-    expect(shape.props.fontWeight).toBe(400);
+  it("turns text by 90 degrees per quarter turn around its anchor, counter-clockwise", () => {
+    const turned = (turn: number) =>
+      opToSvg({ op: "text", x: 10, y: 50, text: "L1", size: 12, align: "center", bold: false, turn, rgb: "#000" }).props.transform;
+    expect(turned(0)).toBeUndefined();
+    expect(turned(1)).toBe("rotate(-90 10 50)");
+    expect(turned(2)).toBe("rotate(-180 10 50)");
+    expect(turned(3)).toBe("rotate(-270 10 50)");
+    expect(turned(4)).toBeUndefined();
   });
 });
 

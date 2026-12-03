@@ -62,8 +62,8 @@ pub const EXTRA: &str = r##"#set text(font: GOST_FONTS, lang: "ru")
 #let TB(x, y, w, al, sz, c, s) = place(top + left, dx: x * u, dy: (y - sz) * u,
   box(width: w * u, height: 2 * sz * u, align(al + horizon,
     text(size: sz * u, top-edge: "cap-height", bottom-edge: "baseline", stroke: 0.3 * u + rgb(c), fill: rgb(c), s))))
-#let TV(x, y, w, al, sz, c, s) = place(top + left, dx: (x - sz) * u, dy: y * u,
-  rotate(-90deg, origin: top + left,
+#let TU(x, y, w, al, sz, q, c, s) = place(top + left, dx: x * u, dy: y * u,
+  rotate(-90deg * q, origin: top + left,
     box(width: w * u, height: 2 * sz * u, align(al + horizon,
       text(size: sz * u, top-edge: "cap-height", bottom-edge: "baseline", fill: rgb(c), s)))))
 "##;
@@ -111,8 +111,9 @@ pub enum Op {
     /// Filled dot.
     Dot { x: f32, y: f32, r: f32, rgb: Rgb },
     /// Text vertically centred on `y`; `x` is the left edge, the middle or the right edge by
-    /// `align`. `vertical` text is turned by 90° counter-clockwise (read from the right) and `x`
-    /// is its middle line.
+    /// `align`. `turn` quarter turns counter-clockwise (0..=3) turn the text about its start: 1
+    /// runs up from `y`, 2 runs left from `x`, 3 runs down from `y`. A turned text keeps its
+    /// align in the run direction; the middle line is `x` for 1 and 3, `y` for 0 and 2.
     Text {
         x: f32,
         y: f32,
@@ -120,7 +121,7 @@ pub enum Op {
         size: f32,
         align: Align,
         bold: bool,
-        vertical: bool,
+        turn: u8,
         rgb: Rgb,
     },
 }
@@ -155,12 +156,22 @@ impl LabelStyle {
     }
 }
 
-/// How a text moved by hand is drawn: the offset, turned or not, the size (0: as drawn).
+/// How a text moved by hand is drawn: the offset, the quarter turns, the size (0: as drawn).
 #[derive(Debug, Clone, Copy, Default)]
 struct LabelStyle {
     offset: (f32, f32),
-    vertical: bool,
+    turn: u8,
     size: f32,
+}
+
+/// The direction a text runs in for each quarter turn (screen units, y down).
+fn run_direction(turn: u8) -> (f32, f32) {
+    match turn % 4 {
+        0 => (1.0, 0.0),
+        1 => (0.0, -1.0),
+        2 => (-1.0, 0.0),
+        _ => (0.0, 1.0),
+    }
 }
 
 impl Canvas {
@@ -227,7 +238,7 @@ impl Canvas {
                     k.clone(),
                     LabelStyle {
                         offset: (s.dx, s.dy),
-                        vertical: s.vertical,
+                        turn: s.turn,
                         size: s.size,
                     },
                 )
@@ -426,13 +437,24 @@ impl Canvas {
     /// centred on `y`.
     pub fn vtext(&mut self, x: f32, y: f32, text: &str, size: f32, align: Align, rgb: Rgb) {
         let auto = self.auto_label(text);
-        self.vtext_in(x, y, text, size, align, rgb);
+        self.turned_in(x, y, text, size, align, rgb, 1);
         if auto {
             self.end_label();
         }
     }
 
-    fn vtext_in(&mut self, x: f32, y: f32, text: &str, size: f32, align: Align, rgb: Rgb) {
+    /// A text turned by `turn` quarter turns (see [`Op::Text`]), at the offset of the label.
+    #[allow(clippy::too_many_arguments)]
+    fn turned_in(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        size: f32,
+        align: Align,
+        rgb: Rgb,
+        turn: u8,
+    ) {
         let (x, y) = (x + self.style.offset.0, y + self.style.offset.1);
         let size = self.style.size_or(size);
         self.ops.push(Op::Text {
@@ -442,19 +464,38 @@ impl Canvas {
             size,
             align,
             bold: false,
-            vertical: true,
+            turn,
             rgb,
         });
         self.record();
+        // The start of the text: the anchor, moved back by the align along the run direction.
         let w = text.chars().count() as f32 * size + 40.0;
-        let (y, al) = match align {
-            Align::Left => (y, "left"),
-            Align::Center => (y + w * 0.5, "center"),
-            Align::Right => (y + w, "right"),
+        let (dx, dy) = run_direction(turn);
+        let k = match align {
+            Align::Left => 0.0,
+            Align::Center => 0.5,
+            Align::Right => 1.0,
+        };
+        let (sx, sy) = (x - dx * w * k, y - dy * w * k);
+        // The box is drawn turned about its top left corner, so that corner is the start
+        // moved back by the half line height in the turned frame.
+        let (rx, ry) = match turn % 4 {
+            0 => (0.0, size),
+            1 => (size, 0.0),
+            2 => (0.0, -size),
+            _ => (-size, 0.0),
+        };
+        let al = match align {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
         };
         let _ = writeln!(
             self.out,
-            "TV({x:.1}, {y:.1}, {w:.1}, {al}, {size}, \"{}\", {})",
+            "TU({:.1}, {:.1}, {w:.1}, {al}, {size}, {}, \"{}\", {})",
+            sx - rx,
+            sy - ry,
+            turn % 4,
             hex(rgb),
             quote(text)
         );
@@ -462,15 +503,20 @@ impl Canvas {
 
     #[allow(clippy::too_many_arguments)]
     fn put(&mut self, x: f32, y: f32, text: &str, size: f32, align: Align, rgb: Rgb, call: &str) {
-        if self.style.vertical {
-            // Turned by hand: the same place, the text runs up along it.
+        if self.style.turn % 2 == 1 {
+            // Turned by hand: the same place, the text runs along the turn.
             let size = self.style.size_or(size);
             let x = match align {
                 Align::Left => x + size / 2.0,
                 Align::Center => x,
                 Align::Right => x - size / 2.0,
             };
-            return self.vtext_in(x, y, text, size, Align::Center, rgb);
+            return self.turned_in(x, y, text, size, Align::Center, rgb, self.style.turn);
+        }
+        if self.style.turn == 2 {
+            // Turned upside down: the same place, the text runs back to the left of its anchor.
+            let size = self.style.size_or(size);
+            return self.turned_in(x, y, text, size, align, rgb, 2);
         }
         let (x, y) = (x + self.style.offset.0, y + self.style.offset.1);
         let size = self.style.size_or(size);
@@ -481,7 +527,7 @@ impl Canvas {
             size,
             align,
             bold: call == "TB",
-            vertical: false,
+            turn: 0,
             rgb,
         });
         self.record();

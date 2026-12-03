@@ -647,6 +647,32 @@ fn panel_commands_build_the_panel_step_by_step() {
     )
     .unwrap();
     assert_eq!(c.project.panel.device("S1").unwrap().rating, "");
+    // The comment is written, read back by get_panel and cleared by an empty string.
+    run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": "S1", "comment": "насос подпитки"}),
+    )
+    .unwrap();
+    assert_eq!(
+        c.project.panel.device("S1").unwrap().comment,
+        "насос подпитки"
+    );
+    let panel = run(&mut c, "get_panel", json!({})).unwrap();
+    let s1 = panel["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "S1")
+        .unwrap();
+    assert_eq!(s1["comment"], "насос подпитки");
+    run(
+        &mut c,
+        "set_panel_device",
+        json!({"id": "S1", "comment": null}),
+    )
+    .unwrap();
+    assert_eq!(c.project.panel.device("S1").unwrap().comment, "");
     // Removing clears the links to the device.
     run(&mut c, "remove_panel_device", json!({"id": "M2"})).unwrap();
     assert_eq!(c.project.panel.device("K1").unwrap().load, "");

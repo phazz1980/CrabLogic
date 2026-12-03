@@ -494,7 +494,10 @@ pub fn power_sheets(
                 carried_from[last][k] = Some(index);
                 // A phase goes with the neutral: N comes along unless that sheet has it already.
                 if let Some(nk) = neutral.filter(|&nk| nk != k) {
-                    if has_bus[index][nk] && !has_bus[last][nk] {
+                    if has_bus[index][nk]
+                        && !has_bus[last][nk]
+                        && !layout.bus_line_off(index, nk)
+                    {
                         has_bus[last][nk] = true;
                         carried_from[last][nk] = Some(index);
                         carried_to[index][nk].get_or_insert(last);
@@ -525,9 +528,25 @@ pub fn power_sheets(
         c.use_labels(layout);
         c.set_sheet(&format!("p{index}"));
         // The line can be moved by hand, but not above the frame.
-        let bus_y = |k: usize| {
+        let bus_raw = |k: usize| {
             (page.y0() + 40.0 + k as f32 * BUS_STEP + layout.shift(&bus_key(index, k)).1)
                 .max(page.y0() + 15.0)
+        };
+        // The neutral stands below every other conductor, wherever the lines are moved to.
+        // ...also below the rows of the supply line devices, which are known only later.
+        let rows_floor = std::cell::Cell::new(f32::MIN);
+        let bus_y = |k: usize| {
+            let raw = bus_raw(k);
+            let mains = mains(panel.supply);
+            if mains.get(k).copied() != Some("N") {
+                return raw;
+            }
+            (0..mains.len())
+                .filter(|&o| o != k)
+                .map(&bus_raw)
+                .fold(raw.max(rows_floor.get() + BUS_STEP), |low, y| {
+                    low.max(y + BUS_STEP)
+                })
         };
 
         // The feed: its label and the buses of the conductors.
@@ -578,6 +597,7 @@ pub fn power_sheets(
             .map(|(d, s)| grid.place(*s, shift_of(&d.id)).1)
             .fold(f32::MAX, f32::min);
         let lines_top = (0..n)
+            .filter(|&k| mains(panel.supply).get(k).copied() != Some("N"))
             .map(&bus_y)
             .filter(|y| *y < line_top)
             .fold(page.y0() + 40.0 - BUS_STEP, f32::max)
@@ -622,8 +642,9 @@ pub fn power_sheets(
                 }
             } else if to == index {
                 let dy = layout.shift(&rows_key(&d.id)).1;
+                // The rows start at one x, so nothing crosses: the neutral (the last) is the lowest.
                 let rows: Vec<f32> = (0..poles)
-                    .map(|k| lines_top + (next_row + poles - 1 - k) as f32 * BUS_STEP + dy)
+                    .map(|k| lines_top + (next_row + k) as f32 * BUS_STEP + dy)
                     .collect();
                 next_row += poles;
                 let names =
@@ -650,6 +671,15 @@ pub fn power_sheets(
                 c.end();
                 runs.insert(d.id.as_str(), run);
             }
+        }
+
+        // The neutral goes below the lowest row of a supply line.
+        if let Some(low) = runs
+            .values()
+            .flat_map(|r| r.rows.iter().copied())
+            .reduce(f32::max)
+        {
+            rows_floor.set(low);
         }
 
         // The terminals the generator draws (where a hand wire from another sheet may end).
@@ -890,6 +920,15 @@ pub fn power_sheets(
                     continue;
                 }
                 let cx = child.poles[k];
+                // A terminal on the bottom side of a module is reached from below, not by a
+                // line through the box.
+                let (in_y, from_below) = match (d.kind == DeviceKind::Module)
+                    .then(|| pins.get(&(d.id.clone(), w.to.terminal.clone())))
+                    .flatten()
+                {
+                    Some(&(at, Dir::Down)) => (at.1, true),
+                    _ => (child.in_y, false),
+                };
                 let bends = layout.wire_points(&w.key());
                 let line = line_of(nets, panel.supply, &d.id, k);
                 // The pole of the switching device that takes this conductor.
@@ -903,7 +942,7 @@ pub fn power_sheets(
                             from: End::new(edge.parent, format!("out:{up_pole}")),
                             to: End::new(&d.id, format!("in:{k}")),
                         });
-                        let r = route::drop((cx, y), (cx, child.in_y), 0.0, bends);
+                        let r = route::drop((cx, y), (cx, in_y), 0.0, bends);
                         c.line(&r.points, THICK, INK);
                         c.dot(cx, y, DOT, INK);
                         // A drop from the row of a supply line carries no number, like the lines
@@ -933,7 +972,7 @@ pub fn power_sheets(
                     // it and down to the device; the dot marks where the line divides.
                     let jy = up.out_y + 12.0 + k as f32 * 4.0;
                     let gx = grid.left(s.col) + 2.0 + k as f32 * 3.0;
-                    let yb = child.in_y - 8.0 - (n - 1 - k) as f32 * 4.0;
+                    let yb = in_y - 8.0 - (n - 1 - k) as f32 * 4.0;
                     // Through its points the wire is routed from the source instead.
                     let line = if bends.is_empty() {
                         vec![
@@ -942,14 +981,10 @@ pub fn power_sheets(
                             (gx, jy),
                             (gx, yb),
                             (cx, yb),
-                            (cx, child.in_y),
+                            (cx, in_y),
                         ]
                     } else {
-                        route::through(
-                            ((px, up.out_y), Dir::Down),
-                            ((cx, child.in_y), Dir::Up),
-                            bends,
-                        )
+                        route::through(((px, up.out_y), Dir::Down), ((cx, in_y), Dir::Up), bends)
                     };
                     c.line(&line, THICK, INK);
                     c.dot(px, jy, DOT, INK);
@@ -971,48 +1006,45 @@ pub fn power_sheets(
                     // on a pole of theirs; its number stands with the numbers of the other wires.
                     let y = bus_y(line);
                     let passing = !from_bus && joined;
-                    let by_x = if passing {
+                    // A wire that comes up to a bottom terminal crosses no device above it.
+                    let by_x = if passing && !from_below {
                         placed
                             .iter()
                             .filter(|(o, os)| {
                                 os.page == s.page && os.col == s.col && !os.input && o.id != d.id
                             })
                             .filter_map(|(o, _)| geos.get(o.id.as_str()))
-                            .filter(|g| g.in_y < child.in_y)
+                            .filter(|g| g.in_y < in_y)
                             .filter_map(|g| g.poles.last().copied())
                             .fold(cx, |x, last| x.max(last + crate::symbols::POLE))
                     } else {
                         cx
                     };
                     if by_x > cx {
-                        let turn = child.in_y - 8.0;
+                        let turn = in_y - 8.0;
                         let points = if bends.is_empty() {
-                            vec![(by_x, y), (by_x, turn), (cx, turn), (cx, child.in_y)]
+                            vec![(by_x, y), (by_x, turn), (cx, turn), (cx, in_y)]
                         } else {
-                            route::through(
-                                ((by_x, y), Dir::Down),
-                                ((cx, child.in_y), Dir::Up),
-                                bends,
-                            )
+                            route::through(((by_x, y), Dir::Down), ((cx, in_y), Dir::Up), bends)
                         };
                         c.line(&points, THICK, INK);
                     } else {
                         // A drop from the bus: straight, or through the points of the wire.
-                        let r = route::drop((cx, y), (cx, child.in_y), 0.0, bends);
+                        let r = route::drop((cx, y), (cx, in_y), 0.0, bends);
                         c.line(&r.points, THICK, INK);
                     }
                     c.dot(by_x, y, DOT, INK);
                     bus_end[line] = bus_end[line].max(by_x);
                     if passing {
                         label_x = by_x;
-                        label_y = Some((geos[edge.parent].out_y + child.in_y) / 2.0);
+                        label_y = Some((geos[edge.parent].out_y + in_y) / 2.0);
                     }
                 } else if joined {
                     let up = &geos[edge.parent];
                     let px = up_x.unwrap_or(cx);
                     let r = route::drop(
                         (px, up.out_y),
-                        (cx, child.in_y),
+                        (cx, in_y),
                         route::stagger(k, n, cx - px),
                         bends,
                     );
@@ -1020,7 +1052,7 @@ pub fn power_sheets(
                     (label_x, label_y) = (r.label.0, Some(r.label.1));
                 } else {
                     // The chain comes from another sheet or column: a stub with the number.
-                    c.line(&[(cx, child.in_y - STUB), (cx, child.in_y)], THICK, INK);
+                    c.line(&[(cx, in_y - STUB), (cx, in_y)], THICK, INK);
                 }
                 // The number runs along the wire, left of it (7.1.3.5).
                 let from_y = if drop {
@@ -1028,13 +1060,13 @@ pub fn power_sheets(
                 } else if joined {
                     geos[edge.parent].out_y
                 } else {
-                    child.in_y - STUB
+                    in_y - STUB
                 };
                 let label = w.number.to_string();
                 if w.from.device != root {
                     c.wire_number(
                         &w.label_key(),
-                        (label_x, label_y.unwrap_or((from_y + child.in_y) / 2.0)),
+                        (label_x, label_y.unwrap_or((from_y + in_y) / 2.0)),
                         &label,
                         INK,
                     );
@@ -1225,11 +1257,22 @@ pub fn power_sheets(
                 } else {
                     page.x0() + 40.0
                 };
+                // A line set not to be carried on has no reference to a later sheet, and a sheet
+                // after it has none back.
                 let prev = carried_from[index][k]
-                    .or_else(|| (0..index).rev().find(|&j| has_bus[j][k]))
+                    .or_else(|| {
+                        (0..index)
+                            .rev()
+                            .find(|&j| has_bus[j][k])
+                            .filter(|&j| !layout.bus_line_off(j, k))
+                    })
                     .map(sheet_of);
                 let next = carried_to[index][k]
-                    .or_else(|| (index + 1..total).find(|&j| has_bus[j][k]))
+                    .or_else(|| {
+                        (index + 1..total)
+                            .find(|&j| has_bus[j][k])
+                            .filter(|_| !layout.bus_line_off(index, k))
+                    })
                     .map(sheet_of);
                 rails.insert(
                     mains(panel.supply)[k].to_owned(),

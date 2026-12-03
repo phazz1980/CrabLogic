@@ -185,6 +185,9 @@ pub struct Device {
     /// Part number, typed by hand.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub part: String,
+    /// Free text comment shown next to the designation in pickers (`насос подпитки`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
     /// What the device is bound to: an output or input of the project (`block.port`) or the
     /// name of a tag. Empty for devices the schema does not drive (feed, breaker, motor).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -802,6 +805,7 @@ kind = "breaker"
                 data: Default::default(),
                 rating: String::new(),
                 part: String::new(),
+                comment: String::new(),
                 bind: String::new(),
                 load: String::new(),
                 poles: None,

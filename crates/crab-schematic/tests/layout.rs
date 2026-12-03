@@ -305,8 +305,8 @@ fn the_number_of_a_wire_is_one_line_and_a_label() {
     // One horizontal line of text: the number of the wire.
     for &o in &item.ops {
         match &sheet.ops[o] {
-            Op::Text { vertical, text, .. } => {
-                assert!(!vertical);
+            Op::Text { turn, text, .. } => {
+                assert_eq!(*turn, 0);
                 assert_eq!(*text, wire.number.to_string());
             }
             other => panic!("{other:?}"),
@@ -318,23 +318,23 @@ fn the_number_of_a_wire_is_one_line_and_a_label() {
 fn a_label_can_be_turned_and_resized() {
     let (lib, mut project) = setup();
     let name = crab_core::panel_layout::label_key("Q1", "name");
-    project.panel_layout.set_label_style(&name, true, 30.0);
+    project.panel_layout.set_label_style(&name, 1, 30.0);
     let (doc, _) = build(&project, &lib);
     let text = doc.sheets.iter().find_map(|s| {
         s.items.iter().find_map(|i| match &i.kind {
             ItemKind::Label { key } if *key == name => match s.ops.get(*i.ops.first()?)? {
-                Op::Text { size, vertical, .. } => Some((*size, *vertical)),
+                Op::Text { size, turn, .. } => Some((*size, *turn)),
                 _ => None,
             },
             _ => None,
         })
     });
-    assert_eq!(text, Some((30.0, true)));
+    assert_eq!(text, Some((30.0, 1)));
     // The shift and the style are kept apart: moving does not drop the turn.
     project.panel_layout.set_shift(&name, 20.0, 0.0);
-    assert_eq!(project.panel_layout.label_style(&name), (true, 30.0));
+    assert_eq!(project.panel_layout.label_style(&name), (1, 30.0));
     // Back to the defaults: the entry is gone.
-    project.panel_layout.set_label_style(&name, false, 0.0);
+    project.panel_layout.set_label_style(&name, 0, 0.0);
     project.panel_layout.set_shift(&name, 0.0, 0.0);
     assert!(project.panel_layout.is_empty());
 }

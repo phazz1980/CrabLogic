@@ -263,6 +263,7 @@ export function PanelView({
           }}
           onError={onError}
           onClose={() => setSettings(null)}
+          sheetItems={data.sheet?.items}
         />
       )}
     </main>
