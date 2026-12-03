@@ -1129,7 +1129,7 @@ export type PanelHit =
   | { what: "wire"; key: string }
   | { what: "bus"; index: number; k: number; key: string }
   | { what: "bus_end"; index: number; k: number; to: number }
-  | { what: "line_row"; device: string }
+  | { what: "line_row"; device: string; key: string }
   | { what: "ref"; sheet: string };
 
 /** A layout edit of a sheet (`panel_layout_edit`); distances and positions in millimetres. */

@@ -100,6 +100,10 @@ pub(crate) fn free_sheets(
             .caption(id)
             .map_or(default, str::to_owned);
         crate::texts::draw_texts(&mut c, &project.panel_layout, id);
+        // A blank sheet stays blank: the feed is named only on a sheet with something drawn.
+        if c.has_items() {
+            crate::power::draw_feed_mark(&mut c, &project.panel, page);
+        }
         sheets.push(Sheet::new(Some(id), title, c));
     }
     (sheets, places, drawn)

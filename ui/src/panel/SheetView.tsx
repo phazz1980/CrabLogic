@@ -433,22 +433,15 @@ export function SheetView({
         if (moved.length > 0) setWirePreview(followedWires(sheet.items, sheet.ops, moved, dx, dy));
       }
     } else if (g.mode === "drag" && hit && hit.what === "bus") {
-      // A supply line moves up and down only: its horizontal moves to the pointer's height and its
-      // vertical parts keep their far end, changing length.
+      // A supply line moves up and down only: its horizontal moves to the pointer's height, its
+      // vertical parts keep their far end, and the wires that hang on it follow.
       const bus = sheet.items.find((item) => item.kind === "bus" && item.key === hit.key);
-      if (bus) {
-        const ys = bus.ops.flatMap((i) => {
-          const op = sheet.ops[i];
-          return op.op === "line" ? op.points.map(([, y]) => y) : [];
-        });
-        const from = ys.reduce<number | null>(
-          (best, y) => (best === null || Math.abs(y - g.start.y) < Math.abs(best - g.start.y) ? y : best),
-          null,
-        );
-        if (from !== null) {
-          setWirePreview(moveWireLines(bus, sheet.ops, { axis: "h", from, to: from + (g.cur.y - g.start.y) }));
-        }
-      }
+      if (bus) setWirePreview(dragLine(bus, sheet, "h", g.start, g.cur));
+    } else if (g.mode === "drag" && hit && hit.what === "line_row") {
+      // The risers move sideways, the rows and the turn up and down; the wires that end on the
+      // line follow it, as they follow a dragged device.
+      const row = sheet.items.find((item) => item.kind === "line_row" && item.device === hit.device);
+      if (row) setWirePreview(dragLine(row, sheet, hit.key.startsWith("run:") ? "v" : "h", g.start, g.cur));
     } else if (g.mode === "drag" && hit && hit.what === "point") {
       setPointAt(g.cur);
     } else if (g.mode === "drag" && hit && hit.what === "text") {
@@ -597,6 +590,15 @@ export function SheetView({
           const dy = Math.round(g.cur.y - g.start.y);
           if (dy === 0) return;
           await api.panelLayoutEdit({ kind: "move", key: hit.key, dx: 0, dy });
+          onEdited(undefined);
+          return;
+        }
+        case "line_row": {
+          // The rows, the turn and the riser of a supply line move by their keys; the backend
+          // keeps the axis each key moves along.
+          const edit = moveEdit(hit.key, g.start, g.cur);
+          if (!edit) return;
+          await api.panelLayoutEdit(edit);
           onEdited(undefined);
           return;
         }
@@ -1006,6 +1008,37 @@ function moveWireLines(
     out[i] = { ...op, points };
   }
   return out;
+}
+
+/**
+ * The preview of a dragged supply line: the segment nearest to the press goes with the pointer
+ * along `axis` ("h": up and down, "v": sideways), the line's own vertical (or horizontal) parts
+ * stretch, and the wires that end on the segment follow it like the wires of a dragged device.
+ */
+function dragLine(
+  line: SheetItem,
+  sheet: PanelSheet,
+  axis: "h" | "v",
+  start: Point,
+  cur: Point,
+): Record<number, PanelSheet["ops"][number]> {
+  const coords = line.ops.flatMap((i) => {
+    const op = sheet.ops[i];
+    return op.op === "line" ? op.points.map(([x, y]) => (axis === "h" ? y : x)) : [];
+  });
+  const press = axis === "h" ? start.y : start.x;
+  const from = coords.reduce<number | null>(
+    (best, c) => (best === null || Math.abs(c - press) < Math.abs(best - press) ? c : best),
+    null,
+  );
+  if (from === null) return {};
+  const delta = axis === "h" ? cur.y - start.y : cur.x - start.x;
+  const own = moveWireLines(line, sheet.ops, { axis, from, to: from + delta });
+  // The frame the dragged segment stands in: wires that end inside it follow.
+  const [x, y, w, h] = line.bbox;
+  const frame: [number, number, number, number] = axis === "h" ? [x, from, w, 0] : [from, y, 0, h];
+  const follow = followedWires(sheet.items, sheet.ops, [frame], axis === "h" ? 0 : delta, axis === "h" ? delta : 0);
+  return { ...follow, ...own };
 }
 
 /**

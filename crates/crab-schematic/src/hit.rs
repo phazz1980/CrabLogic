@@ -599,11 +599,16 @@ pub fn line_row_at(sheet: &Sheet, p: (f32, f32), tolerance: f32) -> Option<(Stri
                         && p.0 >= x0.min(x1) - tolerance
                         && p.0 <= x0.max(x1) + tolerance
                 };
-                // A full run: the turn, the riser, the row; a cut one: the row only.
+                // A full run: the turn, the riser, the row; a cut one: the row only. Each power
+                // sheet moves its own.
+                let page = match sheet.id {
+                    Some(crab_core::SheetId::Power(i)) => i,
+                    _ => 0,
+                };
                 let key = match (count, i) {
-                    (3, 0) => turn_key(device),
-                    (3, 1) => run_key(device),
-                    _ => rows_key(device),
+                    (3, 0) => turn_key(device, page),
+                    (3, 1) => run_key(device, page),
+                    _ => rows_key(device, page),
                 };
                 hit.then(|| (device.clone(), key))
             })

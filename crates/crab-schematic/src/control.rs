@@ -2189,6 +2189,7 @@ pub fn control_sheets(
             base
         };
         let caption = layout.caption(id).map_or(default, str::to_owned);
+        crate::power::draw_feed_mark(&mut c, panel, page);
         crate::texts::draw_texts(&mut c, layout, id);
         sheets.push(Sheet::new(Some(id), caption, c));
     }

@@ -13,6 +13,7 @@ describe("break point of a wire", () => {
   it("a point is dragged; a wire and a segment are not handles any more", () => {
     expect(isDragHit(point)).toBe(true);
     expect(isDragHit({ what: "wire", key: "K1:2>M1:L1" })).toBe(false);
+    expect(isDragHit({ what: "line_row", device: "W1", key: "rows:W1" })).toBe(true);
   });
 
   it("the marker of the selected point is selected, another point is not", () => {

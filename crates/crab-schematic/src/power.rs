@@ -596,9 +596,11 @@ pub fn power_sheets(
             .filter(|(d, _)| d.kind == DeviceKind::Line)
             .map(|(d, s)| grid.place(*s, shift_of(&d.id)).1)
             .fold(f32::MAX, f32::min);
+        // The rows stand where the buses stand before any hand move: moving a bus by hand does
+        // not move the rows of a supply line (they move by their own key, `rows:`).
         let lines_top = (0..n)
             .filter(|&k| mains(panel.supply).get(k).copied() != Some("N"))
-            .map(&bus_y)
+            .map(|k| page.y0() + 40.0 + k as f32 * BUS_STEP)
             .filter(|y| *y < line_top)
             .fold(page.y0() + 40.0 - BUS_STEP, f32::max)
             + BUS_STEP;
@@ -610,6 +612,7 @@ pub fn power_sheets(
             shift_of: &shift_of,
             first_row: lines_top,
             sheet: first_sheet + index,
+            page: index,
             layout,
         });
         // Rows of a supply line carried on by hand: the rows end with a reference to the sheet
@@ -641,7 +644,7 @@ pub fn power_sheets(
                     );
                 }
             } else if to == index {
-                let dy = layout.shift(&rows_key(&d.id)).1;
+                let dy = layout.shift(&rows_key(&d.id, index)).1;
                 // The rows start at one x, so nothing crosses: the neutral (the last) is the lowest.
                 let rows: Vec<f32> = (0..poles)
                     .map(|k| lines_top + (next_row + k) as f32 * BUS_STEP + dy)
@@ -1421,22 +1424,42 @@ struct LineSheet<'a, 'b> {
     /// Y of the first row under the lines of the feed.
     first_row: f32,
     sheet: usize,
+    /// The power sheet (from 0): the keys of the hand moves are made with it.
+    page: usize,
     layout: &'b PanelLayout,
 }
 
-/// The layout key of the risers of the supply line device `id`: only its sideways shift is used.
-pub fn run_key(id: &str) -> String {
-    format!("run:{id}")
+/// The layout key of the risers of the supply line device `id` on the power sheet `page` (from
+/// 0): only its sideways shift is used. Each sheet moves its own.
+pub fn run_key(id: &str, page: usize) -> String {
+    format!("run:{id}:{page}")
 }
 
-/// The layout key of the rows of the supply line device `id`: only its shift up or down is used.
-pub fn rows_key(id: &str) -> String {
-    format!("rows:{id}")
+/// The layout key of the rows of the supply line device `id` on the power sheet `page`: only its
+/// shift up or down is used.
+pub fn rows_key(id: &str, page: usize) -> String {
+    format!("rows:{id}:{page}")
 }
 
-/// The layout key of the turn under the supply line device `id`: only its shift up or down is used.
-pub fn turn_key(id: &str) -> String {
-    format!("turn:{id}")
+/// The layout key of the turn under the supply line device `id` on the power sheet `page`: only
+/// its shift up or down is used.
+pub fn turn_key(id: &str, page: usize) -> String {
+    format!("turn:{id}:{page}")
+}
+
+/// The designation of the feed in the top left corner of a sheet (the power sheets write it with
+/// the rating; the other sheets only name it).
+pub(crate) fn draw_feed_mark(c: &mut Canvas, panel: &Panel, page: &Page) {
+    if let Some(feed) = panel.devices.iter().find(|d| d.kind == DeviceKind::Feed) {
+        c.bold(
+            page.x0() + 2.0,
+            page.y0() + 10.0,
+            &feed.designation(),
+            TEXT,
+            Align::Left,
+            INK,
+        );
+    }
 }
 
 /// The poles of a device on the sheet: as many as the conductors it gets.
@@ -1479,13 +1502,13 @@ fn line_runs<'a>(sheet: &LineSheet<'a, '_>) -> HashMap<&'a str, LineRun> {
         let (left, top) = grid.place(s, (sheet.shift_of)(&d.id));
         // The first pole takes the lowest row and the outermost riser.
         // The rows moved up or down by hand (`rows:<line>`).
-        let dy = sheet.layout.shift(&rows_key(&d.id)).1;
+        let dy = sheet.layout.shift(&rows_key(&d.id, sheet.page)).1;
         let rows: Vec<f32> = (0..poles)
             .map(|k| sheet.first_row + (row + poles - 1 - k) as f32 * BUS_STEP + dy)
             .collect();
         row += poles;
         // The risers moved sideways by hand (`run:<line>`).
-        let outer = left + grid.col_w - 2.0 * RUN_STEP + sheet.layout.shift(&run_key(&d.id)).0;
+        let outer = left + grid.col_w - 2.0 * RUN_STEP + sheet.layout.shift(&run_key(&d.id, sheet.page)).0;
         let risers: Vec<f32> = (0..poles).map(|k| outer - k as f32 * RUN_STEP).collect();
         let lowest = top + poles as f32 * RUN_STEP;
         let upper = rows.iter().copied().fold(f32::MAX, f32::min);
@@ -1515,7 +1538,7 @@ fn line_runs<'a>(sheet: &LineSheet<'a, '_>) -> HashMap<&'a str, LineRun> {
                 end: grid.page.x1() - crate::bus::TAIL,
                 cut,
                 onward: None,
-                turn_dy: sheet.layout.shift(&turn_key(&d.id)).1,
+                turn_dy: sheet.layout.shift(&turn_key(&d.id, sheet.page)).1,
             },
         );
     }

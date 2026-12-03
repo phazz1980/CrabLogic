@@ -198,6 +198,11 @@ impl Canvas {
         tag.clone_into(&mut self.sheet);
     }
 
+    /// Whether anything of the sheet (a symbol, a wire, a text) was drawn as an item.
+    pub fn has_items(&self) -> bool {
+        !self.items.is_empty()
+    }
+
     /// The device a symbol belongs to; the board and the outside are not devices of the panel.
     fn owner_of(kind: &ItemKind) -> String {
         match kind {

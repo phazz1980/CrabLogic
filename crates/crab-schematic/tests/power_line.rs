@@ -615,7 +615,7 @@ fn the_rows_of_a_line_move_up_and_down() {
     let before = row_y(&project);
     project
         .panel_layout
-        .set_shift(&crab_schematic::power::rows_key("W1"), 0.0, 50.0);
+        .set_shift(&crab_schematic::power::rows_key("W1", 0), 0.0, 50.0);
     assert!((row_y(&project) - before - 50.0).abs() < 0.5);
 }
 

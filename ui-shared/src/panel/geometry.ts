@@ -74,7 +74,8 @@ export function isDragHit(hit: PanelHit): boolean {
     hit.what === "label" ||
     hit.what === "point" ||
     hit.what === "text" ||
-    hit.what === "bus"
+    hit.what === "bus" ||
+    hit.what === "line_row"
   );
 }
 
