@@ -22,14 +22,32 @@ const TEXT_ANCHOR: Record<TextAlign, string> = {
   right: "end",
 };
 
+/** Maps known schematic colours to theme CSS variables when `themed` is enabled. */
+export function themedColor(rgb: string): string {
+  switch (rgb.toLowerCase()) {
+    case "#202020":
+    case "#000000":
+      return "var(--panel-ink, #202020)";
+    case "#707070":
+      return "var(--panel-weak, #707070)";
+    case "#2e8b3a":
+      return "var(--panel-earth, #2e8b3a)";
+    case "#2a5db0":
+      return "var(--panel-low, #2a5db0)";
+    default:
+      return rgb;
+  }
+}
+
 /** Maps one drawing op to the SVG element that draws it. */
-export function opToSvg(op: SheetOp): SvgShape {
+export function opToSvg(op: SheetOp, themed = false): SvgShape {
+  const color = themed ? themedColor(op.rgb) : op.rgb;
   switch (op.op) {
     case "line": {
       const props: Record<string, string | number> = {
         points: op.points.map(([x, y]) => `${x},${y}`).join(" "),
         fill: "none",
-        stroke: op.rgb,
+        stroke: color,
         strokeWidth: op.width,
         strokeLinecap: "butt",
       };
@@ -45,17 +63,17 @@ export function opToSvg(op: SheetOp): SvgShape {
           width: op.w,
           height: op.h,
           fill: "none",
-          stroke: op.rgb,
+          stroke: color,
           strokeWidth: op.width,
         },
       };
     case "circle":
       return {
         tag: "circle",
-        props: { cx: op.x, cy: op.y, r: op.r, fill: "none", stroke: op.rgb, strokeWidth: op.width },
+        props: { cx: op.x, cy: op.y, r: op.r, fill: "none", stroke: color, strokeWidth: op.width },
       };
     case "dot":
-      return { tag: "circle", props: { cx: op.x, cy: op.y, r: op.r, fill: op.rgb, stroke: "none" } };
+      return { tag: "circle", props: { cx: op.x, cy: op.y, r: op.r, fill: color, stroke: "none" } };
     case "text": {
       const props: Record<string, string | number> = {
         x: op.x,
@@ -65,7 +83,7 @@ export function opToSvg(op: SheetOp): SvgShape {
         fontFamily: SHEET_FONT_FAMILY,
         fontSize: op.size,
         fontWeight: op.bold ? 700 : 400,
-        fill: op.rgb,
+        fill: color,
       };
       const turn = ((op.turn % 4) + 4) % 4;
       if (turn) props.transform = `rotate(${-90 * turn} ${op.x} ${op.y})`;

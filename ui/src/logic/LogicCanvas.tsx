@@ -16,6 +16,7 @@ import {
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   useEdgesState,
   useNodesState,
   useReactFlow,
@@ -29,6 +30,7 @@ import "@xyflow/react/dist/style.css";
 import * as api from "@crab/shared/api";
 import type { LogicView, SheetEdit, SimAction, SimFrame, ViewBlock, ViewPort } from "@crab/shared/api";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
+import { isTextInput } from "@/shortcuts";
 import { BlockNode, type BlockFlowNode } from "@/logic/BlockNode";
 import { blockMenu, linkMenu, portMenu, type CanvasMenuEntry } from "@crab/shared/logic/canvasMenu";
 import { ConstDialog } from "@/logic/ConstDialog";
@@ -88,6 +90,8 @@ export interface LogicCanvasProps {
   onSimSet: SimSetFn;
   /** A mark of a link to a page widget was clicked: open that view. */
   onOpenPage?: (page: "web" | "screens") => void;
+  /** Active colour mode from the app theme state. */
+  dark: boolean;
 }
 
 /** Index of a block by id, for the view of the current sheet. */
@@ -184,6 +188,7 @@ function CanvasInner({
   simOn,
   onSimSet,
   onOpenPage,
+  dark,
 }: LogicCanvasProps) {
   const flow = useReactFlow();
   const openPageRef = useRef<(page: "web" | "screens") => void>(() => {});
@@ -201,6 +206,9 @@ function CanvasInner({
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   /** Selected block ids, kept outside the nodes so that a sheet change keeps the selection. */
   const selectedRef = useRef<Set<string>>(new Set());
+  const clipboardRef = useRef<string | null>(null);
+  const mousePosRef = useRef<{ x: number; y: number } | null>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   /** Block to centre on once the focus request has switched the sheet. */
   const pendingCenter = useRef<string | null>(null);
   const viewRef = useRef<LogicView | null>(null);
@@ -216,7 +224,6 @@ function CanvasInner({
   const numbers = useMemo(() => sheetNumbers(view?.sheets ?? [], view?.blocks ?? [], extra), [view, extra]);
   const sheet = numbers.includes(sheetProp) ? sheetProp : (numbers[0] ?? 1);
   const byId = useMemo(() => (view ? blocksById(view) : new Map<string, ViewBlock>()), [view]);
-  const dark = document.documentElement.classList.contains("dark");
 
   // Loads the logic of the project on start and after every edit.
   useEffect(() => {
@@ -535,6 +542,50 @@ function CanvasInner({
     selectedRef.current = new Set(selected.map((n) => n.id));
   };
 
+  // Ctrl+C / Ctrl+V for selected blocks on the active sheet.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || isTextInput(e.target)) return;
+      const code = e.code ?? "";
+      const key = e.key.toLowerCase();
+      if (code === "KeyC" || (!code && key === "c")) {
+        if (selectedRef.current.size === 0) return;
+        e.preventDefault();
+        void api
+          .logicCopy([...selectedRef.current])
+          .then((text) => {
+            clipboardRef.current = text;
+            void navigator.clipboard?.writeText(text).catch(() => {});
+          })
+          .catch((err: unknown) => setToast(errorText(err)));
+        return;
+      }
+      if (code === "KeyV" || (!code && key === "v")) {
+        e.preventDefault();
+        void (async () => {
+          let text = "";
+          try {
+            text = (await navigator.clipboard?.readText()) ?? "";
+          } catch {
+            // Clipboard read permission may be denied outside focus; fallback to in-app buffer.
+          }
+          if (!text) text = clipboardRef.current ?? "";
+          if (!text) return;
+          const rect = paneRef.current?.getBoundingClientRect();
+          const screenPt = mousePosRef.current ?? (rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : { x: 200, y: 200 });
+          const p = flow.screenToFlowPosition(screenPt);
+          const ids = await api.logicPaste(text, sheet, snapToGrid(p.x), snapToGrid(p.y));
+          if (ids.length > 0) {
+            selectedRef.current = new Set(ids);
+            await onReload();
+          }
+        })().catch((err: unknown) => setToast(errorText(err)));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [flow, onReload, sheet]);
+
   /** Turns menu entries into items of the popup: commands run in one batch, windows open. */
   const showMenu = (
     x: number,
@@ -636,7 +687,15 @@ function CanvasInner({
                 {simOn && <LiveSimBar onControl={runSim} onSpeed={setSimSpeed} />}
                 <SimValues setNodes={setNodes} />
 
-                <div className="relative min-h-0 flex-1" onDragOver={onDragOver} onDrop={onDrop}>
+                <div
+                  ref={paneRef}
+                  className="relative min-h-0 flex-1"
+                  onMouseMove={(e) => {
+                    mousePosRef.current = { x: e.clientX, y: e.clientY };
+                  }}
+                  onDragOver={onDragOver}
+                  onDrop={onDrop}
+                >
                   {loadError ? (
                     <div className="flex h-full items-center justify-center p-6">
                       <div role="alert" className="max-w-md text-center text-sm text-destructive">
@@ -667,12 +726,15 @@ function CanvasInner({
                       zoomOnDoubleClick={false}
                       snapToGrid
                       snapGrid={[10, 10]}
+                      selectionOnDrag
+                      panOnDrag={[1, 2]}
+                      selectionMode={SelectionMode.Partial}
                       deleteKeyCode="Delete"
                       minZoom={0.2}
                       forceColorMode={dark ? "dark" : "light"}
-                      style={{ background: "var(--md-surface)" }}
+                      style={{ backgroundColor: "var(--md-surface)" }}
                     >
-                      <Background gap={10} size={1} />
+                      <Background gap={10} size={1} bgColor="var(--md-surface)" color={dark ? "#3f4450" : "#cfd3db"} />
                       <MiniMap
                         pannable
                         zoomable

@@ -1,37 +1,120 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CircleCheck,
-  FilePlus,
-  FolderOpen,
-  Hammer,
+  Bug,
+  Check,
+  ChevronRight,
+  Link2,
   Menu,
+  Package,
   Play,
+  Plug,
   Redo2,
+  RefreshCw,
   Save,
+  Settings,
   Square,
   Undo2,
+  Upload,
 } from "lucide-react";
+import * as api from "@crab/shared/api";
+import type { ExampleOption, PortInfo, Status } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip } from "@/components/ui/tooltip";
-import type { Status } from "@crab/shared/api";
+import { cn } from "@/lib/utils";
 import type { ThemeControls } from "@/theme/useTheme";
-import { SettingsPopover } from "@/components/SettingsPopover";
-import { UploadPopover } from "@/components/UploadPopover";
+import type { SettingsTab } from "@/components/SettingsDialog";
 
-/** The «Меню» button: a popover with the file actions, «Новый проект…» first. */
-function FileMenu({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) {
+type MenuGroupId = "file" | "examples" | "view" | "edit" | "project" | "tags" | "library" | "help";
+
+interface BurgerMenuProps {
+  status: Status | null;
+  busy: boolean;
+  simOn: boolean;
+  debugMode: boolean;
+  selectedPort: string | null;
+  theme: ThemeControls;
+  onNew: () => void;
+  onOpen: () => void;
+  onSave: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onCheck: () => void;
+  onBuild: () => void;
+  onUpload: (port: string | null, debug: boolean) => void;
+  onFlash: (port: string | null) => void;
+  onToggleSim: () => void;
+  onToggleFullscreen: () => void;
+  onOpenSettings: (tab: SettingsTab) => void;
+  onNewBoard: () => void;
+  onOpenWeb: () => void;
+  onReload: () => void;
+}
+
+const ITEM_CLASS =
+  "flex w-full items-center justify-between gap-5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-45";
+
+function MenuAction({
+  label,
+  shortcut,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  shortcut?: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" role="menuitem" disabled={disabled} onClick={onClick} className={ITEM_CLASS}>
+      <span className="truncate">{label}</span>
+      {shortcut && <span className="shrink-0 text-xs text-muted-foreground">{shortcut}</span>}
+    </button>
+  );
+}
+
+/** Cascading burger menu mirroring the 8 top-level groups of the egui editor. */
+function BurgerMenu({
+  status,
+  busy,
+  simOn,
+  debugMode,
+  selectedPort,
+  theme,
+  onNew,
+  onOpen,
+  onSave,
+  onUndo,
+  onRedo,
+  onCheck,
+  onBuild,
+  onUpload,
+  onFlash,
+  onToggleSim,
+  onToggleFullscreen,
+  onOpenSettings,
+  onNewBoard,
+  onOpenWeb,
+  onReload,
+}: BurgerMenuProps) {
   const [open, setOpen] = useState(false);
+  const [activeGroup, setActiveGroup] = useState<MenuGroupId | null>(null);
+  const [examples, setExamples] = useState<ExampleOption[]>([]);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // Close on a click outside or Escape.
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+        setActiveGroup(null);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        setOpen(false);
+        setActiveGroup(null);
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -41,13 +124,172 @@ function FileMenu({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) 
     };
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void api
+      .newProjectOptions()
+      .then((opts) => {
+        if (alive) setExamples(opts.examples);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [open]);
+
   const pick = (action: () => void) => {
     setOpen(false);
+    setActiveGroup(null);
     action();
   };
 
-  const itemClass =
-    "flex w-full items-center justify-between gap-6 rounded-lg px-2 py-2 text-left text-sm hover:bg-accent";
+  const hasProject = status?.name != null;
+  const hasPath = status?.path != null;
+  const idle = !busy;
+
+  const groups: { id: MenuGroupId; label: string }[] = [
+    { id: "file", label: "Файл" },
+    { id: "examples", label: "Примеры" },
+    { id: "view", label: "Вид" },
+    { id: "edit", label: "Правка" },
+    { id: "project", label: "Проект" },
+    { id: "tags", label: "Теги" },
+    { id: "library", label: "Библиотека" },
+    { id: "help", label: "Справка" },
+  ];
+
+  const renderSubmenu = (id: MenuGroupId) => {
+    switch (id) {
+      case "file":
+        return (
+          <>
+            <MenuAction label="Новый проект…" shortcut="Ctrl+N" onClick={() => pick(onNew)} />
+            <MenuAction label="Открыть…" shortcut="Ctrl+O" onClick={() => pick(onOpen)} />
+            <MenuAction
+              label="Сохранить"
+              shortcut="Ctrl+S"
+              disabled={!hasProject || !hasPath || !status?.dirty}
+              onClick={() => pick(onSave)}
+            />
+            <Separator className="my-1" />
+            <MenuAction label="Автосохранение…" onClick={() => pick(() => onOpenSettings("editor"))} />
+            <MenuAction label="AOT-компилятор модулей…" onClick={() => pick(() => onOpenSettings("editor"))} />
+            <MenuAction
+              label="Открывать .crab двойным щелчком…"
+              onClick={() => pick(() => onOpenSettings("editor"))}
+            />
+          </>
+        );
+      case "examples":
+        return examples.length === 0 ? (
+          <div className="px-2.5 py-1.5 text-xs text-muted-foreground">Примеры не найдены</div>
+        ) : (
+          <div className="max-h-72 overflow-y-auto">
+            {examples.map((ex) => (
+              <MenuAction key={ex.id} label={ex.name} onClick={() => pick(onNew)} />
+            ))}
+          </div>
+        );
+      case "view":
+        return (
+          <>
+            <MenuAction label="На весь экран" shortcut="F11" onClick={() => pick(onToggleFullscreen)} />
+            <MenuAction
+              label={theme.dark ? "Тёмная тема: вкл" : "Тёмная тема: выкл"}
+              onClick={() => pick(theme.toggleDark)}
+            />
+            <MenuAction label="Настройки оформления…" onClick={() => pick(() => onOpenSettings("editor"))} />
+            <MenuAction label="Language / Язык…" onClick={() => pick(() => onOpenSettings("editor"))} />
+          </>
+        );
+      case "edit":
+        return (
+          <>
+            <MenuAction label="Отменить" shortcut="Ctrl+Z" disabled={!status?.can_undo} onClick={() => pick(onUndo)} />
+            <MenuAction label="Повторить" shortcut="Ctrl+Y" disabled={!status?.can_redo} onClick={() => pick(onRedo)} />
+          </>
+        );
+      case "project":
+        return (
+          <>
+            <MenuAction
+              label="Настройки МК…"
+              disabled={!hasProject}
+              onClick={() => pick(() => onOpenSettings("board"))}
+            />
+            <MenuAction label="Конструктор веб-интерфейса" disabled={!hasProject} onClick={() => pick(onOpenWeb)} />
+            <MenuAction
+              label="Пароль / Сохранение во флеш / Период цикла…"
+              disabled={!hasProject}
+              onClick={() => pick(() => onOpenSettings("project"))}
+            />
+            <Separator className="my-1" />
+            <MenuAction label="Проверить" shortcut="F7" disabled={!hasProject || busy} onClick={() => pick(onCheck)} />
+            <MenuAction label="Собрать модули" disabled={!hasProject || busy} onClick={() => pick(onBuild)} />
+            <MenuAction
+              label="Залить модули"
+              shortcut="F5"
+              disabled={!hasProject || !idle}
+              onClick={() => pick(() => onUpload(selectedPort, debugMode))}
+            />
+            <MenuAction
+              label="Залить мастер-прошивку"
+              disabled={!hasProject || !idle}
+              onClick={() => pick(() => onFlash(selectedPort))}
+            />
+            <MenuAction
+              label={simOn ? "Остановить симуляцию" : "Симуляция схемы на ПК"}
+              disabled={!simOn && (!hasProject || busy)}
+              onClick={() => pick(onToggleSim)}
+            />
+          </>
+        );
+      case "tags":
+        return (
+          <div title="Функция появится позже">
+            <MenuAction label="Перенести из проекта… (скоро)" disabled onClick={() => {}} />
+          </div>
+        );
+      case "library":
+        return (
+          <>
+            <MenuAction label="Новая плата…" onClick={() => pick(onNewBoard)} />
+            <Separator className="my-1" />
+            <MenuAction label="Перечитать блоки" onClick={() => pick(onReload)} />
+          </>
+        );
+      case "help":
+        return (
+          <>
+            <a
+              href="https://t.me/Crablogic"
+              target="_blank"
+              rel="noreferrer"
+              className={ITEM_CLASS}
+              onClick={() => {
+                setOpen(false);
+                setActiveGroup(null);
+              }}
+            >
+              Telegram: канал проекта
+            </a>
+            <a
+              href="https://t.me/CrablogicChat"
+              target="_blank"
+              rel="noreferrer"
+              className={ITEM_CLASS}
+              onClick={() => {
+                setOpen(false);
+                setActiveGroup(null);
+              }}
+            >
+              Telegram: чат пользователей
+            </a>
+          </>
+        );
+    }
+  };
 
   return (
     <div ref={rootRef} className="relative">
@@ -57,7 +299,10 @@ function FileMenu({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) 
         aria-label="Меню"
         aria-expanded={open}
         aria-haspopup="menu"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setOpen((v) => !v);
+          setActiveGroup("file");
+        }}
       >
         <Menu />
       </Button>
@@ -66,22 +311,35 @@ function FileMenu({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) 
         <div
           role="menu"
           aria-label="Меню"
-          className="absolute left-0 top-full z-40 mt-2 w-56 rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-md"
+          className="absolute left-0 top-full z-50 mt-1.5 flex rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
         >
-          <button type="button" role="menuitem" className={itemClass} onClick={() => pick(onNew)}>
-            <span className="flex items-center gap-2">
-              <FilePlus className="size-4" />
-              Новый проект…
-            </span>
-            <span className="text-xs text-muted-foreground">Ctrl+N</span>
-          </button>
-          <button type="button" role="menuitem" className={itemClass} onClick={() => pick(onOpen)}>
-            <span className="flex items-center gap-2">
-              <FolderOpen className="size-4" />
-              Открыть проект…
-            </span>
-            <span className="text-xs text-muted-foreground">Ctrl+O</span>
-          </button>
+          <div className="flex w-44 flex-col gap-0.5">
+            {groups.map((g) => {
+              const active = activeGroup === g.id;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  role="menuitem"
+                  onMouseEnter={() => setActiveGroup(g.id)}
+                  onClick={() => setActiveGroup(g.id)}
+                  className={cn(
+                    ITEM_CLASS,
+                    active && "bg-accent text-accent-foreground",
+                  )}
+                >
+                  <span>{g.label}</span>
+                  <ChevronRight className="size-3.5 text-muted-foreground" />
+                </button>
+              );
+            })}
+          </div>
+
+          {activeGroup && (
+            <div className="ml-1.5 flex w-64 flex-col gap-0.5 border-l border-border pl-1.5">
+              {renderSubmenu(activeGroup)}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -90,12 +348,20 @@ function FileMenu({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) 
 
 export interface AppBarProps {
   status: Status | null;
+  boardName: string | null;
+  port: string;
+  onPortChange: (port: string) => void;
+  theme: ThemeControls;
   onNew: () => void;
   onOpen: () => void;
   onSave: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  theme: ThemeControls;
+  onOpenSettings: (tab: SettingsTab) => void;
+  onNewBoard: () => void;
+  onToggleFullscreen: () => void;
+  onOpenWeb: () => void;
+  onReload: () => void;
   /** A job (upload or flash) runs: the action buttons are off. */
   busy: boolean;
   onCheck: () => void;
@@ -107,15 +373,23 @@ export interface AppBarProps {
   onToggleSim: () => void;
 }
 
-/** Top app bar: menu, file actions with tooltips, project name and settings. */
+/** Top app bar matching the egui editor toolbar buttons and burger menu. */
 export function AppBar({
   status,
+  boardName,
+  port,
+  onPortChange,
+  theme,
   onNew,
   onOpen,
   onSave,
   onUndo,
   onRedo,
-  theme,
+  onOpenSettings,
+  onNewBoard,
+  onToggleFullscreen,
+  onOpenWeb,
+  onReload,
   busy,
   onCheck,
   onBuild,
@@ -124,79 +398,170 @@ export function AppBar({
   simOn,
   onToggleSim,
 }: AppBarProps) {
+  const [ports, setPorts] = useState<PortInfo[]>([]);
+  const [scanningPorts, setScanningPorts] = useState(false);
+  const [debugMode, setDebugMode] = useState(false);
+
+  const scanPorts = useCallback(async () => {
+    setScanningPorts(true);
+    try {
+      const list = await api.listPorts();
+      setPorts(list);
+    } catch {
+      // Keep previous list if port scanning fails.
+    } finally {
+      setScanningPorts(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void scanPorts();
+  }, [scanPorts]);
+
   const name = status?.name ?? "Проект не открыт";
-  const hasProject = status?.path != null;
+  const hasFile = status?.path != null;
   /** Check, build and upload need a loaded project, which may still have no file yet. */
   const projectLoaded = status?.name != null;
   const actionsOff = busy || !projectLoaded;
+  const selectedPort = port === "" ? null : port;
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-2 text-card-foreground">
-      <FileMenu onNew={onNew} onOpen={onOpen} />
+      <BurgerMenu
+        status={status}
+        busy={busy}
+        simOn={simOn}
+        debugMode={debugMode}
+        selectedPort={selectedPort}
+        theme={theme}
+        onNew={onNew}
+        onOpen={onOpen}
+        onSave={onSave}
+        onUndo={onUndo}
+        onRedo={onRedo}
+        onCheck={onCheck}
+        onBuild={onBuild}
+        onUpload={onUpload}
+        onFlash={onFlash}
+        onToggleSim={onToggleSim}
+        onToggleFullscreen={onToggleFullscreen}
+        onOpenSettings={onOpenSettings}
+        onNewBoard={onNewBoard}
+        onOpenWeb={onOpenWeb}
+        onReload={onReload}
+      />
 
-      <Separator className="mx-1 h-6 w-px" />
-
-      <Tooltip content="Открыть проект (Ctrl+O)">
-        <Button variant="ghost" size="icon" aria-label="Открыть проект" onClick={onOpen}>
-          <FolderOpen />
-        </Button>
-      </Tooltip>
       <Tooltip content="Сохранить (Ctrl+S)">
         <Button
           variant="ghost"
           size="icon"
           aria-label="Сохранить"
           onClick={onSave}
-          disabled={!status?.dirty || !hasProject}
+          disabled={!status?.dirty || !hasFile}
         >
           <Save />
         </Button>
       </Tooltip>
-
-      <Separator className="mx-1 h-6 w-px" />
-
       <Tooltip content="Отменить (Ctrl+Z)">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Отменить"
-          onClick={onUndo}
-          disabled={!status?.can_undo}
-        >
+        <Button variant="ghost" size="icon" aria-label="Отменить" onClick={onUndo} disabled={!status?.can_undo}>
           <Undo2 />
         </Button>
       </Tooltip>
       <Tooltip content="Повторить (Ctrl+Y)">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Повторить"
-          onClick={onRedo}
-          disabled={!status?.can_redo}
-        >
+        <Button variant="ghost" size="icon" aria-label="Повторить" onClick={onRedo} disabled={!status?.can_redo}>
           <Redo2 />
         </Button>
       </Tooltip>
 
       <Separator className="mx-1 h-6 w-px" />
 
-      <Tooltip content="Проверить (F7)">
+      <Tooltip content="Настройки МК: плата, режим подключения, порты">
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={!projectLoaded}
+          onClick={() => onOpenSettings("board")}
+          className="h-8 max-w-44 truncate px-2 text-xs font-medium"
+        >
+          {boardName ?? "МК"}
+        </Button>
+      </Tooltip>
+
+      <Separator className="mx-1 h-6 w-px" />
+
+      <div className="flex items-center gap-1 rounded-lg border border-input bg-background/60 px-2">
+        <Plug className="size-3.5 shrink-0 text-muted-foreground" />
+        <select
+          aria-label="Порт"
+          value={port}
+          onChange={(e) => onPortChange(e.target.value)}
+          className="h-7 max-w-36 bg-transparent pr-1 text-xs text-foreground outline-none"
+        >
+          <option value="">авто</option>
+          {ports.map((p) => (
+            <option key={p.name} value={p.name}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <Tooltip content="Найти порты заново">
         <Button
           variant="ghost"
           size="icon"
-          aria-label="Проверить"
-          onClick={onCheck}
+          aria-label="Найти порты заново"
+          disabled={scanningPorts}
+          onClick={() => void scanPorts()}
+        >
+          <RefreshCw className={cn(scanningPorts && "animate-spin")} />
+        </Button>
+      </Tooltip>
+
+      <Separator className="mx-1 h-6 w-px" />
+
+      <Tooltip content="Проверить схему (F7)">
+        <Button variant="ghost" size="icon" aria-label="Проверить" onClick={onCheck} disabled={actionsOff}>
+          <Check />
+        </Button>
+      </Tooltip>
+      <Tooltip content="Залить мастер-прошивку на плату">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Залить мастер-прошивку"
+          onClick={() => onFlash(selectedPort)}
           disabled={actionsOff}
         >
-          <CircleCheck />
+          <Upload />
         </Button>
       </Tooltip>
-      <Tooltip content="Собрать модули">
-        <Button variant="ghost" size="icon" aria-label="Собрать" onClick={onBuild} disabled={actionsOff}>
-          <Hammer />
+      <Tooltip content="Залить модули (F5): листы схемы на плату без перепрошивки">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Залить модули"
+          onClick={() => onUpload(selectedPort, debugMode)}
+          disabled={actionsOff}
+        >
+          <Package />
         </Button>
       </Tooltip>
-      <Tooltip content={simOn ? "Остановить симуляцию" : "Симуляция"}>
+      <Tooltip content="С отладкой: после заливки модулей подключиться к плате">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="С отладкой"
+          aria-pressed={debugMode}
+          onClick={() => setDebugMode((v) => !v)}
+          className={cn(debugMode && "bg-accent text-accent-foreground")}
+        >
+          <Bug />
+        </Button>
+      </Tooltip>
+
+      <Separator className="mx-1 h-6 w-px" />
+
+      <Tooltip content={simOn ? "Остановить симуляцию" : "Симуляция схемы на ПК"}>
         <Button
           variant="ghost"
           size="icon"
@@ -204,18 +569,26 @@ export function AppBar({
           aria-pressed={simOn}
           onClick={onToggleSim}
           disabled={!simOn && actionsOff}
-          className={simOn ? "bg-accent" : undefined}
+          className={simOn ? "bg-accent text-accent-foreground" : undefined}
         >
           {simOn ? <Square /> : <Play />}
         </Button>
       </Tooltip>
-      <UploadPopover disabled={actionsOff} onUpload={onUpload} onFlash={onFlash} />
+      <Tooltip content="Подключиться к отладке (в разработке)">
+        <Button variant="ghost" size="icon" aria-label="Подключиться к отладке" disabled>
+          <Link2 />
+        </Button>
+      </Tooltip>
 
-      <div className="ml-3 min-w-0 flex-1 truncate text-sm font-medium" title={name}>
+      <div className="ml-3 min-w-0 flex-1 truncate text-right text-sm font-medium text-muted-foreground" title={name}>
         {name}
       </div>
 
-      <SettingsPopover theme={theme} />
+      <Tooltip content="Настройки" align="end">
+        <Button variant="ghost" size="icon" aria-label="Настройки" onClick={() => onOpenSettings("editor")}>
+          <Settings />
+        </Button>
+      </Tooltip>
     </header>
   );
 }

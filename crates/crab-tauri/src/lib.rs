@@ -1,15 +1,18 @@
 //! Tauri shell of CrabLogic: commands for the front end over the shared project model and the
 //! AI command set. The front end is in `ui/`.
 
+mod boards;
 mod buses;
 mod jobs;
 mod libview;
+mod monitor;
 mod network;
 mod newproject;
 mod panel;
 mod preview;
 mod recent;
 mod scheme;
+mod settings;
 mod sim;
 mod state;
 mod view;
@@ -157,6 +160,22 @@ fn block_info(state: Shared<'_>, id: String) -> Result<BlockInfo, String> {
     lock(&state)?.block_info(&id)
 }
 
+#[tauri::command]
+fn logic_copy(state: Shared<'_>, ids: Vec<String>) -> Result<String, String> {
+    lock(&state)?.logic_copy(&ids)
+}
+
+#[tauri::command]
+fn logic_paste(
+    state: Shared<'_>,
+    text: String,
+    sheet: u32,
+    x: f32,
+    y: f32,
+) -> Result<Vec<String>, String> {
+    lock(&state)?.logic_paste(&text, sheet, x, y)
+}
+
 /// The sheets of the electrical panel: the list with the title sheet first, see `panel.rs`.
 #[tauri::command]
 fn panel_sheets(state: Shared<'_>) -> Result<PanelSheets, String> {
@@ -302,10 +321,12 @@ fn upload(
     app: AppHandle,
     state: Shared<'_>,
     running: State<'_, Jobs>,
+    mon: State<'_, monitor::MonitorSlot>,
     port: Option<String>,
     debug: bool,
 ) -> Result<Value, String> {
     let guard = running.begin()?;
+    mon.release(&app);
     let project = {
         let mut s = lock(&state)?;
         // The upload takes the project file from disk: unsaved edits go there first.
@@ -326,9 +347,11 @@ fn flash_master(
     app: AppHandle,
     state: Shared<'_>,
     running: State<'_, Jobs>,
+    mon: State<'_, monitor::MonitorSlot>,
     port: Option<String>,
 ) -> Result<Value, String> {
     let guard = running.begin()?;
+    mon.release(&app);
     let project = lock(&state)?.project_copy()?;
     jobs::spawn(app, Kind::Flash, guard, move |progress| {
         jobs::flash_master(&project, port.as_deref(), progress)
@@ -462,6 +485,130 @@ fn remember(app: &AppState) {
     }
 }
 
+#[tauri::command]
+fn editor_settings() -> settings::EditorSettings {
+    settings::load_editor_settings()
+}
+
+#[tauri::command]
+fn save_editor_settings(
+    settings: settings::EditorSettings,
+) -> Result<settings::EditorSettings, String> {
+    settings::save_editor_settings(&settings)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn pick_wamrc_file() -> Option<String> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Выбрать wamrc")
+        .pick_file()
+        .await?;
+    Some(file.path().to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn pick_wamrc_file() -> Option<String> {
+    None
+}
+
+#[tauri::command]
+fn register_file_assoc() -> Result<(), String> {
+    settings::register_file_assoc()
+}
+
+#[tauri::command]
+fn is_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    window.is_fullscreen().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let next = !window.is_fullscreen().map_err(|e| e.to_string())?;
+    window.set_fullscreen(next).map_err(|e| e.to_string())?;
+    Ok(next)
+}
+
+#[tauri::command]
+fn project_settings(state: Shared<'_>) -> Result<settings::ProjectSettings, String> {
+    lock(&state)?.project_settings()
+}
+
+#[tauri::command]
+fn save_project_settings(
+    state: Shared<'_>,
+    settings: settings::ProjectSettings,
+) -> Result<Status, String> {
+    let mut app = lock(&state)?;
+    app.save_project_settings(&settings)?;
+    Ok(app.status())
+}
+
+#[tauri::command]
+fn board_list(state: Shared<'_>) -> Result<Vec<boards::BoardSummary>, String> {
+    Ok(boards::list(lock(&state)?.library_data()))
+}
+
+#[tauri::command]
+fn board_get(state: Shared<'_>, id: String) -> Result<boards::BoardRecord, String> {
+    boards::get(lock(&state)?.library_data(), &id)
+}
+
+#[tauri::command]
+fn board_chip_pins(chip: String) -> Result<Vec<boards::ChipPinOption>, String> {
+    boards::chip_pins(&chip)
+}
+
+#[tauri::command]
+fn board_save(
+    state: Shared<'_>,
+    def: crab_core::BoardDef,
+    docs: Option<String>,
+) -> Result<String, String> {
+    let mut app = lock(&state)?;
+    let user_dir = app.user_library_dir();
+    let dir = boards::save(&user_dir, &def, docs.as_deref().unwrap_or(""))?;
+    app.reload_library();
+    Ok(dir)
+}
+
+#[tauri::command]
+fn board_delete(state: Shared<'_>, id: String) -> Result<(), String> {
+    let mut app = lock(&state)?;
+    let dir = app.user_library_dir();
+    boards::delete(&dir, &id)?;
+    app.reload_library();
+    Ok(())
+}
+
+#[tauri::command]
+fn monitor_start(
+    app: AppHandle,
+    state: Shared<'_>,
+    mon: State<'_, monitor::MonitorSlot>,
+    port: Option<String>,
+    baud: u32,
+) -> Result<monitor::MonitorEvent, String> {
+    let project_port = lock(&state)?
+        .project_settings()
+        .ok()
+        .and_then(|s| s.port);
+    let target = monitor::resolve_port(port, project_port)?;
+    Ok(mon.start(app, target, baud))
+}
+
+#[tauri::command]
+fn monitor_stop(app: AppHandle, mon: State<'_, monitor::MonitorSlot>) -> Result<(), String> {
+    mon.stop(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn monitor_send(mon: State<'_, monitor::MonitorSlot>, data: String) -> Result<(), String> {
+    mon.send(data.into_bytes())
+}
+
 /// Starts the application window with the project that was open at closing.
 pub fn run() {
     let mut state = AppState::new();
@@ -473,6 +620,7 @@ pub fn run() {
         .manage(Mutex::new(state))
         .manage(Jobs::default())
         .manage(SimSlot::default())
+        .manage(monitor::MonitorSlot::default())
         .register_uri_scheme_protocol(scheme::SCHEME, scheme::handle)
         .invoke_handler(tauri::generate_handler![
             open_web_preview,
@@ -486,6 +634,8 @@ pub fn run() {
             project_tree,
             run_command,
             logic_view,
+            logic_copy,
+            logic_paste,
             project_block_save,
             data_edit,
             service_edit,
@@ -518,6 +668,22 @@ pub fn run() {
             sim_speed,
             sim_set,
             sim_sync,
+            editor_settings,
+            save_editor_settings,
+            pick_wamrc_file,
+            register_file_assoc,
+            is_fullscreen,
+            toggle_fullscreen,
+            project_settings,
+            save_project_settings,
+            board_list,
+            board_get,
+            board_chip_pins,
+            board_save,
+            board_delete,
+            monitor_start,
+            monitor_stop,
+            monitor_send,
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска CrabLogic");

@@ -341,7 +341,10 @@ export function ElementEditorDialog({ initial, onSaved, onClose }: ElementEditor
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_220px]">
               {/* Interactive SVG box */}
-              <div className="flex flex-col items-center justify-center rounded border bg-white p-2">
+              <div
+                className="flex flex-col items-center justify-center rounded border p-2"
+                style={{ backgroundColor: "var(--panel-paper, #ffffff)" }}
+              >
                 <svg
                   ref={svgRef}
                   viewBox={`0 0 ${widthPx} ${heightPx}`}
@@ -379,7 +382,7 @@ export function ElementEditorDialog({ initial, onSaved, onClose }: ElementEditor
                       y1={MARGIN_PX}
                       x2={MARGIN_PX + (i + 1) * CELL_PX}
                       y2={MARGIN_PX + form.rows * CELL_PX}
-                      stroke="#e2e8f0"
+                      stroke="var(--border, #e2e8f0)"
                       strokeWidth={1}
                     />
                   ))}
@@ -390,7 +393,7 @@ export function ElementEditorDialog({ initial, onSaved, onClose }: ElementEditor
                       y1={MARGIN_PX + (i + 1) * CELL_PX}
                       x2={MARGIN_PX + form.cols * CELL_PX}
                       y2={MARGIN_PX + (i + 1) * CELL_PX}
-                      stroke="#e2e8f0"
+                      stroke="var(--border, #e2e8f0)"
                       strokeWidth={1}
                     />
                   ))}
@@ -417,7 +420,7 @@ export function ElementEditorDialog({ initial, onSaved, onClose }: ElementEditor
                     width={form.cols * CELL_PX}
                     height={form.rows * CELL_PX}
                     fill="none"
-                    stroke="#0f172a"
+                    stroke="var(--panel-ink, #0f172a)"
                     strokeWidth={1.5}
                     strokeDasharray={form.frameless ? "4 3" : undefined}
                   />
@@ -480,7 +483,7 @@ export function ElementEditorDialog({ initial, onSaved, onClose }: ElementEditor
                           cy={y}
                           r={isSelected ? 6 : 4.5}
                           fill={color}
-                          stroke={isSelected ? "#0f172a" : "#ffffff"}
+                          stroke={isSelected ? "var(--panel-ink, #0f172a)" : "var(--panel-paper, #ffffff)"}
                           strokeWidth={isSelected ? 2 : 1}
                         />
                         <text
@@ -489,7 +492,7 @@ export function ElementEditorDialog({ initial, onSaved, onClose }: ElementEditor
                           textAnchor={textAnchor}
                           fontSize={10}
                           fontWeight={isSelected ? 700 : 500}
-                          fill="#0f172a"
+                          fill="var(--panel-ink, #0f172a)"
                         >
                           {pin.name || "·"}
                         </text>

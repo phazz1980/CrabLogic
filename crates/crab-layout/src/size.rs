@@ -64,11 +64,16 @@ pub fn block_size(block: &Block, def: Option<&BlockDef>) -> (i32, i32) {
             let longest = |ports: &[&PortDef]| {
                 ports
                     .iter()
-                    .map(|p| text_w(p.title(), 9.5))
+                    .map(|p| text_w(p.title(), 12.0))
                     .fold(0.0, f32::max)
             };
-            let ports_w = longest(&ins) + longest(&outs) + 22.0;
-            let w = (text_w(&text, 11.0) + 16.0)
+            let port_pad = if !ins.is_empty() && !outs.is_empty() {
+                24.0
+            } else {
+                16.0
+            };
+            let ports_w = longest(&ins) + longest(&outs) + port_pad;
+            let w = (text_w(&text, 11.0) + 10.0)
                 .max(ports_w)
                 .max(MIN_BOX_W as f32);
             (up_to_grid(w), HEAD_H + rows * ROW_H + 10)
@@ -77,7 +82,7 @@ pub fn block_size(block: &Block, def: Option<&BlockDef>) -> (i32, i32) {
 }
 
 fn tag_width(text: &str) -> i32 {
-    up_to_grid(text_w(text, 11.0) + 18.0)
+    up_to_grid(text_w(text, 11.0) + 10.0)
 }
 
 /// Rounds a width up to the grid.
@@ -90,4 +95,27 @@ fn up_to_grid(w: f32) -> i32 {
 #[allow(clippy::cast_precision_loss)]
 fn text_w(text: &str, size: f32) -> f32 {
     text.chars().count() as f32 * size * 0.58
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crab_core::{BlockPos, Library, Project};
+
+    use super::*;
+
+    #[test]
+    fn block_width_fits_long_port_labels() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (lib, _) = Library::load(root.join("library")).unwrap();
+        let mut project = Project::load(root.join("examples/pump")).unwrap();
+        let id = project
+            .add_block(&lib, "restart", BlockPos::from_f32(1, 0.0, 0.0))
+            .unwrap();
+        let block = project.logic.block(&id).unwrap();
+        let def = &lib.get("restart").unwrap().def;
+        let (w, _) = block_size(block, Some(def));
+        assert!(w >= 110, "expected wider box for cancel + blocked, got {w}");
+    }
 }

@@ -14,29 +14,37 @@ export interface StatusBarProps {
   job: JobEvent | null;
 }
 
-/** Bottom status bar: project path, unsaved mark and the message of the last action. */
+/** Bottom status bar matching egui: project name, blocks count, errors count, active job and version. */
 export function StatusBar({ status, message, job }: StatusBarProps) {
   return (
-    <footer className="flex h-7 shrink-0 items-center gap-4 border-t border-border bg-card px-3 text-xs text-card-foreground">
-      <span className="min-w-0 max-w-[40%] truncate text-muted-foreground" title={status?.path ?? ""}>
-        {status?.path ?? "Файл не сохранён"}
+    <footer className="flex h-6 shrink-0 items-center gap-3 border-t border-border bg-card px-3 text-xs text-card-foreground">
+      <span className="min-w-0 max-w-[35%] truncate text-muted-foreground" title={status?.path ?? ""}>
+        {`Проект: ${status?.name ?? "не открыт"}`}
       </span>
       {status?.dirty && (
-        <span className="shrink-0 text-(--md-warning) font-medium" title="Есть несохранённые изменения">
-          ● изменено
+        <span className="shrink-0 font-medium text-(--md-warning)" title="Есть несохранённые изменения">
+          ●
         </span>
+      )}
+      <span className="h-3.5 w-px shrink-0 bg-border" />
+      <span className="shrink-0 text-muted-foreground">{`Блоков: ${status?.blocks_count ?? 0}`}</span>
+      {status && status.errors_count > 0 && (
+        <>
+          <span className="h-3.5 w-px shrink-0 bg-border" />
+          <span className="shrink-0 font-medium text-destructive">{`Ошибок в схеме: ${status.errors_count}`}</span>
+        </>
       )}
       {job && (
         <span
           className={cn(
-            "flex min-w-0 max-w-[35%] shrink-0 items-center gap-1.5 truncate",
+            "flex min-w-0 max-w-[30%] shrink-0 items-center gap-1.5 truncate",
             job.state === "error" && "text-destructive",
             job.state === "ok" && "text-primary",
             job.state === "running" && "text-muted-foreground",
           )}
           title={job.text}
         >
-          {job.state === "running" && <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />}
+          {job.state === "running" && <LoaderCircle className="size-3 shrink-0 animate-spin" aria-hidden="true" />}
           <span className="truncate">{job.text}</span>
         </span>
       )}
@@ -50,6 +58,9 @@ export function StatusBar({ status, message, job }: StatusBarProps) {
       >
         {message?.text ?? ""}
       </span>
+      {status?.version && (
+        <span className="shrink-0 text-muted-foreground">{`v${status.version}`}</span>
+      )}
     </footer>
   );
 }

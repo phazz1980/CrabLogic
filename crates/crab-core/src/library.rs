@@ -33,6 +33,42 @@ pub const DOCS_FILE: &str = "docs.md";
 pub const WASM_FILE: &str = "block.wasm";
 /// `bus` of an int parameter that is the I²C address of a driver block.
 pub const BUS_I2C_ADDRESS: &str = "i2c-address";
+
+/// Semantic order of built-in block groups in the library panel:
+/// core FBD logic -> timing & counting -> comparison & routing -> math ->
+/// types & bits -> strings & collections -> hardware -> network -> system -> misc.
+pub const BUILTIN_GROUP_ORDER: &[&str] = &[
+    "Базовые элементы",
+    "Триггеры",
+    "Таймеры",
+    "Счётчики",
+    "Сравнение",
+    "Переключатели",
+    "Алгебра",
+    "Математика",
+    "Масштабирование",
+    "Преобразование типов",
+    "Побитовые операции",
+    "Операции с битами",
+    "Строки",
+    "Массивы",
+    "Структуры",
+    "Датчики",
+    "Расширители",
+    "UART",
+    "Сеть",
+    "Система",
+    "Прочее",
+];
+
+/// Sort key for a built-in library group: semantic rank first, then name for any unknown group.
+pub fn builtin_group_key(group: &str) -> (usize, &str) {
+    let rank = BUILTIN_GROUP_ORDER
+        .iter()
+        .position(|&g| g == group)
+        .unwrap_or(BUILTIN_GROUP_ORDER.len());
+    (rank, group)
+}
 /// `bus` of an int parameter that is the UART port (1 or 2) of a driver block.
 pub const BUS_UART_PORT: &str = "uart-port";
 /// C translation of [`WASM_FILE`] for the firmware (made by `crab-build`).
@@ -1311,7 +1347,10 @@ fn read_user_tree(
             continue;
         };
         // `boards/` holds boards, not blocks.
-        if name.starts_with('.') || (prefix.is_empty() && name == BOARDS_DIR) {
+        if name.starts_with('.')
+            || (prefix.is_empty()
+                && (name == BOARDS_DIR || name == crate::panel_element::ELEMENTS_DIR))
+        {
             continue;
         }
         let folder = if prefix.is_empty() {
@@ -1713,6 +1752,9 @@ group = \"G\"
             devices: Vec::new(),
         };
         crate::boards::save_board(&user, &board).unwrap();
+        let panel_el = crate::panel_element::elements_dir(&user).join("my_el");
+        fs::create_dir_all(&panel_el).unwrap();
+        fs::write(panel_el.join("element.toml"), "").unwrap();
 
         let (lib, errors) = Library::load_with_user(&builtin).unwrap();
         assert!(errors.is_empty(), "{errors:?}");

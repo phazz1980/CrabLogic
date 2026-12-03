@@ -97,14 +97,17 @@ pub fn check_project(project: &Project, lib: &Library) -> Report {
             ),
         );
     }
-    // An unused tag waits in the project tree: its inputs are not fed yet.
+    // An unused tag waits in the project tree: neither its inputs nor its parameters
+    // (like `pin`) need to be filled until it is placed on a sheet.
     let unused = project.unused_tags(lib);
-    // The same for a widget of the web page: its images on the sheets are fed, not it.
+    // For a widget of the web page, its images on the sheets are fed, not the widget itself.
     report.diagnostics.retain(|d| {
-        d.kind != DiagKind::InputEmpty
-            || d.block
-                .as_ref()
-                .is_none_or(|b| !unused.contains(b) && !project.is_widget(b))
+        d.block.as_ref().is_none_or(|b| {
+            let skip_unused = matches!(d.kind, DiagKind::InputEmpty | DiagKind::MissingParam)
+                && unused.contains(b);
+            let skip_widget = d.kind == DiagKind::InputEmpty && project.is_widget(b);
+            !skip_unused && !skip_widget
+        })
     });
     // Link indices refer to the project's own list, not to the trimmed one.
     for d in &mut report.diagnostics {

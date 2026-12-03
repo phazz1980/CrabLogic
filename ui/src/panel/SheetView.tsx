@@ -876,8 +876,8 @@ export function SheetView({
             <feDropShadow dx="0" dy="3" stdDeviation="6" floodOpacity="0.35" />
           </filter>
         </defs>
-        {/* Paper is white in both themes, as a printed PDF is. */}
-        <rect x={0} y={0} width={sheet.page.w} height={sheet.page.h} fill="#ffffff" filter="url(#panel-paper-shadow)" />
+        {/* Paper follows the active theme (--panel-paper). */}
+        <rect x={0} y={0} width={sheet.page.w} height={sheet.page.h} fill="var(--panel-paper, #ffffff)" filter="url(#panel-paper-shadow)" />
         {sheet.frame.map((op, i) => renderOp(op, `f${i}`))}
         {sheet.ops.map((op, i) => (ghostOps.has(i) || wirePreview?.[i] ? null : renderOp(op, `o${i}`)))}
         {wirePreview && Object.entries(wirePreview).map(([i, op]) => renderOp(op, `w${i}`))}
@@ -919,7 +919,7 @@ export function SheetView({
           <polyline
             points={`${rubber.from.x},${rubber.from.y} ${rubber.from.x},${rubber.to.y} ${rubber.to.x},${rubber.to.y}`}
             fill="none"
-            stroke="#202020"
+            stroke="var(--panel-ink, #202020)"
             strokeWidth={2}
             strokeLinejoin="miter"
             pointerEvents="none"
@@ -983,7 +983,7 @@ export function SheetView({
 }
 
 function renderOp(op: PanelSheet["ops"][number], key: string) {
-  const shape = opToSvg(op);
+  const shape = opToSvg(op, true);
   return createElement(shape.tag, { key, ...shape.props }, shape.text);
 }
 

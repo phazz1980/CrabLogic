@@ -1361,6 +1361,10 @@ fn library(app: &mut EditorApp, ui: &mut Ui) {
             ));
         }
     }
+    let mut ordered_groups: Vec<_> = groups.into_iter().collect();
+    ordered_groups.sort_by(|a, b| {
+        crab_core::library::builtin_group_key(a.0).cmp(&crab_core::library::builtin_group_key(b.0))
+    });
     let mut add = None;
     // (type, action): 0 — open, 1 — copy, 2 — delete.
     let mut edit: Option<(String, u8)> = None;
@@ -1368,7 +1372,7 @@ fn library(app: &mut EditorApp, ui: &mut Ui) {
     ScrollArea::vertical()
         .auto_shrink([ui.is_sizing_pass(), false])
         .show(ui, |ui| {
-            for (group, blocks) in &groups {
+            for (group, blocks) in &ordered_groups {
                 crate::md::section(ui, |ui| {
                     egui::CollapsingHeader::new(crate::i18n::tr(group))
                         .default_open(!needle.is_empty())
@@ -1420,7 +1424,7 @@ fn library(app: &mut EditorApp, ui: &mut Ui) {
                         })
                 });
             }
-            if groups.is_empty() {
+            if ordered_groups.is_empty() {
                 ui.weak(crate::i18n::tr("Ничего не найдено"));
             }
         });

@@ -26,11 +26,12 @@ function Preview({ item }: { item: PaletteItem }) {
       viewBox={`0 0 ${w} ${h}`}
       width={34}
       height={34}
-      className="shrink-0 rounded-sm bg-white"
+      className="shrink-0 rounded-sm"
+      style={{ backgroundColor: "var(--panel-paper, #ffffff)" }}
       aria-hidden
     >
       {ops.map((op, i) => {
-        const shape = opToSvg(op);
+        const shape = opToSvg(op, true);
         return createElement(shape.tag, { key: i, ...shape.props }, shape.text);
       })}
     </svg>

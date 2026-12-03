@@ -68,6 +68,17 @@ describe("opToSvg", () => {
     expect(turned(3)).toBe("rotate(-270 10 50)");
     expect(turned(4)).toBeUndefined();
   });
+
+  it("maps schematic colours to CSS theme variables when themed is true", () => {
+    const line = opToSvg({ op: "line", points: [[0, 0], [10, 0]], width: 1, dashed: false, rgb: "#202020" }, true);
+    expect(line.props.stroke).toBe("var(--panel-ink, #202020)");
+    const weak = opToSvg({ op: "text", x: 0, y: 0, text: "x", size: 10, align: "left", bold: false, turn: 0, rgb: "#707070" }, true);
+    expect(weak.props.fill).toBe("var(--panel-weak, #707070)");
+    const earth = opToSvg({ op: "line", points: [[0, 0], [0, 10]], width: 1, dashed: false, rgb: "#2e8b3a" }, true);
+    expect(earth.props.stroke).toBe("var(--panel-earth, #2e8b3a)");
+    const low = opToSvg({ op: "line", points: [[0, 0], [0, 10]], width: 1, dashed: false, rgb: "#2a5db0" }, true);
+    expect(low.props.stroke).toBe("var(--panel-low, #2a5db0)");
+  });
 });
 
 function item(x: number, y: number, w: number, h: number): SheetItem {

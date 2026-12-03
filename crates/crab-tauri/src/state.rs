@@ -33,6 +33,9 @@ pub struct Status {
     pub dirty: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+    pub blocks_count: usize,
+    pub errors_count: usize,
+    pub version: &'static str,
 }
 
 /// Structure of the project for the project tree of the front end.
@@ -419,12 +422,19 @@ impl AppState {
     }
 
     pub fn status(&self) -> Status {
+        let blocks_count = self.project.as_ref().map_or(0, |p| p.logic.blocks.len());
+        let errors_count = self.project.as_ref().map_or(0, |p| {
+            crab_core::check::check_project(p, &self.library).errors().count()
+        });
         Status {
             path: self.project.as_ref().map(|p| p.path.display().to_string()),
             name: self.project.as_ref().map(Project::display_name),
             dirty: self.dirty,
             can_undo: !self.undo.is_empty(),
             can_redo: !self.redo.is_empty(),
+            blocks_count,
+            errors_count,
+            version: env!("CARGO_PKG_VERSION"),
         }
     }
 
@@ -436,6 +446,50 @@ impl AppState {
     /// Properties of one block, for the properties dialog.
     pub fn block_info(&self, id: &str) -> Result<BlockInfo, String> {
         crate::view::block_info(self.open_project()?, &self.library, id)
+    }
+
+    /// Serializes the selected logic blocks and their links to clipboard text.
+    pub fn logic_copy(&self, ids: &[String]) -> Result<String, String> {
+        Ok(self.open_project()?.copy_fragment(ids).to_clipboard())
+    }
+
+    /// Pastes a clipboard fragment onto `sheet` at `(x, y)` in one undoable step.
+    pub fn logic_paste(
+        &mut self,
+        text: &str,
+        sheet: u32,
+        x: f32,
+        y: f32,
+    ) -> Result<Vec<String>, String> {
+        let Some(frag) = crab_core::Fragment::from_clipboard(text) else {
+            return Ok(Vec::new());
+        };
+        use crab_ai::Context;
+        self.open_project()?;
+        let lib = self.library.clone();
+        let mut ids = Vec::new();
+        self.edit(&mut |p| {
+            ids = p
+                .paste_fragment(&lib, &frag, crab_core::BlockPos::from_f32(sheet, x, y))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+        Ok(ids)
+    }
+
+    /// Editable settings of the open project.
+    pub fn project_settings(&self) -> Result<crate::settings::ProjectSettings, String> {
+        Ok(crate::settings::project_settings(self.open_project()?))
+    }
+
+    /// Applies `next` to the open project as a single undoable edit.
+    pub fn save_project_settings(
+        &mut self,
+        next: &crate::settings::ProjectSettings,
+    ) -> Result<(), String> {
+        use crab_ai::Context;
+        self.open_project()?;
+        self.edit(&mut |p| crate::settings::apply_project_settings(p, next))
     }
 
     pub fn tree(&self) -> Result<Tree, String> {
@@ -1116,8 +1170,8 @@ pub(crate) fn sheet_items(project: &Project) -> Vec<SheetItem> {
         .collect()
 }
 
-/// Name of the board people read: its model (built-in or the user's), else the last part of the
-/// FQBN (the egui editor also knows a few common boards by FQBN: `boardcfg::board_name`).
+/// Name of the board people read: its model (built-in or the user's), a known ESP32 board
+/// name by FQBN (as in `crab-editor/src/boardcfg.rs`), else the last part of the FQBN.
 fn board_name(project: &Project, lib: &Library) -> String {
     let board = &project.config.board;
     let fqbn = board.fqbn.as_str();
@@ -1138,7 +1192,16 @@ fn board_name(project: &Project, lib: &Library) -> String {
     {
         return b.def.info.name.clone();
     }
-    fqbn.rsplit(':').next().unwrap_or(fqbn).to_owned()
+    match fqbn {
+        "esp32:esp32:esp32" => "ESP32 Dev Module".to_owned(),
+        "esp32:esp32:esp32s2" => "ESP32-S2 Dev Module".to_owned(),
+        "esp32:esp32:esp32s3" => "ESP32-S3 Dev Module".to_owned(),
+        "esp32:esp32:esp32c3" => "ESP32-C3 Dev Module".to_owned(),
+        "esp32:esp32:esp32doit-devkit-v1" => "DOIT ESP32 DEVKIT V1".to_owned(),
+        "esp32:esp32:nodemcu-32s" => "NodeMCU-32S".to_owned(),
+        "esp32:esp32:lolin32" => "WEMOS LOLIN32".to_owned(),
+        _ => fqbn.rsplit(':').next().unwrap_or(fqbn).to_owned(),
+    }
 }
 
 /// The text of a pin that is not set.
@@ -1359,6 +1422,30 @@ mod tests {
         assert!(current(&state).panel.device(&copies[0]).is_some());
 
         assert!(state.undo(), "undo paste");
+        assert_eq!(current(&state), before);
+    }
+
+    #[test]
+    fn logic_copy_and_paste_is_one_undo_step() {
+        let mut state = open_pump();
+        let before = current(&state);
+        let original = before.logic.blocks[0].id.clone();
+        let sheet = before
+            .layout
+            .blocks
+            .get(&original)
+            .map_or(1, |pos| pos.sheet);
+        let text = state
+            .logic_copy(std::slice::from_ref(&original))
+            .expect("copied");
+        let pasted = state
+            .logic_paste(&text, sheet, 200.0, 200.0)
+            .expect("pasted");
+        assert_eq!(pasted.len(), 1);
+        assert_ne!(pasted[0], original);
+        assert!(current(&state).logic.block(&pasted[0]).is_some());
+
+        assert!(state.undo(), "undo logic paste");
         assert_eq!(current(&state), before);
     }
 

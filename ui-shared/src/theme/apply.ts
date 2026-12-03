@@ -103,6 +103,11 @@ export function applyTheme(choice: ThemeChoice): void {
   setVar(root, "--signal-float", signals.float);
   setVar(root, "--signal-string", signals.string);
   setVar(root, "--md-warning", choice.dark ? "#ffb951" : "#b26a00");
+  setVar(root, "--panel-paper", choice.dark ? toHex(s.surfaceContainerLow) : "#ffffff");
+  setVar(root, "--panel-ink", choice.dark ? toHex(s.onSurface) : "#202020");
+  setVar(root, "--panel-weak", choice.dark ? toHex(s.onSurfaceVariant) : "#707070");
+  setVar(root, "--panel-earth", choice.dark ? "#5fb86c" : "#2e8b3a");
+  setVar(root, "--panel-low", choice.dark ? "#6b9df0" : "#2a5db0");
   root.classList.toggle("dark", choice.dark);
   root.style.colorScheme = choice.dark ? "dark" : "light";
 }

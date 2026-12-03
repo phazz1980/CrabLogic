@@ -932,3 +932,26 @@ fn i2c_pins_must_match_the_shared_bus() {
     assert_eq!(on_four.len(), 1, "{on_four:?}");
     assert!(on_four[0].contains("«screen»"), "{on_four:?}");
 }
+
+#[test]
+fn unused_tag_without_pin_has_no_missing_param_error() {
+    let lib = pin_library();
+    let mut project = pin_project(&[("t1", "bus", "")]);
+    let report = check_project(&project, &lib);
+    assert!(
+        !report.errors().any(|d| d.kind == DiagKind::MissingParam),
+        "{:?}",
+        report.diagnostics
+    );
+
+    project
+        .layout
+        .blocks
+        .insert("t1".into(), crate::BlockPos { sheet: 1, x: 0, y: 0 });
+    let report = check_project(&project, &lib);
+    assert!(
+        report.errors().any(|d| d.kind == DiagKind::MissingParam),
+        "{:?}",
+        report.diagnostics
+    );
+}

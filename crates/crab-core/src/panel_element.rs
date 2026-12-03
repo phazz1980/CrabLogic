@@ -291,9 +291,12 @@ impl ElementDef {
     }
 }
 
+/// Folder inside a library root that holds custom panel elements (`library/panel`).
+pub const ELEMENTS_DIR: &str = "panel";
+
 /// The folder of the elements of a library root (`library/panel`).
 pub fn elements_dir(root: &Path) -> PathBuf {
-    root.join("panel")
+    root.join(ELEMENTS_DIR)
 }
 
 /// Reads every element of `<root>/panel/`. A folder with a broken element is skipped and told in

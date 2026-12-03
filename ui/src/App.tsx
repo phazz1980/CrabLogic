@@ -3,11 +3,14 @@ import * as api from "@crab/shared/api";
 import type { JobEvent, Status, Tree } from "@crab/shared/api";
 import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@crab/shared/checkreport";
 import { AppBar } from "@/components/AppBar";
+import { BoardEditorDialog } from "@/components/BoardEditorDialog";
+import { BottomPanel, type LogEntry } from "@/components/BottomPanel";
 import { usePanelPins } from "@/components/panelPins";
 import { NavRail, type Mode } from "@/components/NavRail";
 import { NewProjectDialog } from "@/components/NewProjectDialog";
 import { OpenDialog } from "@/components/OpenDialog";
 import { ProjectPanel } from "@/components/ProjectPanel";
+import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import { SidePanel } from "@/components/SidePanel";
 import { StatusBar, type StatusMessage } from "@/components/StatusBar";
 import { Toast } from "@/components/Toast";
@@ -58,6 +61,7 @@ export interface CentreAreaProps {
   onSimSet: SimSetFn;
   /** A mark of a link to a page widget: open the «Веб» or «Экраны» view. */
   onOpenPage: (page: "web" | "screens") => void;
+  dark: boolean;
 }
 
 /** Centre area: the logic canvas with the check panel, a built-in web page, or the panel sheets. */
@@ -86,6 +90,7 @@ function CentreArea({
   simOn,
   onSimSet,
   onOpenPage,
+  dark,
 }: CentreAreaProps) {
   if (mode === "logic") {
     const hasRows = report != null && report.errors.length + report.warnings.length > 0;
@@ -102,6 +107,7 @@ function CentreArea({
           simOn={simOn}
           onSimSet={onSimSet}
           onOpenPage={onOpenPage}
+          dark={dark}
         />
         {report && hasRows && <CheckPanel report={report} onFocusBlock={onFocusBlock} onClose={onCloseReport} />}
       </main>
@@ -137,6 +143,9 @@ export default function App() {
   const [message, setMessage] = useState<StatusMessage | null>(null);
   const [openDialogVisible, setOpenDialogVisible] = useState(false);
   const [newProjectVisible, setNewProjectVisible] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const [boardEditorId, setBoardEditorId] = useState<string | null | undefined>(undefined);
+  const [autosaveMinutes, setAutosaveMinutes] = useState(2);
   /** Bumped after every change of the project; views re-read what they show. */
   const [revision, setRevision] = useState(0);
   /** The block whose settings window is open (double click, «Свойства…»), or null. */
@@ -166,10 +175,32 @@ export default function App() {
   const [job, setJob] = useState<JobEvent | null>(null);
   /** A short message about a failed job. */
   const [toast, setToast] = useState<{ text: string } | null>(null);
+  const [selectedPort, setSelectedPort] = useState<string>("");
+  const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
+  const logId = useRef(1);
   const busy = job?.state === "running";
 
-  const showInfo = useCallback((text: string) => setMessage({ kind: "info", text }), []);
-  const showError = useCallback((e: unknown) => setMessage({ kind: "error", text: errorText(e) }), []);
+  const appendLog = useCallback((level: LogEntry["level"], text: string) => {
+    if (!text) return;
+    setLogEntries((prev) => [...prev, { id: logId.current++, level, text }].slice(-500));
+  }, []);
+  const clearLog = useCallback(() => setLogEntries([]), []);
+
+  const showInfo = useCallback(
+    (text: string) => {
+      setMessage({ kind: "info", text });
+      appendLog("info", text);
+    },
+    [appendLog],
+  );
+  const showError = useCallback(
+    (e: unknown) => {
+      const text = errorText(e);
+      setMessage({ kind: "error", text });
+      appendLog("error", text);
+    },
+    [appendLog],
+  );
 
   /** The simulation mode is on; its frames live in simStore, so they do not redraw the window. */
   const [simOn, setSimOn] = useState(false);
@@ -331,13 +362,24 @@ export default function App() {
     () =>
       api.onJob((ev) => {
         setJob(ev);
-        if (ev.state === "error") setToast({ text: ev.text });
+        if (ev.state === "ok") appendLog("ok", ev.text);
+        if (ev.state === "error") {
+          setToast({ text: ev.text });
+          appendLog("error", ev.text);
+        }
       }),
-    [],
+    [appendLog],
   );
 
   // The web pages changed the project: re-read the views.
-  useEffect(() => api.onProjectChanged(() => void reload()), [reload]);
+  useEffect(
+    () =>
+      api.onProjectChanged(() => {
+        appendLog("info", "Проект обновлён: файл изменён снаружи");
+        void reload();
+      }),
+    [appendLog, reload],
+  );
 
   // Loads the initial state once on start.
   useEffect(() => {
@@ -425,6 +467,24 @@ export default function App() {
   const undo = useCallback(() => runAction("Отменено", () => api.undo(), true), [runAction]);
   const redo = useCallback(() => runAction("Повторено", () => api.redo(), true), [runAction]);
 
+  useEffect(() => {
+    let alive = true;
+    void api.editorSettings().then((s) => {
+      if (alive) setAutosaveMinutes(s.autosave_minutes);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (autosaveMinutes <= 0 || !status?.dirty || status?.path == null) return;
+    const id = window.setInterval(() => {
+      void save();
+    }, autosaveMinutes * 60_000);
+    return () => window.clearInterval(id);
+  }, [autosaveMinutes, status?.dirty, status?.path, save]);
+
   // Keyboard shortcuts: Ctrl+S save, Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+O open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -434,6 +494,12 @@ export default function App() {
       switch (action) {
         case "check":
           void check();
+          break;
+        case "upload":
+          if (!busy && status?.name != null) void upload(null, false);
+          break;
+        case "fullscreen":
+          void api.toggleFullscreen();
           break;
         case "save":
           void save();
@@ -460,18 +526,26 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [save, undo, redo, check, requestNewProject, leftPinned, rightPinned, setLeftPinned, setRightPinned]);
+  }, [save, undo, redo, check, upload, busy, status?.name, requestNewProject, leftPinned, rightPinned, setLeftPinned, setRightPinned]);
 
   return (
     <div className="flex h-full flex-col">
       <AppBar
         status={status}
+        boardName={tree?.board_name ?? null}
+        port={selectedPort}
+        onPortChange={setSelectedPort}
+        theme={theme}
         onNew={requestNewProject}
         onOpen={requestOpen}
         onSave={save}
         onUndo={undo}
         onRedo={redo}
-        theme={theme}
+        onOpenSettings={(tab) => setSettingsTab(tab)}
+        onNewBoard={() => setBoardEditorId(null)}
+        onToggleFullscreen={() => void api.toggleFullscreen()}
+        onOpenWeb={() => setMode("web")}
+        onReload={() => void reload()}
         busy={busy}
         onCheck={check}
         onBuild={build}
@@ -529,6 +603,7 @@ export default function App() {
           simOn={simOn}
           onSimSet={simSet}
           onOpenPage={setMode}
+          dark={theme.dark}
         />
         <SidePanel
           mode={mode}
@@ -542,6 +617,13 @@ export default function App() {
           onPinnedChange={setRightPinned}
         />
       </div>
+
+      <BottomPanel
+        log={logEntries}
+        onClearLog={clearLog}
+        selectedPort={selectedPort === "" ? null : selectedPort}
+        busy={busy}
+      />
 
       <StatusBar status={status} message={message} job={job} />
 
@@ -561,6 +643,36 @@ export default function App() {
 
       {newProjectVisible && (
         <NewProjectDialog onClose={() => setNewProjectVisible(false)} onCreated={onProjectCreated} />
+      )}
+
+      {settingsTab && (
+        <SettingsDialog
+          theme={theme}
+          hasProject={status?.name != null}
+          initialTab={settingsTab}
+          onClose={() => setSettingsTab(null)}
+          onEditorSettingsChanged={(s) => setAutosaveMinutes(s.autosave_minutes)}
+          onProjectSaved={(nextStatus) => {
+            setStatus(nextStatus);
+            void reload();
+          }}
+          onNotice={showInfo}
+        />
+      )}
+
+      {boardEditorId !== undefined && (
+        <BoardEditorDialog
+          boardId={boardEditorId}
+          onClose={() => setBoardEditorId(undefined)}
+          onSaved={(savedId) => {
+            showInfo(`Плата «${savedId}» сохранена`);
+            void reload();
+          }}
+          onDeleted={(deletedId) => {
+            showInfo(`Плата «${deletedId}» удалена`);
+            void reload();
+          }}
+        />
       )}
     </div>
   );

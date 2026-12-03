@@ -127,7 +127,7 @@ function BoxBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
         selected ? "border-(--md-primary) outline-2 outline-(--md-primary)" : "border-(--md-outline)",
       )}
     >
-      <div className="truncate px-1.5 text-xs leading-5 font-bold" style={{ height: HEADER_H }} title={block.label}>
+      <div className="truncate px-1 text-xs leading-5 font-bold" style={{ height: HEADER_H }} title={block.label}>
         {block.label}
       </div>
       {Array.from({ length: Math.max(block.inputs.length, block.outputs.length) }, (_, i) => {
@@ -136,7 +136,7 @@ function BoxBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
         return (
           <div
             key={i}
-            className="absolute left-0 right-0 flex justify-between gap-2 px-2.5 text-[11px] leading-5"
+            className="absolute left-0 right-0 flex justify-between gap-1 px-1.5 text-[11px] leading-5"
             style={{ top: HEADER_H + i * ROW_H, height: ROW_H }}
           >
             <span className="truncate" style={{ color: input ? portColor(input) : undefined }}>
@@ -158,7 +158,7 @@ function TagBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
   return (
     <div
       className={cn(
-        "absolute inset-0 flex items-center justify-center rounded-[10px] border px-2 text-xs font-medium whitespace-nowrap",
+        "absolute inset-0 flex items-center justify-center rounded-[10px] border px-1 text-xs font-medium whitespace-nowrap",
         "bg-(--md-secondary-container) text-(--md-on-secondary-container)",
         selected ? "border-(--md-primary) outline-2 outline-(--md-primary)" : "border-(--md-outline)",
       )}

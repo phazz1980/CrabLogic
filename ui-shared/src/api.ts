@@ -37,6 +37,9 @@ export interface Status {
   dirty: boolean;
   can_undo: boolean;
   can_redo: boolean;
+  blocks_count: number;
+  errors_count: number;
+  version: string;
 }
 
 export interface SheetInfo {
@@ -466,6 +469,9 @@ let mockStatus: Status = {
   dirty: false,
   can_undo: false,
   can_redo: false,
+  blocks_count: 0,
+  errors_count: 0,
+  version: "dev",
 };
 
 /** Mock status after an edit that changed the logic in memory. */
@@ -674,7 +680,7 @@ function mockCreate(args: CreateProjectArgs): Promise<CreateOutcome> {
   const pathOf = (n: string) => `${folder}\\${n}.crab`;
   if (mockTaken.has(name)) {
     if (args.on_exists === "open") {
-      mockStatus = { path: pathOf(name), name, dirty: false, can_undo: false, can_redo: false };
+      mockStatus = { ...mockStatus, path: pathOf(name), name, dirty: false, can_undo: false, can_redo: false };
       resetMockLogic();
       const opened: CreateOutcome = { ...mockStatus, exists: false };
       return mockCall(opened);
@@ -686,7 +692,7 @@ function mockCreate(args: CreateProjectArgs): Promise<CreateOutcome> {
     name = suggestName(typed, now);
   }
   mockTaken.add(name);
-  mockStatus = { path: pathOf(name), name, dirty: false, can_undo: false, can_redo: false };
+  mockStatus = { ...mockStatus, path: pathOf(name), name, dirty: false, can_undo: false, can_redo: false };
   resetMockLogic();
   const created: CreateOutcome = { ...mockStatus, exists: false };
   return mockCall(created);
@@ -1381,4 +1387,277 @@ export function onProjectChanged(cb: () => void): () => void {
   return () => {
     void unlisten.then((stop) => stop());
   };
+}
+
+// ---- port monitor ----
+
+export interface MonitorEvent {
+  connected: boolean;
+  status: string;
+  lines: string[];
+  note?: string | null;
+}
+
+export function monitorStart(port: string | null, baud: number): Promise<MonitorEvent> {
+  if (!isTauri()) {
+    return mockCall({
+      connected: true,
+      status: `${port ?? "COM1"}: Подключено`,
+      lines: [],
+      note: `подключено к ${port ?? "COM1"}, ${baud} бод`,
+    });
+  }
+  return invoke<MonitorEvent>("monitor_start", { port, baud });
+}
+
+export function monitorStop(): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("monitor_stop");
+}
+
+export function monitorSend(data: string): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("monitor_send", { data });
+}
+
+export function onMonitor(cb: (ev: MonitorEvent) => void): () => void {
+  if (!isTauri()) return () => {};
+  const unlisten = listen<MonitorEvent>("monitor", (e) => cb(e.payload));
+  return () => {
+    void unlisten.then((stop) => stop());
+  };
+}
+
+// ---- editor & project settings ----
+
+export const PERIODS_MS = [1, 2, 5, 10] as const;
+
+export const EDITOR_LANGUAGES = [
+  { code: "ru", nativeName: "Русский" },
+  { code: "en", nativeName: "English" },
+  { code: "zh", nativeName: "中文" },
+  { code: "es", nativeName: "Español" },
+  { code: "hi", nativeName: "हिन्दी" },
+  { code: "bn", nativeName: "বাংলা" },
+] as const;
+
+export interface EditorSettings {
+  autosave_minutes: number;
+  wamrc_path: string;
+  language: string;
+}
+
+export interface ProjectSettings {
+  fqbn: string;
+  model: string | null;
+  port: string | null;
+  host: string | null;
+  password: string;
+  retain_settle_s: number;
+  retain_period_s: number;
+  period_ms: number;
+}
+
+let mockEditorSettings: EditorSettings = {
+  autosave_minutes: 2,
+  wamrc_path: "",
+  language: "ru",
+};
+
+let mockProjectSettings: ProjectSettings = {
+  fqbn: "esp32:esp32:esp32",
+  model: null,
+  port: null,
+  host: null,
+  password: "",
+  retain_settle_s: 5,
+  retain_period_s: 600,
+  period_ms: 10,
+};
+
+export function editorSettings(): Promise<EditorSettings> {
+  if (!isTauri()) return mockCall({ ...mockEditorSettings });
+  return invoke<EditorSettings>("editor_settings");
+}
+
+export function saveEditorSettings(settings: EditorSettings): Promise<EditorSettings> {
+  if (!isTauri()) {
+    mockEditorSettings = {
+      autosave_minutes: Math.max(0, Math.min(240, Math.round(settings.autosave_minutes))),
+      wamrc_path: settings.wamrc_path.trim(),
+      language: settings.language.trim() || "ru",
+    };
+    return mockCall({ ...mockEditorSettings });
+  }
+  return invoke<EditorSettings>("save_editor_settings", { settings });
+}
+
+export function pickWamrcFile(): Promise<string | null> {
+  if (!isTauri()) return mockCall(null);
+  return invoke<string | null>("pick_wamrc_file");
+}
+
+export function registerFileAssoc(): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("register_file_assoc");
+}
+
+export function isFullscreen(): Promise<boolean> {
+  if (!isTauri()) return mockCall(typeof document !== "undefined" && document.fullscreenElement != null);
+  return invoke<boolean>("is_fullscreen");
+}
+
+export function toggleFullscreen(): Promise<boolean> {
+  if (!isTauri()) {
+    if (typeof document === "undefined") return mockCall(false);
+    if (document.fullscreenElement) {
+      return document.exitFullscreen().then(() => false).catch(() => false);
+    }
+    return document.documentElement.requestFullscreen().then(() => true).catch(() => false);
+  }
+  return invoke<boolean>("toggle_fullscreen");
+}
+
+export function projectSettings(): Promise<ProjectSettings> {
+  if (!isTauri()) return mockCall({ ...mockProjectSettings });
+  return invoke<ProjectSettings>("project_settings");
+}
+
+export function saveProjectSettings(settings: ProjectSettings): Promise<Status> {
+  if (!isTauri()) {
+    mockProjectSettings = { ...settings };
+    mockEdited();
+    return mockCall(mockStatus);
+  }
+  return invoke<Status>("save_project_settings", { settings });
+}
+
+export function logicCopy(ids: string[]): Promise<string> {
+  if (!isTauri()) return mockCall(JSON.stringify({ ids }));
+  return invoke<string>("logic_copy", { ids });
+}
+
+export function logicPaste(text: string, sheet: number, x: number, y: number): Promise<string[]> {
+  if (!isTauri()) return mockCall([]);
+  return invoke<string[]>("logic_paste", { text, sheet, x, y });
+}
+
+// ---- user boards editor ----
+
+export type PinFunction = "din" | "dout" | "pwm" | "adc" | "dac";
+
+export interface BoardPin {
+  gpio: number;
+  name: string;
+  note: string;
+  busy?: string | null;
+  functions?: PinFunction[] | null;
+}
+
+export interface BoardInfo {
+  id: string;
+  name: string;
+  chip: string;
+  fqbn: string;
+  version?: number;
+}
+
+export interface BoardDevice {
+  id: string;
+  kind: string;
+  name: string;
+  description?: string;
+  channels?: string[];
+  [key: string]: unknown;
+}
+
+export interface BoardDef {
+  board: BoardInfo;
+  pin?: BoardPin[];
+  expander_pin?: unknown[];
+  device?: BoardDevice[];
+}
+
+export interface BoardRecord {
+  def: BoardDef;
+  docs: string;
+  dir: string;
+}
+
+export interface BoardSummary {
+  id: string;
+  name: string;
+  chip: string;
+  fqbn: string;
+}
+
+export interface ChipPinOption {
+  gpio: number;
+  note: string;
+  functions: PinFunction[];
+}
+
+let mockUserBoards: BoardRecord[] = [];
+
+export function boardList(): Promise<BoardSummary[]> {
+  if (!isTauri()) {
+    return mockCall(
+      mockUserBoards.map((r) => ({
+        id: r.def.board.id,
+        name: r.def.board.name,
+        chip: r.def.board.chip,
+        fqbn: r.def.board.fqbn,
+      })),
+    );
+  }
+  return invoke<BoardSummary[]>("board_list");
+}
+
+export function boardGet(id: string): Promise<BoardRecord> {
+  if (!isTauri()) {
+    const found = mockUserBoards.find((r) => r.def.board.id === id);
+    return found ? mockCall(structuredClone(found)) : Promise.reject(new Error(`плата «${id}» не найдена`));
+  }
+  return invoke<BoardRecord>("board_get", { id });
+}
+
+export function boardChipPins(chip: string): Promise<ChipPinOption[]> {
+  if (!isTauri()) {
+    return mockCall([
+      { gpio: 2, note: "", functions: ["din", "dout", "pwm", "adc"] },
+      { gpio: 4, note: "", functions: ["din", "dout", "pwm", "adc"] },
+      { gpio: 5, note: "", functions: ["din", "dout", "pwm"] },
+      { gpio: 14, note: "", functions: ["din", "dout", "pwm"] },
+      { gpio: 18, note: "", functions: ["din", "dout", "pwm"] },
+      { gpio: 19, note: "", functions: ["din", "dout", "pwm"] },
+      { gpio: 25, note: "", functions: ["din", "dout", "pwm", "adc", "dac"] },
+      { gpio: 26, note: "", functions: ["din", "dout", "pwm", "adc", "dac"] },
+      { gpio: 27, note: "", functions: ["din", "dout", "pwm", "adc"] },
+      { gpio: 32, note: "", functions: ["din", "dout", "pwm", "adc"] },
+      { gpio: 33, note: "", functions: ["din", "dout", "pwm", "adc"] },
+      { gpio: 34, note: "только вход", functions: ["din", "adc"] },
+      { gpio: 35, note: "только вход", functions: ["din", "adc"] },
+    ]);
+  }
+  return invoke<ChipPinOption[]>("board_chip_pins", { chip });
+}
+
+export function boardSave(def: BoardDef, docs = ""): Promise<string> {
+  if (!isTauri()) {
+    const dir = `user_library/boards/${def.board.id}`;
+    mockUserBoards = [
+      ...mockUserBoards.filter((r) => r.def.board.id !== def.board.id),
+      { def: structuredClone(def), docs, dir },
+    ];
+    return mockCall(dir);
+  }
+  return invoke<string>("board_save", { def, docs });
+}
+
+export function boardDelete(id: string): Promise<void> {
+  if (!isTauri()) {
+    mockUserBoards = mockUserBoards.filter((r) => r.def.board.id !== id);
+    return mockCall(undefined);
+  }
+  return invoke<void>("board_delete", { id });
 }

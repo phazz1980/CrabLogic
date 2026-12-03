@@ -21,6 +21,7 @@ toml.workspace = true
 crab-core = { path = "../crab-core" }
 crab-ai = { path = "../crab-ai" }
 crab-build = { path = "../crab-build" }
+crab-debug = { path = "../crab-debug" }
 crab-web = { path = "../crab-web" }
 crab-pdf = { path = "../crab-pdf" }
 crab-schematic = { path = "../crab-schematic" }
@@ -31,6 +32,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The system file dialog; Android picks files with its own means later (specs/mobile).
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

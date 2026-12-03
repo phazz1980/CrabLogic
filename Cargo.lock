@@ -1592,6 +1592,7 @@ dependencies = [
  "crab-ai",
  "crab-build",
  "crab-core",
+ "crab-debug",
  "crab-layout",
  "crab-pdf",
  "crab-schematic",
@@ -1603,6 +1604,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "toml 0.8.23",
+ "winreg 0.55.0",
 ]
 
 [[package]]

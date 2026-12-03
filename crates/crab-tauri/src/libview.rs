@@ -19,7 +19,7 @@ const RADIO_GROUP: &str = "Радио";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LibraryView {
-    /// Built-in groups, sorted by name as in egui.
+    /// Built-in groups, ordered semantically as in egui.
     pub builtin: Vec<LibGroup>,
     pub user: UserTree,
 }
@@ -122,10 +122,14 @@ pub fn view(lib: &Library, model: Option<&str>, user_dir: &Path) -> LibraryView 
                 description: description.to_owned(),
             });
     }
-    let builtin = groups
+    let mut builtin: Vec<LibGroup> = groups
         .into_iter()
         .map(|(group, items)| LibGroup { group, items })
         .collect();
+    builtin.sort_by(|a, b| {
+        crab_core::library::builtin_group_key(&a.group)
+            .cmp(&crab_core::library::builtin_group_key(&b.group))
+    });
 
     let mut folders: Vec<UserFolder> = lib
         .user_folders()
@@ -262,8 +266,12 @@ mod tests {
         let v = view(&lib(), None, Path::new("no-user-dir"));
         let names: Vec<&str> = v.builtin.iter().map(|g| g.group.as_str()).collect();
         let mut sorted = names.clone();
-        sorted.sort();
-        assert_eq!(names, sorted, "groups sorted by name");
+        sorted.sort_by_key(|g| crab_core::library::builtin_group_key(g));
+        assert_eq!(names, sorted, "groups ordered semantically");
+        assert_eq!(names.first().copied(), Some("Базовые элементы"));
+        let pos = |name: &str| names.iter().position(|&g| g == name).unwrap();
+        assert!(pos("Таймеры") < pos("Сеть"));
+        assert!(pos("Сеть") < pos("Прочее"));
         assert!(
             !names.contains(&IO_GROUP),
             "inputs and outputs come from the tag tree"
