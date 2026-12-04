@@ -7,7 +7,10 @@ pub const PAGES: &[(&str, &str)] = &[
     ("editor", include_str!("../../../help/02-editor.md")),
     ("schema", include_str!("../../../help/03-schema.md")),
     ("library", include_str!("../../../help/04-library.md")),
-    ("blockeditor", include_str!("../../../help/10-block-editor.md")),
+    (
+        "blockeditor",
+        include_str!("../../../help/10-block-editor.md"),
+    ),
     ("boards", include_str!("../../../help/11-boards.md")),
     ("drivers", include_str!("../../../help/12-drivers.md")),
     ("displays", include_str!("../../../help/13-displays.md")),
@@ -20,13 +23,19 @@ pub const PAGES: &[(&str, &str)] = &[
     ("errors", include_str!("../../../help/08-errors.md")),
     ("news", include_str!("../../../help/09-news.md")),
     ("report", include_str!("../../../help/14-bug-report.md")),
-    ("reliability", include_str!("../../../help/15-reliability.md")),
+    (
+        "reliability",
+        include_str!("../../../help/15-reliability.md"),
+    ),
 ];
 
 /// Markdown of the page `id` for the editor language `lang`, or `None` for an unknown page.
 /// shortcut: there are no translations of help/<lang>/ yet, so every language gets the Russian text; add a lookup by `lang` when they appear.
 pub fn page(_lang: &str, id: &str) -> Option<&'static str> {
-    PAGES.iter().find(|(page, _)| *page == id).map(|(_, text)| *text)
+    PAGES
+        .iter()
+        .find(|(page, _)| *page == id)
+        .map(|(_, text)| *text)
 }
 
 /// Title of a page: its first `# ` heading, or the id when there is none.

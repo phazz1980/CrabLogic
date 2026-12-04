@@ -494,10 +494,7 @@ pub fn power_sheets(
                 carried_from[last][k] = Some(index);
                 // A phase goes with the neutral: N comes along unless that sheet has it already.
                 if let Some(nk) = neutral.filter(|&nk| nk != k) {
-                    if has_bus[index][nk]
-                        && !has_bus[last][nk]
-                        && !layout.bus_line_off(index, nk)
-                    {
+                    if has_bus[index][nk] && !has_bus[last][nk] && !layout.bus_line_off(index, nk) {
                         has_bus[last][nk] = true;
                         carried_from[last][nk] = Some(index);
                         carried_to[index][nk].get_or_insert(last);
@@ -1508,7 +1505,8 @@ fn line_runs<'a>(sheet: &LineSheet<'a, '_>) -> HashMap<&'a str, LineRun> {
             .collect();
         row += poles;
         // The risers moved sideways by hand (`run:<line>`).
-        let outer = left + grid.col_w - 2.0 * RUN_STEP + sheet.layout.shift(&run_key(&d.id, sheet.page)).0;
+        let outer =
+            left + grid.col_w - 2.0 * RUN_STEP + sheet.layout.shift(&run_key(&d.id, sheet.page)).0;
         let risers: Vec<f32> = (0..poles).map(|k| outer - k as f32 * RUN_STEP).collect();
         let lowest = top + poles as f32 * RUN_STEP;
         let upper = rows.iter().copied().fold(f32::MAX, f32::min);

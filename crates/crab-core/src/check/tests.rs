@@ -944,10 +944,14 @@ fn unused_tag_without_pin_has_no_missing_param_error() {
         report.diagnostics
     );
 
-    project
-        .layout
-        .blocks
-        .insert("t1".into(), crate::BlockPos { sheet: 1, x: 0, y: 0 });
+    project.layout.blocks.insert(
+        "t1".into(),
+        crate::BlockPos {
+            sheet: 1,
+            x: 0,
+            y: 0,
+        },
+    );
     let report = check_project(&project, &lib);
     assert!(
         report.errors().any(|d| d.kind == DiagKind::MissingParam),
