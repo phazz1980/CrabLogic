@@ -536,6 +536,33 @@ fn editor_settings() -> settings::EditorSettings {
     settings::load_editor_settings()
 }
 
+/// One page of the built-in help: its id and the title from its first heading.
+#[derive(serde::Serialize)]
+struct HelpPageJson {
+    id: String,
+    title: String,
+}
+
+#[tauri::command]
+fn help_pages() -> Vec<HelpPageJson> {
+    crab_core::help::PAGES
+        .iter()
+        .map(|(id, text)| HelpPageJson {
+            id: (*id).to_owned(),
+            title: crab_core::help::title(id, text).to_owned(),
+        })
+        .collect()
+}
+
+/// Markdown of a help page in the language of the editor (Russian when there is no translation).
+#[tauri::command]
+fn help_page(id: String) -> Result<String, String> {
+    let lang = settings::load_editor_settings().language;
+    crab_core::help::page(&lang, &id)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("нет страницы справки «{id}»"))
+}
+
 #[tauri::command]
 fn save_editor_settings(
     settings: settings::EditorSettings,
@@ -754,6 +781,8 @@ pub fn run() {
             sim_sync,
             editor_settings,
             save_editor_settings,
+            help_pages,
+            help_page,
             pick_wamrc_file,
             register_file_assoc,
             is_fullscreen,

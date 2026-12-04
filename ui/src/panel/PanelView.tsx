@@ -136,7 +136,8 @@ export function PanelView({
       // By the key code, so that Ctrl+C and Ctrl+V also work on a Russian layout (Ctrl+С, Ctrl+М).
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyC") {
         const ids = copyTargets(selection, group);
-        if (ids.length === 0) return;
+        // Text selected in a message wins over copying elements.
+        if (ids.length === 0 || window.getSelection()?.toString()) return;
         e.preventDefault();
         setClipboard(ids);
         return;

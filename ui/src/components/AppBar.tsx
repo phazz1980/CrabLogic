@@ -51,6 +51,7 @@ interface BurgerMenuProps {
   onNewBoard: () => void;
   onOpenWeb: () => void;
   onReload: () => void;
+  onOpenHelp: (page: string) => void;
 }
 
 const ITEM_CLASS =
@@ -98,6 +99,7 @@ function BurgerMenu({
   onNewBoard,
   onOpenWeb,
   onReload,
+  onOpenHelp,
 }: BurgerMenuProps) {
   const [open, setOpen] = useState(false);
   const [activeGroup, setActiveGroup] = useState<MenuGroupId | null>(null);
@@ -263,6 +265,9 @@ function BurgerMenu({
       case "help":
         return (
           <>
+            <MenuAction label="Справка…" onClick={() => pick(() => onOpenHelp("quickstart"))} />
+            <MenuAction label="Что нового в этой версии" onClick={() => pick(() => onOpenHelp("news"))} />
+            <Separator className="my-1" />
             <a
               href="https://t.me/Crablogic"
               target="_blank"
@@ -374,6 +379,8 @@ export interface AppBarProps {
   onToggleFullscreen: () => void;
   onOpenWeb: () => void;
   onReload: () => void;
+  /** Opens the built-in help on the page with this id. */
+  onOpenHelp: (page: string) => void;
   /** A job (upload or flash) runs: the action buttons are off. */
   busy: boolean;
   onCheck: () => void;
@@ -413,6 +420,7 @@ export function AppBar({
   onToggleFullscreen,
   onOpenWeb,
   onReload,
+  onOpenHelp,
   busy,
   onCheck,
   onBuild,
@@ -478,6 +486,7 @@ export function AppBar({
         onNewBoard={onNewBoard}
         onOpenWeb={onOpenWeb}
         onReload={onReload}
+        onOpenHelp={onOpenHelp}
       />
 
       <Tooltip content="Сохранить (Ctrl+S)">

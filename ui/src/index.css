@@ -110,6 +110,14 @@ textarea {
   user-select: text;
 }
 
+/* Messages, toasts, status line, logs and check results can be selected and copied with Ctrl+C. */
+[role="alert"],
+[role="status"],
+.selectable,
+.selectable * {
+  user-select: text;
+}
+
 *::-webkit-scrollbar {
   width: 10px;
   height: 10px;

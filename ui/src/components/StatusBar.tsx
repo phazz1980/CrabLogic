@@ -51,6 +51,7 @@ export function StatusBar({ status, message, job }: StatusBarProps) {
       <span
         role="status"
         aria-live="polite"
+        title={message?.text ?? ""}
         className={cn(
           "min-w-0 flex-1 truncate text-right",
           message?.kind === "error" ? "text-destructive" : "text-muted-foreground",

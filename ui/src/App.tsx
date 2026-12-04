@@ -7,6 +7,7 @@ import { BoardEditorDialog } from "@/components/BoardEditorDialog";
 import { BottomPanel, type LogEntry } from "@/components/BottomPanel";
 import { usePanelPins } from "@/components/panelPins";
 import { NavRail, type Mode } from "@/components/NavRail";
+import { HelpDialog } from "@/components/HelpDialog";
 import { NewProjectDialog } from "@/components/NewProjectDialog";
 import { OpenDialog } from "@/components/OpenDialog";
 import { ProjectPanel } from "@/components/ProjectPanel";
@@ -151,6 +152,8 @@ export default function App() {
   const [message, setMessage] = useState<StatusMessage | null>(null);
   const [openDialogVisible, setOpenDialogVisible] = useState(false);
   const [newProjectVisible, setNewProjectVisible] = useState(false);
+  /** The help page to show, or null when the help is closed. */
+  const [helpPage, setHelpPage] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [boardEditorId, setBoardEditorId] = useState<string | null | undefined>(undefined);
   const [autosaveMinutes, setAutosaveMinutes] = useState(2);
@@ -630,6 +633,7 @@ export default function App() {
         onToggleFullscreen={() => void api.toggleFullscreen()}
         onOpenWeb={() => setMode("web")}
         onReload={() => void reload()}
+        onOpenHelp={setHelpPage}
         busy={busy}
         onCheck={check}
         onBuild={build}
@@ -734,6 +738,7 @@ export default function App() {
       {newProjectVisible && (
         <NewProjectDialog onClose={() => setNewProjectVisible(false)} onCreated={onProjectCreated} />
       )}
+      {helpPage !== null && <HelpDialog page={helpPage} onClose={() => setHelpPage(null)} />}
 
       {settingsTab && (
         <SettingsDialog

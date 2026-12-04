@@ -1723,3 +1723,26 @@ export function boardDelete(id: string): Promise<void> {
   }
   return invoke<void>("board_delete", { id });
 }
+
+/** One page of the built-in help (the Markdown of `help/*.md`). */
+export interface HelpPage {
+  id: string;
+  title: string;
+}
+
+const MOCK_HELP_PAGES: HelpPage[] = [
+  { id: "quickstart", title: "Быстрый старт" },
+  { id: "news", title: "Что нового" },
+];
+
+export function helpPages(): Promise<HelpPage[]> {
+  if (!isTauri()) return mockCall(MOCK_HELP_PAGES.map((p) => ({ ...p })));
+  return invoke<HelpPage[]>("help_pages");
+}
+
+export function helpPage(id: string): Promise<string> {
+  if (!isTauri()) {
+    return mockCall(`# ${MOCK_HELP_PAGES.find((p) => p.id === id)?.title ?? id}\n\nСправка открывается в приложении.`);
+  }
+  return invoke<string>("help_page", { id });
+}

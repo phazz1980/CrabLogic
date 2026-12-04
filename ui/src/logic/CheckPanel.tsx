@@ -42,7 +42,7 @@ export function CheckPanel({ report, onFocusBlock, onClose }: CheckPanelProps) {
       </header>
 
       {open && (
-        <ul className="max-h-40 overflow-y-auto border-t border-border px-2 py-1 text-sm">
+        <ul className="selectable max-h-40 overflow-y-auto border-t border-border px-2 py-1 text-sm">
           {rows.map(({ kind, item }, index) => {
             const Icon = kind === "error" ? CircleX : TriangleExclamationPoint;
             const label = (

@@ -75,33 +75,8 @@ pub const BLOCK_EDITOR: &str = "blockeditor";
 /// List of all blocks.
 pub const BLOCKS: &str = "blocks";
 
-/// Section id and source, in the order of the tree.
-const FILES: &[(&str, &str)] = &[
-    ("quickstart", include_str!("../../../help/01-quickstart.md")),
-    ("editor", include_str!("../../../help/02-editor.md")),
-    ("schema", include_str!("../../../help/03-schema.md")),
-    ("library", include_str!("../../../help/04-library.md")),
-    (
-        "blockeditor",
-        include_str!("../../../help/10-block-editor.md"),
-    ),
-    ("boards", include_str!("../../../help/11-boards.md")),
-    ("drivers", include_str!("../../../help/12-drivers.md")),
-    ("displays", include_str!("../../../help/13-displays.md")),
-    ("lora", include_str!("../../../help/16-lora.md")),
-    ("arrays", include_str!("../../../help/17-arrays.md")),
-    ("panel", include_str!("../../../help/18-panel.md")),
-    ("build", include_str!("../../../help/05-build.md")),
-    ("debug", include_str!("../../../help/06-debug.md")),
-    ("ai", include_str!("../../../help/07-ai.md")),
-    ("errors", include_str!("../../../help/08-errors.md")),
-    ("news", include_str!("../../../help/09-news.md")),
-    ("report", include_str!("../../../help/14-bug-report.md")),
-    (
-        "reliability",
-        include_str!("../../../help/15-reliability.md"),
-    ),
-];
+/// Section id and source, in the order of the tree (the pages live in `crab_core::help`).
+const FILES: &[(&str, &str)] = crab_core::help::PAGES;
 
 pub struct Page {
     pub id: String,

@@ -348,7 +348,7 @@ export function BottomPanel({ log, onClearLog, selectedPort, busy }: BottomPanel
       {open && (
         <div style={{ height }} className="flex min-h-0 flex-col border-t border-border bg-background/40">
           {tab === "log" ? (
-            <div ref={logScrollRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-1.5 font-mono text-xs">
+            <div ref={logScrollRef} className="selectable min-h-0 flex-1 overflow-y-auto px-3 py-1.5 font-mono text-xs">
               {log.length === 0 ? (
                 <div className="text-muted-foreground">Сообщений нет</div>
               ) : (
@@ -460,7 +460,7 @@ export function BottomPanel({ log, onClearLog, selectedPort, busy }: BottomPanel
               {/* Monitor lines */}
               <div
                 ref={monScrollRef}
-                className="min-h-0 flex-1 overflow-auto px-3 py-1.5 font-mono text-xs"
+                className="selectable min-h-0 flex-1 overflow-auto px-3 py-1.5 font-mono text-xs"
               >
                 {visibleLines.map((l) => (
                   <div

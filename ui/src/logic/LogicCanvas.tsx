@@ -549,7 +549,8 @@ function CanvasInner({
       const code = e.code ?? "";
       const key = e.key.toLowerCase();
       if (code === "KeyC" || (!code && key === "c")) {
-        if (selectedRef.current.size === 0) return;
+        // Text selected in a message wins over copying blocks.
+        if (selectedRef.current.size === 0 || window.getSelection()?.toString()) return;
         e.preventDefault();
         void api
           .logicCopy([...selectedRef.current])
