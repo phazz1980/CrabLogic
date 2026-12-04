@@ -3,6 +3,7 @@
 
 mod boards;
 mod buses;
+mod debug;
 mod jobs;
 mod libview;
 mod monitor;
@@ -18,16 +19,16 @@ mod state;
 mod view;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::jobs::{Jobs, Kind, PortItem};
 use crate::newproject::{CreateArgs, NewProjectOptions};
 use crate::panel::{HitJson, PaletteGroupJson, PanelGroup, PanelSheet, PanelSheets};
 use crate::sim::{Action as SimAction, SimFrame, SimHandle};
-use crate::state::{AppState, PanelEdit, PanelSheetEdit, SheetEdit, Status, Tree};
+use crate::state::{AppState, EditLock, PanelEdit, PanelSheetEdit, SheetEdit, Status, Tree};
 use crate::view::{BlockInfo, LogicView};
 
 type Shared<'a> = State<'a, Mutex<AppState>>;
@@ -49,7 +50,8 @@ fn open_web_preview(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn open_project(state: Shared<'_>, path: String) -> Result<Status, String> {
+fn open_project(handle: AppHandle, state: Shared<'_>, path: String) -> Result<Status, String> {
+    release_board(&handle)?;
     let mut app = lock(&state)?;
     app.open(&PathBuf::from(path))?;
     remember(&app);
@@ -100,6 +102,7 @@ fn save_project_as(state: Shared<'_>, path: String) -> Result<Status, String> {
 #[tauri::command]
 fn undo(state: Shared<'_>) -> Result<Status, String> {
     let mut app = lock(&state)?;
+    app.check_editable()?;
     app.undo();
     Ok(app.status())
 }
@@ -107,6 +110,7 @@ fn undo(state: Shared<'_>) -> Result<Status, String> {
 #[tauri::command]
 fn redo(state: Shared<'_>) -> Result<Status, String> {
     let mut app = lock(&state)?;
+    app.check_editable()?;
     app.redo();
     Ok(app.status())
 }
@@ -300,7 +304,12 @@ fn new_project_options(state: Shared<'_>) -> Result<NewProjectOptions, String> {
 /// Creates a project and opens it. The answer is the state of the open project, or
 /// `{"exists": true, "path", "suggested"}` when the file exists and no answer was given.
 #[tauri::command]
-fn create_project(state: Shared<'_>, args: CreateArgs) -> Result<Value, String> {
+fn create_project(
+    handle: AppHandle,
+    state: Shared<'_>,
+    args: CreateArgs,
+) -> Result<Value, String> {
+    release_board(&handle)?;
     let mut app = lock(&state)?;
     // The library is copied: the project is written while the state is borrowed mutably.
     let lib = app.library_data().clone();
@@ -327,16 +336,28 @@ fn upload(
 ) -> Result<Value, String> {
     let guard = running.begin()?;
     mon.release(&app);
-    let project = {
+    debug::stop_session(&app);
+    let (project, lib) = {
         let mut s = lock(&state)?;
         // The upload takes the project file from disk: unsaved edits go there first.
         if s.status().dirty {
             s.save()?;
         }
-        s.project_copy()?
+        // With debugging the session connects after the upload, so it needs the library too.
+        (s.project_copy()?, debug.then(|| s.library_data().clone()))
     };
+    let link = port.clone();
+    let debug_app = app.clone();
     jobs::spawn(app, Kind::Upload, guard, move |_progress| {
-        crab_ai::upload_project(&project, port, debug)
+        let text = crab_ai::upload_project(&project, port, debug)?;
+        let Some(lib) = lib else {
+            return Ok(text);
+        };
+        // The modules run the debug firmware: connect to them; a failure is reported in the text.
+        match debug::connect(&debug_app, project, lib, link) {
+            Ok(_) => Ok(format!("{text}. Отладка подключена")),
+            Err(e) => Ok(format!("{text}. Отладка не подключилась: {e}")),
+        }
     });
     Ok(json!({}))
 }
@@ -352,6 +373,7 @@ fn flash_master(
 ) -> Result<Value, String> {
     let guard = running.begin()?;
     mon.release(&app);
+    debug::stop_session(&app);
     let project = lock(&state)?.project_copy()?;
     jobs::spawn(app, Kind::Flash, guard, move |progress| {
         jobs::flash_master(&project, port.as_deref(), progress)
@@ -413,6 +435,20 @@ fn sim_lock(slot: &SimSlot) -> Result<MutexGuard<'_, Option<SimHandle>>, String>
         .map_err(|_| "Внутренняя ошибка: перезапустите программу".to_owned())
 }
 
+/// Stops the simulation, if any: its handle is dropped, which stops the thread. The schema is
+/// editable again.
+pub(crate) fn stop_sim(app: &AppHandle) -> Result<(), String> {
+    app.state::<Arc<EditLock>>().set_sim(false);
+    sim_lock(&app.state::<SimSlot>())?.take();
+    Ok(())
+}
+
+/// Stops the debug session and the simulation: the project is about to be replaced.
+fn release_board(app: &AppHandle) -> Result<(), String> {
+    debug::stop_session(app);
+    stop_sim(app)
+}
+
 /// Runs `f` on the simulation; an error when it is not started.
 fn with_sim<T>(
     slot: &SimSlot,
@@ -435,17 +471,27 @@ async fn sim_start(
         let s = lock(&state)?;
         (s.project_copy()?, s.library_data().clone())
     };
+    debug::stop_session(&app);
     // The old thread stops when its handle is dropped.
-    sim_lock(&slot)?.take();
-    let (handle, frame) = SimHandle::start(app, project, lib)?;
+    stop_sim(&app)?;
+    // Locked before the build starts: the simulation runs on this copy of the project.
+    let edit_lock = app.state::<Arc<EditLock>>().inner().clone();
+    edit_lock.set_sim(true);
+    let started = SimHandle::start(app, project, lib);
+    let (handle, frame) = match started {
+        Ok(started) => started,
+        Err(e) => {
+            edit_lock.set_sim(false);
+            return Err(e);
+        }
+    };
     *sim_lock(&slot)? = Some(handle);
     Ok(frame)
 }
 
 #[tauri::command]
-async fn sim_stop(slot: State<'_, SimSlot>) -> Result<(), String> {
-    sim_lock(&slot)?.take();
-    Ok(())
+async fn sim_stop(app: AppHandle) -> Result<(), String> {
+    stop_sim(&app)
 }
 
 #[tauri::command]
@@ -590,12 +636,47 @@ fn monitor_start(
     port: Option<String>,
     baud: u32,
 ) -> Result<monitor::MonitorEvent, String> {
-    let project_port = lock(&state)?
-        .project_settings()
-        .ok()
-        .and_then(|s| s.port);
+    let project_port = lock(&state)?.project_settings().ok().and_then(|s| s.port);
     let target = monitor::resolve_port(port, project_port)?;
+    debug::stop_session(&app);
     Ok(mon.start(app, target, baud))
+}
+
+/// Connects to the board for online debugging (`specs/tauri-debug`): on `link` (`COM5`, `tcp:host`)
+/// or on the link of the project. Values come as `debug` events.
+#[tauri::command]
+async fn debug_connect(
+    app: AppHandle,
+    state: Shared<'_>,
+    link: Option<String>,
+) -> Result<debug::DebugFrame, String> {
+    let (project, lib) = {
+        let s = lock(&state)?;
+        (s.project_copy()?, s.library_data().clone())
+    };
+    // Building the modules takes time: it runs off the window thread.
+    tauri::async_runtime::spawn_blocking(move || debug::connect(&app, project, lib, link))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn debug_disconnect(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || debug::stop_session(&app))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Forces the output `port` (`"block.port"`) to `value`.
+#[tauri::command]
+fn debug_set(app: AppHandle, port: String, value: Value) -> Result<(), String> {
+    debug::force(&app, &port, Some(&value))
+}
+
+/// Releases the output `port`, or every forced value when `port` is null.
+#[tauri::command]
+fn debug_release(app: AppHandle, port: Option<String>) -> Result<(), String> {
+    debug::release(&app, port.as_deref())
 }
 
 #[tauri::command]
@@ -616,11 +697,14 @@ pub fn run() {
         // A project that no longer opens: start empty, the user picks another.
         let _ = state.open(&path);
     }
+    let edit_lock = state.edit_lock();
     tauri::Builder::default()
         .manage(Mutex::new(state))
+        .manage(edit_lock)
         .manage(Jobs::default())
         .manage(SimSlot::default())
         .manage(monitor::MonitorSlot::default())
+        .manage(debug::DebugSlot::default())
         .register_uri_scheme_protocol(scheme::SCHEME, scheme::handle)
         .invoke_handler(tauri::generate_handler![
             open_web_preview,
@@ -684,6 +768,10 @@ pub fn run() {
             monitor_start,
             monitor_stop,
             monitor_send,
+            debug_connect,
+            debug_disconnect,
+            debug_set,
+            debug_release,
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска CrabLogic");

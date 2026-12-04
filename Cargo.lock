@@ -1591,6 +1591,7 @@ dependencies = [
  "chrono",
  "crab-ai",
  "crab-build",
+ "crab-codegen",
  "crab-core",
  "crab-debug",
  "crab-layout",

@@ -41,10 +41,16 @@ pub fn resolve_port(
     explicit: Option<String>,
     project_port: Option<String>,
 ) -> Result<String, String> {
-    if let Some(p) = explicit.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+    if let Some(p) = explicit
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
         return Ok(p);
     }
-    if let Some(p) = project_port.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+    if let Some(p) = project_port
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
         return Ok(p);
     }
     let ports = crab_build::serial_ports().map_err(|e| e.to_string())?;

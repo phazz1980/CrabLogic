@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@crab/shared/api";
-import type { JobEvent, Status, Tree } from "@crab/shared/api";
+import type { DebugFrame, JobEvent, Status, Tree } from "@crab/shared/api";
 import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@crab/shared/checkreport";
 import { AppBar } from "@/components/AppBar";
 import { BoardEditorDialog } from "@/components/BoardEditorDialog";
@@ -17,6 +17,7 @@ import { Toast } from "@/components/Toast";
 import { WebFrame } from "@/components/WebFrame";
 import type { SimSetFn } from "@/logic/simContext";
 import { setSimFrame } from "@/logic/simStore";
+import { debugToSimFrame } from "@crab/shared/debugFrame";
 import { BlockDialog } from "@/logic/BlockDialog";
 import { CheckPanel } from "@/logic/CheckPanel";
 import { LogicCanvas } from "@/logic/LogicCanvas";
@@ -31,6 +32,13 @@ function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
   return String(e);
 }
+
+/** Shown once when the debug link or the simulation starts: the schema is read-only meanwhile. */
+const DEBUG_LOCK_NOTICE = "Правка схемы заблокирована, пока идёт отладка.";
+const SIM_LOCK_NOTICE = "Правка схемы заблокирована, пока идёт симуляция.";
+
+/** A debug frame without its ports: the part the buttons and the status show. */
+type DebugInfo = Omit<DebugFrame, "ports">;
 
 export interface CentreAreaProps {
   mode: Mode;
@@ -113,8 +121,8 @@ function CentreArea({
       </main>
     );
   }
-  if (mode === "screens") return <WebFrame path="/screens" designer revision={revision} />;
-  if (mode === "web") return <WebFrame path="/designer" designer revision={revision} />;
+  if (mode === "screens") return <WebFrame path="/screens" designer revision={revision} onSet={onSimSet} />;
+  if (mode === "web") return <WebFrame path="/designer" designer revision={revision} onSet={onSimSet} />;
   return (
     <PanelView
       data={panel}
@@ -202,6 +210,43 @@ export default function App() {
     [appendLog],
   );
 
+  /** The debug link: its summary (null when never connected); its ports go to simStore like the simulation. */
+  const [debugInfo, setDebugInfo] = useState<DebugInfo | null>(null);
+  const debugOn = debugInfo?.connected ?? false;
+  /** The link is on, read by callbacks without re-creating them on every change. */
+  const debugOnRef = useRef(false);
+  /** Set while the link is being opened. */
+  const [debugConnecting, setDebugConnecting] = useState(false);
+
+  /** A debug frame: values go to the canvas store, the state changes only when the summary does. */
+  const applyDebugFrame = useCallback((frame: DebugFrame) => {
+    const info: DebugInfo = {
+      connected: frame.connected,
+      online: frame.online,
+      status: frame.status,
+      needs_password: frame.needs_password,
+      forced: frame.forced,
+    };
+    if (frame.connected) setSimFrame(debugToSimFrame(frame));
+    else if (debugOnRef.current) setSimFrame(null);
+    // Once, on connect: the backend refuses schema edits until the link is closed.
+    if (frame.connected && !debugOnRef.current) showInfo(DEBUG_LOCK_NOTICE);
+    debugOnRef.current = frame.connected;
+    setDebugInfo((prev) => (prev && JSON.stringify(prev) === JSON.stringify(info) ? prev : info));
+  }, [showInfo]);
+
+  /** Disconnects from the board, whether or not the backend could close the link cleanly. */
+  const stopDebug = useCallback(async () => {
+    try {
+      await api.debugDisconnect();
+    } catch (e) {
+      showError(e);
+    }
+    debugOnRef.current = false;
+    setSimFrame(null);
+    setDebugInfo(null);
+  }, [showError]);
+
   /** The simulation mode is on; its frames live in simStore, so they do not redraw the window. */
   const [simOn, setSimOn] = useState(false);
   /** Unsubscribes from the simulation frames; set exactly while the mode is on. */
@@ -210,6 +255,8 @@ export default function App() {
   /** Turns the simulation mode on: the backend builds it from the open project, frames follow as events. */
   const startSim = useCallback(async () => {
     try {
+      // The simulation and the debug link are exclusive: the link is closed first.
+      if (debugOnRef.current) await stopDebug();
       const frame = await api.simStart();
       simUnsub.current?.();
       // Unlistening is asynchronous in Tauri: a frame that comes after «Стоп» must not turn the mode back on.
@@ -218,10 +265,11 @@ export default function App() {
       });
       setSimFrame(frame);
       setSimOn(true);
+      showInfo(SIM_LOCK_NOTICE);
     } catch (e) {
       showError(e);
     }
-  }, [showError]);
+  }, [showError, showInfo, stopDebug]);
 
   /** Turns the simulation mode off, whether or not the backend could stop it cleanly. */
   const stopSim = useCallback(async () => {
@@ -241,11 +289,47 @@ export default function App() {
     else void startSim();
   }, [startSim, stopSim]);
 
-  /** A hand-set value of the simulation; a failure is shown in the status bar. */
+  /** Opens the debug link on `link` (the selected port, null for the default); the simulation stops first. */
+  const startDebug = useCallback(
+    async (link: string | null) => {
+      setDebugConnecting(true);
+      try {
+        if (simUnsub.current) await stopSim();
+        applyDebugFrame(await api.debugConnect(link));
+      } catch (e) {
+        showError(e);
+      } finally {
+        setDebugConnecting(false);
+      }
+    },
+    [applyDebugFrame, showError, stopSim],
+  );
+
+  const toggleDebug = useCallback(
+    (link: string | null) => {
+      if (debugOnRef.current) void stopDebug();
+      else void startDebug(link);
+    },
+    [startDebug, stopDebug],
+  );
+
+  const releaseDebug = useCallback(async () => {
+    try {
+      await api.debugRelease(null);
+    } catch (e) {
+      showError(e);
+    }
+  }, [showError]);
+
+  // Debug frames arrive for as long as the window lives; they are ignored while the link is off.
+  useEffect(() => api.onDebug(applyDebugFrame), [applyDebugFrame]);
+
+  /** A hand-set value: forced on the board while the debug link is on, else set in the simulation. */
   const simSet = useCallback(
     async (port: string, value: boolean | number | string) => {
       try {
-        await api.simSet(port, value);
+        if (debugOnRef.current) await api.debugSet(port, value);
+        else await api.simSet(port, value);
       } catch (e) {
         showError(e);
       }
@@ -553,6 +637,12 @@ export default function App() {
         onFlash={flash}
         simOn={simOn}
         onToggleSim={toggleSim}
+        debugOn={debugOn}
+        debugConnecting={debugConnecting}
+        debugStatus={debugInfo?.status ?? ""}
+        debugForced={debugInfo?.forced ?? 0}
+        onToggleDebug={toggleDebug}
+        onReleaseDebug={releaseDebug}
       />
 
       <div className="flex min-h-0 flex-1">

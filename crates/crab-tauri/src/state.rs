@@ -4,6 +4,8 @@
 //! edit made by a command is one undo step.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crab_core::library::{ParamDef, ParamKind};
 use crab_core::panel_element::ElementDef;
@@ -21,6 +23,38 @@ use crate::view::{BlockInfo, LogicView};
 const UNDO_LIMIT: usize = 100;
 
 const NO_PROJECT: &str = "Проект не открыт";
+const LOCKED_BY_DEBUG: &str = "Правка заблокирована: подключена отладка";
+const LOCKED_BY_SIM: &str = "Правка заблокирована: идёт симуляция";
+
+/// Whether the debug link or the PC simulation holds the board's program: then the schema is
+/// read-only, so the editor shows what runs. The slots set the flags on start and clear them on
+/// every stop (`debug::stop_session`, `sim_stop`, a failed connect).
+#[derive(Default)]
+pub struct EditLock {
+    debug: AtomicBool,
+    sim: AtomicBool,
+}
+
+impl EditLock {
+    pub fn set_debug(&self, on: bool) {
+        self.debug.store(on, Ordering::Release);
+    }
+
+    pub fn set_sim(&self, on: bool) {
+        self.sim.store(on, Ordering::Release);
+    }
+
+    /// The reason the schema cannot be edited now, if any.
+    pub fn refusal(&self) -> Option<&'static str> {
+        if self.debug.load(Ordering::Acquire) {
+            Some(LOCKED_BY_DEBUG)
+        } else if self.sim.load(Ordering::Acquire) {
+            Some(LOCKED_BY_SIM)
+        } else {
+            None
+        }
+    }
+}
 
 /// State of the open project for the front end.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -210,6 +244,8 @@ pub struct AppState {
     revision: u64,
     /// Session folder of the user blocks the open project brought (`packed::add_project_blocks`).
     session_blocks: Option<PathBuf>,
+    /// Shared with the debug and simulation slots of the window (see [`EditLock`]).
+    edit_lock: Arc<EditLock>,
 }
 
 impl AppState {
@@ -225,14 +261,29 @@ impl AppState {
             dirty: false,
             revision: 0,
             session_blocks: None,
+            edit_lock: Arc::new(EditLock::default()),
         };
         state.reload_library_blocks();
         state
     }
 
+    /// The edit lock, for the slots that set it.
+    pub fn edit_lock(&self) -> Arc<EditLock> {
+        self.edit_lock.clone()
+    }
+
+    /// `Err` with the reason while the schema is locked (debug or simulation running).
+    pub fn check_editable(&self) -> Result<(), String> {
+        match self.edit_lock.refusal() {
+            Some(reason) => Err(reason.to_owned()),
+            None => Ok(()),
+        }
+    }
+
     /// Opens a project file (`.crab`) or a project folder. Unsaved changes of the previous project
     /// are dropped.
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
+        self.check_editable()?;
         let project = Project::load(path).map_err(|e| format!("Не удалось открыть проект: {e}"))?;
         self.attach_project_blocks(path);
         self.project = Some(project);
@@ -266,6 +317,9 @@ impl AppState {
 
     /// Steps back one edit. Returns `false` when there is nothing to undo.
     pub fn undo(&mut self) -> bool {
+        if self.check_editable().is_err() {
+            return false;
+        }
         let Some(previous) = self.undo.pop() else {
             return false;
         };
@@ -278,6 +332,9 @@ impl AppState {
 
     /// Steps forward one undone edit. Returns `false` when there is nothing to redo.
     pub fn redo(&mut self) -> bool {
+        if self.check_editable().is_err() {
+            return false;
+        }
         let Some(next) = self.redo.pop() else {
             return false;
         };
@@ -424,7 +481,9 @@ impl AppState {
     pub fn status(&self) -> Status {
         let blocks_count = self.project.as_ref().map_or(0, |p| p.logic.blocks.len());
         let errors_count = self.project.as_ref().map_or(0, |p| {
-            crab_core::check::check_project(p, &self.library).errors().count()
+            crab_core::check::check_project(p, &self.library)
+                .errors()
+                .count()
         });
         Status {
             path: self.project.as_ref().map(|p| p.path.display().to_string()),
@@ -1105,6 +1164,8 @@ impl crab_ai::Context for AppState {
         &mut self,
         edit: &mut dyn FnMut(&mut Project) -> Result<(), String>,
     ) -> Result<(), String> {
+        // The single choke point of schema edits: every edit command ends here.
+        self.check_editable()?;
         let current = self.project.as_ref().ok_or(NO_PROJECT)?;
         let mut next = current.clone();
         edit(&mut next)?;
@@ -1913,6 +1974,26 @@ mod tests {
         assert_eq!(current(&state), before);
         assert!(!state.status().can_undo);
         assert!(!state.status().dirty);
+    }
+
+    #[test]
+    fn edits_and_undo_are_refused_while_debug_or_sim_holds_the_project() {
+        let mut state = open_pump();
+        let lock = state.edit_lock();
+        let before = current(&state);
+        let add = json!({"type": "add", "id": "lock_add"});
+        lock.set_debug(true);
+        let err = state.run("add_block", &add).expect_err("locked by debug");
+        assert_eq!(err, "Правка заблокирована: подключена отладка");
+        assert_eq!(current(&state), before);
+        assert!(!state.undo(), "undo is refused while debug runs");
+        lock.set_debug(false);
+        lock.set_sim(true);
+        let err = state.run("add_block", &add).expect_err("locked by sim");
+        assert_eq!(err, "Правка заблокирована: идёт симуляция");
+        lock.set_sim(false);
+        state.run("add_block", &add).expect("edit after unlock");
+        assert_ne!(current(&state), before);
     }
 
     #[test]

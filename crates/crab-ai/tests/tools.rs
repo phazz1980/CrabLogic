@@ -1772,3 +1772,34 @@ fn save_and_list_panel_element() {
     .unwrap();
     assert_eq!(c.project.panel.elements[0].name, "Терморегулятор 2");
 }
+
+/// A tag added from the tree (`placed: false`) exists in the project but has no place on a sheet.
+#[test]
+fn add_block_unplaced_leaves_no_layout_entry() {
+    let mut c = ctx("add_unplaced");
+    run(
+        &mut c,
+        "add_block",
+        json!({"type": "timer_on", "id": "u", "placed": false}),
+    )
+    .unwrap();
+    assert!(c.project.logic.block("u").is_some());
+    assert!(!c.project.layout.blocks.contains_key("u"));
+    // The check of the schema runs on a block without layout and must not fail.
+    let schema = run(&mut c, "get_schema", json!({})).unwrap();
+    assert!(schema["placement"].get("u").is_none());
+}
+
+#[test]
+fn add_block_default_is_placed() {
+    let mut c = ctx("add_placed");
+    run(&mut c, "add_block", json!({"type": "timer_on", "id": "p"})).unwrap();
+    assert!(c.project.layout.blocks.contains_key("p"));
+    run(
+        &mut c,
+        "add_block",
+        json!({"type": "timer_on", "id": "q", "placed": true}),
+    )
+    .unwrap();
+    assert!(c.project.layout.blocks.contains_key("q"));
+}

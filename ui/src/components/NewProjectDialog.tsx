@@ -21,10 +21,10 @@ function errorText(e: unknown): string {
 }
 
 const FIELD_CLASS =
-  "h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "h-7 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const TEXTAREA_CLASS =
-  "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "w-full rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 export interface NewProjectDialogProps {
   onClose: () => void;
@@ -35,7 +35,7 @@ export interface NewProjectDialogProps {
 /** A labelled field: the label above, the control below, optional note under it. */
 function Field({ label, children, note }: { label: string; children: ReactNode; note?: ReactNode }) {
   return (
-    <label className="flex flex-col gap-1 text-sm">
+    <label className="flex flex-col gap-0.5 text-xs">
       <span className="text-muted-foreground">{label}</span>
       {children}
       {note}
@@ -56,7 +56,7 @@ function Segmented<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <div role="group" aria-label={label} className="flex rounded-lg border border-input p-0.5">
+    <div role="group" aria-label={label} className="flex rounded-md border border-input p-0.5">
       {items.map((item) => (
         <button
           key={item.value}
@@ -64,7 +64,7 @@ function Segmented<T extends string>({
           aria-pressed={value === item.value}
           onClick={() => onChange(item.value)}
           className={cn(
-            "h-8 flex-1 rounded-md text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "h-6 flex-1 rounded text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
             value === item.value ? "bg-primary text-primary-foreground" : "text-foreground hover:bg-muted",
           )}
         >
@@ -144,7 +144,7 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-project-title"
-        className="max-h-[90vh] w-full max-w-[560px] overflow-y-auto"
+        className="max-h-[90vh] w-full max-w-[460px] overflow-y-auto"
       >
         {children}
       </Card>
@@ -154,8 +154,8 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
   if (loadError) {
     return shell(
       <>
-        <CardHeader>
-          <CardTitle id="new-project-title" className="text-base">
+        <CardHeader className="px-4 py-2.5">
+          <CardTitle id="new-project-title" className="text-sm">
             Новый проект
           </CardTitle>
         </CardHeader>
@@ -176,8 +176,8 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
   if (!options || !form) {
     return shell(
       <>
-        <CardHeader>
-          <CardTitle id="new-project-title" className="text-base">
+        <CardHeader className="px-4 py-2.5">
+          <CardTitle id="new-project-title" className="text-sm">
             Новый проект
           </CardTitle>
         </CardHeader>
@@ -190,8 +190,8 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
     const name = effectiveName(form, options);
     return shell(
       <>
-        <CardHeader>
-          <CardTitle id="new-project-title" className="text-base">
+        <CardHeader className="px-4 py-2.5">
+          <CardTitle id="new-project-title" className="text-sm">
             Проект «{name}» уже есть в папке
           </CardTitle>
         </CardHeader>
@@ -226,13 +226,13 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
 
   return shell(
     <>
-      <CardHeader>
-        <CardTitle id="new-project-title" className="text-base">
+      <CardHeader className="px-4 py-2.5">
+        <CardTitle id="new-project-title" className="text-sm">
           Новый проект
         </CardTitle>
       </CardHeader>
-      <CardContent>
-        <form onSubmit={submit} className="flex flex-col gap-4">
+      <CardContent className="px-4 pb-3 pt-0">
+        <form onSubmit={submit} className="flex flex-col gap-2.5">
           <Field label="Название">
             <input
               autoFocus
@@ -243,9 +243,9 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
             />
           </Field>
 
-          <div className="flex flex-col gap-2 text-sm">
+          <div className="flex flex-col gap-1 text-xs">
             <span className="text-muted-foreground">Контроллер</span>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-1.5">
               {mainControllers.map((c) => {
                 const picked = !controllerLocked && form.controller === c.fqbn;
                 return (
@@ -256,18 +256,18 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
                     aria-pressed={picked}
                     onClick={() => update({ controller: c.fqbn })}
                     className={cn(
-                      "flex flex-col items-start gap-1 rounded-lg border p-3 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                      "flex flex-col items-start gap-0.5 rounded-md border px-2 py-1.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
                       picked ? "border-primary bg-primary/10" : "border-input hover:bg-muted",
                     )}
                   >
-                    <Cpu className="size-5 text-primary" aria-hidden="true" />
-                    <span className="text-sm font-medium">{c.name}</span>
-                    <span className="text-xs text-muted-foreground">{c.hint}</span>
+                    <Cpu className="size-4 text-primary" aria-hidden="true" />
+                    <span className="text-xs font-medium">{c.name}</span>
+                    <span className="text-[11px] leading-tight text-muted-foreground">{c.hint}</span>
                   </button>
                 );
               })}
             </div>
-            <Field label="Другие">
+            <Field label="Другие контроллеры">
               <select
                 aria-label="Другие контроллеры"
                 disabled={controllerLocked}
@@ -277,7 +277,7 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
                 }}
                 className={FIELD_CLASS}
               >
-                <option value="">Другие контроллеры…</option>
+                <option value="">—</option>
                 {otherControllers.map((c) => (
                   <option key={c.fqbn} value={c.fqbn}>
                     {c.name}
@@ -306,7 +306,7 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
             </select>
           </Field>
 
-          <div className="flex flex-col gap-2 text-sm">
+          <div className="flex flex-col gap-1 text-xs">
             <span className="text-muted-foreground">Начать с</span>
             <Segmented<StartMode>
               label="Начать с"
@@ -344,14 +344,14 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
 
           <Field label="Описание">
             <textarea
-              rows={2}
+              rows={1}
               value={form.description}
               onChange={(e) => update({ description: e.target.value })}
               className={TEXTAREA_CLASS}
             />
           </Field>
 
-          <div className="flex flex-col gap-2 text-sm">
+          <div className="flex flex-col gap-1 text-xs">
             <span className="text-muted-foreground">Связь с платой</span>
             <Segmented<LinkMode>
               label="Связь с платой"
@@ -363,7 +363,7 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
               onChange={(link) => update({ link })}
             />
             {form.link === "network" && (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 <Field label="Адрес платы">
                   <input
                     value={form.host}

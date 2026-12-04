@@ -4,6 +4,7 @@ import {
   Check,
   ChevronRight,
   Link2,
+  LoaderCircle,
   Menu,
   Package,
   Play,
@@ -14,6 +15,7 @@ import {
   Settings,
   Square,
   Undo2,
+  Unlink,
   Upload,
 } from "lucide-react";
 import * as api from "@crab/shared/api";
@@ -174,7 +176,6 @@ function BurgerMenu({
             />
             <Separator className="my-1" />
             <MenuAction label="Автосохранение…" onClick={() => pick(() => onOpenSettings("editor"))} />
-            <MenuAction label="AOT-компилятор модулей…" onClick={() => pick(() => onOpenSettings("editor"))} />
             <MenuAction
               label="Открывать .crab двойным щелчком…"
               onClick={() => pick(() => onOpenSettings("editor"))}
@@ -333,6 +334,17 @@ function BurgerMenu({
                 </button>
               );
             })}
+            <Separator className="my-1" />
+            <button
+              type="button"
+              role="menuitem"
+              onMouseEnter={() => setActiveGroup(null)}
+              onClick={() => pick(() => onOpenSettings("editor"))}
+              className={ITEM_CLASS}
+            >
+              <span>Настройки…</span>
+              <Settings className="size-3.5 text-muted-foreground" />
+            </button>
           </div>
 
           {activeGroup && (
@@ -371,6 +383,17 @@ export interface AppBarProps {
   /** The simulation mode is on. */
   simOn: boolean;
   onToggleSim: () => void;
+  /** The debug link is connected. */
+  debugOn: boolean;
+  /** The debug link is being opened. */
+  debugConnecting: boolean;
+  /** The status line of the link, shown in the tooltip. */
+  debugStatus: string;
+  /** How many ports are forced by hand. */
+  debugForced: number;
+  /** Connects on the selected port (null for the default), or disconnects when connected. */
+  onToggleDebug: (port: string | null) => void;
+  onReleaseDebug: () => void;
 }
 
 /** Top app bar matching the egui editor toolbar buttons and burger menu. */
@@ -397,6 +420,12 @@ export function AppBar({
   onFlash,
   simOn,
   onToggleSim,
+  debugOn,
+  debugConnecting,
+  debugStatus,
+  debugForced,
+  onToggleDebug,
+  onReleaseDebug,
 }: AppBarProps) {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [scanningPorts, setScanningPorts] = useState(false);
@@ -574,21 +603,38 @@ export function AppBar({
           {simOn ? <Square /> : <Play />}
         </Button>
       </Tooltip>
-      <Tooltip content="Подключиться к отладке (в разработке)">
-        <Button variant="ghost" size="icon" aria-label="Подключиться к отладке" disabled>
-          <Link2 />
+      <Tooltip
+        content={
+          debugConnecting
+            ? "Подключение к отладке…"
+            : debugOn
+              ? `Отключиться от отладки · ${debugStatus}`
+              : "Подключиться к отладке"
+        }
+      >
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={debugOn ? "Отключиться от отладки" : "Подключиться к отладке"}
+          aria-pressed={debugOn}
+          onClick={() => onToggleDebug(selectedPort)}
+          disabled={debugConnecting || (!debugOn && actionsOff)}
+          className={debugOn ? "bg-accent text-accent-foreground" : undefined}
+        >
+          {debugConnecting ? <LoaderCircle className="animate-spin" /> : debugOn ? <Unlink /> : <Link2 />}
         </Button>
       </Tooltip>
+      {debugOn && debugForced > 0 && (
+        <Tooltip content="Снять все форсировки">
+          <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" aria-label="Снять все" onClick={onReleaseDebug}>
+            Снять все
+          </Button>
+        </Tooltip>
+      )}
 
       <div className="ml-3 min-w-0 flex-1 truncate text-right text-sm font-medium text-muted-foreground" title={name}>
         {name}
       </div>
-
-      <Tooltip content="Настройки" align="end">
-        <Button variant="ghost" size="icon" aria-label="Настройки" onClick={() => onOpenSettings("editor")}>
-          <Settings />
-        </Button>
-      </Tooltip>
     </header>
   );
 }

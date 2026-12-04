@@ -83,7 +83,8 @@ pub fn tools() -> Vec<Tool> {
                 "id": {"type": "string", "description": "понятный id: буквы (можно русские), цифры, _; без пробелов и точек"},
                 "params": {"type": "object", "description": "значения параметров"},
                 "sheet": {"type": "integer", "description": "номер платы, по умолчанию 1"},
-                "x": {"type": "number"}, "y": {"type": "number"}
+                "x": {"type": "number"}, "y": {"type": "number"},
+                "placed": {"type": "boolean", "description": "false: блок только в дереве, на лист не ставится (по умолчанию true)"}
             }, "required": ["type"]}),
         },
         Tool {
@@ -406,6 +407,7 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 args.get("x").and_then(Value::as_f64),
                 args.get("y").and_then(Value::as_f64),
             );
+            let placed = args.get("placed").and_then(Value::as_bool).unwrap_or(true);
             let mut new_id = String::new();
             ctx.edit(&mut |p| {
                 let pos = match xy {
@@ -421,11 +423,13 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                     p.rename_block(&id, w).map_err(|e| e.to_string())?;
                     id = w.clone();
                 }
-                // A widget of the web page lives in the left panel until it is dragged out.
-                if p.is_widget(&id) {
+                // A widget of the web page lives in the left panel until it is dragged out;
+                // an unplaced tag waits in the tree the same way.
+                if !placed || p.is_widget(&id) {
                     p.layout.blocks.remove(&id);
+                } else {
+                    crab_layout::place_free(p, &lib, &id);
                 }
-                crab_layout::place_free(p, &lib, &id);
                 for (name, value) in &params {
                     p.set_param(&lib, &id, name, value.clone())
                         .map_err(|e| e.to_string())?;

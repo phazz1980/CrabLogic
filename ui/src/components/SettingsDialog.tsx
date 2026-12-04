@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, FolderOpen, Maximize2, Minimize2, Moon, Sun, X } from "lucide-react";
+import { Check, Maximize2, Minimize2, Moon, Sun, X } from "lucide-react";
 import * as api from "@crab/shared/api";
 import {
   EDITOR_LANGUAGES,
@@ -26,8 +26,6 @@ function errorText(e: unknown): string {
 
 const FIELD_CLASS =
   "h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
-
-const AUTOSAVE_PRESETS = [0, 1, 2, 5, 10, 15, 30] as const;
 
 export type SettingsTab = "editor" | "board" | "project";
 
@@ -115,15 +113,6 @@ export function SettingsDialog({
     }
   };
 
-  const browseWamrc = async () => {
-    if (!editorForm) return;
-    const picked = await api.pickWamrcFile();
-    if (!picked) return;
-    const next = { ...editorForm, wamrc_path: picked };
-    setEditorForm(next);
-    await saveEditor(next);
-  };
-
   const registerAssoc = async () => {
     setAssocBusy(true);
     setEditorError(null);
@@ -179,7 +168,7 @@ export function SettingsDialog({
       >
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
           <CardTitle id="settings-dialog-title" className="text-base">
-            Настройки
+            {initialTab === "editor" ? "Настройки" : "Настройки МК"}
           </CardTitle>
           <Button type="button" variant="ghost" size="icon" aria-label="Закрыть" onClick={onClose}>
             <X className="size-4" />
@@ -188,11 +177,13 @@ export function SettingsDialog({
 
         <CardContent className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
           <Tabs value={tab} onValueChange={(v) => setTab(v as SettingsTab)}>
-            <TabsList className="w-fit">
-              <TabsTrigger value="editor">Редактор</TabsTrigger>
-              <TabsTrigger value="board">Плата</TabsTrigger>
-              <TabsTrigger value="project">Проект</TabsTrigger>
-            </TabsList>
+            {/* Editor settings stand alone; board and project open from the controller button. */}
+            {initialTab !== "editor" && (
+              <TabsList className="w-fit">
+                <TabsTrigger value="board">Плата</TabsTrigger>
+                <TabsTrigger value="project">Проект</TabsTrigger>
+              </TabsList>
+            )}
 
             <TabsContent value="editor" className="mt-4 flex flex-col gap-4">
               {/* Оформление */}
@@ -270,24 +261,6 @@ export function SettingsDialog({
                     <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                       Автосохранение
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {AUTOSAVE_PRESETS.map((m) => (
-                        <Button
-                          key={m}
-                          type="button"
-                          size="sm"
-                          variant={editorForm.autosave_minutes === m ? "default" : "outline"}
-                          disabled={editorBusy}
-                          onClick={() => {
-                            const next = { ...editorForm, autosave_minutes: m };
-                            setEditorForm(next);
-                            void saveEditor(next);
-                          }}
-                        >
-                          {m === 0 ? "Выкл" : `${m} мин`}
-                        </Button>
-                      ))}
-                    </div>
                     <label
                       className="flex items-center gap-2 text-sm"
                       title="Как часто автоматически сохранять открытый проект с несохранёнными изменениями; 0 — выключено"
@@ -309,34 +282,6 @@ export function SettingsDialog({
                   </div>
 
                   <Separator />
-
-                  {/* AOT-компилятор модулей */}
-                  <div className="flex flex-col gap-2">
-                    <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      AOT-компилятор модулей (wamrc)
-                    </div>
-                    <div
-                      className="flex gap-2"
-                      title="Путь к исполняемому файлу wamrc для ускорения WASM-модулей; если оставить пустым, скачается автоматически"
-                    >
-                      <input
-                        value={editorForm.wamrc_path}
-                        onChange={(e) => setEditorForm({ ...editorForm, wamrc_path: e.target.value })}
-                        placeholder="Пусто — скачается при первом использовании"
-                        className={FIELD_CLASS}
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        title="Выбрать исполняемый файл wamrc на диске"
-                        onClick={() => void browseWamrc()}
-                        className="gap-1.5"
-                      >
-                        <FolderOpen className="size-4" />
-                        Обзор…
-                      </Button>
-                    </div>
-                  </div>
 
                   {/* Язык интерфейса */}
                   <label

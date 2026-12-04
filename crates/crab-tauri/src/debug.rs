@@ -1,0 +1,429 @@
+//! Online debugging in the Tauri shell (`specs/tauri-debug`): the board runs the master firmware,
+//! a session thread (`crab_debug::MasterSession`) keeps the values, and a relay thread sends the
+//! frame as `debug` events when it changed. Same rules as the egui editor
+//! (`crab-editor/src/debugview.rs`): the session is exclusive with the simulation, the port monitor,
+//! uploads and flashing.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crab_build::{net_link::BoardLink, Chosen};
+use crab_codegen::Program;
+use crab_core::{Library, LocalValues, Project, SignalType};
+use crab_debug::{Command, Connector, DebugTable, Live, MasterSession, Source, Value};
+use serde::Serialize;
+use serde_json::{json, Value as Json};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::state::EditLock;
+
+/// Name of the Tauri event with the debug frame.
+pub const DEBUG_EVENT: &str = "debug";
+/// How often the relay looks at the session: frames go out only when they changed.
+const FRAME_EVERY: Duration = Duration::from_millis(100);
+
+/// One output of the debug table as the front end knows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Output {
+    /// Entry of the debug table.
+    index: usize,
+    /// `"block.port"`.
+    key: String,
+    ty: SignalType,
+}
+
+/// Value of an output and whether it is forced by hand.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DebugPort {
+    pub value: Json,
+    pub forced: bool,
+}
+
+/// Payload of a `debug` event (also returned by `debug_connect`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DebugFrame {
+    pub connected: bool,
+    /// Connected to firmware that runs this schema.
+    pub online: bool,
+    pub status: String,
+    pub needs_password: bool,
+    /// Forced entries of the debug table (outputs, variables and array elements).
+    pub forced: u32,
+    /// Outputs by `"block.port"`.
+    pub ports: BTreeMap<String, DebugPort>,
+}
+
+/// A running session with its relay thread.
+struct Running {
+    session: Arc<MasterSession>,
+    outputs: Vec<Output>,
+    stop: Arc<AtomicBool>,
+    relay: Option<JoinHandle<()>>,
+}
+
+/// The debug session, if any.
+#[derive(Default)]
+pub struct DebugSlot(Mutex<Option<Running>>);
+
+/// The outputs of the table, in table order.
+fn watched_outputs(table: &DebugTable) -> Vec<Output> {
+    table
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, e)| match &e.source {
+            Source::Output(port) => Some(Output {
+                index,
+                key: port.to_string(),
+                ty: e.ty,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The frame of the session: what the board reports now.
+fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
+    DebugFrame {
+        connected: live.connected,
+        online: live.connected && live.schema_matches == Some(true),
+        status: live.status.clone(),
+        needs_password: live.needs_password,
+        forced: live.forced.iter().flatten().count() as u32,
+        ports: outputs
+            .iter()
+            .map(|o| {
+                let port = DebugPort {
+                    value: live
+                        .values
+                        .get(o.index)
+                        .copied()
+                        .flatten()
+                        .map_or(Json::Null, json_of),
+                    forced: live.forced.get(o.index).is_some_and(Option::is_some),
+                };
+                (o.key.clone(), port)
+            })
+            .collect(),
+    }
+}
+
+/// The frame after a disconnect: nothing is connected, nothing is forced.
+fn off_frame() -> DebugFrame {
+    DebugFrame {
+        connected: false,
+        online: false,
+        status: "Отключено".to_owned(),
+        needs_password: false,
+        forced: 0,
+        ports: BTreeMap::new(),
+    }
+}
+
+/// A board value as JSON; NaN and infinity have no JSON form and become `null`.
+fn json_of(v: Value) -> Json {
+    match v {
+        Value::Bool(b) => json!(b),
+        Value::Int(i) => json!(i),
+        Value::Float(f) => {
+            serde_json::Number::from_f64(f64::from(f)).map_or(Json::Null, Json::Number)
+        }
+    }
+}
+
+/// A value from the front end, cast to the type of the output.
+fn value_of(ty: SignalType, v: &Json) -> Result<Value, String> {
+    match ty {
+        SignalType::Bool => match v {
+            Json::Bool(b) => Ok(Value::Bool(*b)),
+            _ => Err("для выхода да/нет нужно значение true или false".to_owned()),
+        },
+        _ => {
+            let x = v
+                .as_f64()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| "нужно число".to_owned())?;
+            Ok(if ty == SignalType::Int {
+                Value::Int(x.round() as i32)
+            } else {
+                Value::Float(x as f32)
+            })
+        }
+    }
+}
+
+/// Relay thread: sends the frame when it differs from the last one sent, until stopped.
+fn relay_frames(
+    app: AppHandle,
+    session: Weak<MasterSession>,
+    outputs: Vec<Output>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut prev: Option<DebugFrame> = None;
+    while !stop.load(Ordering::Acquire) {
+        thread::sleep(FRAME_EVERY);
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let Some(session) = session.upgrade() else {
+            break;
+        };
+        let next = frame_of(&session.snapshot(), &outputs);
+        drop(session);
+        if prev.as_ref() != Some(&next) {
+            let _ = app.emit(DEBUG_EVENT, &next);
+            prev = Some(next);
+        }
+    }
+}
+
+/// Stops a session: releases the forced values, stops the threads, tells the front end.
+fn shutdown(app: &AppHandle, mut running: Running) {
+    running.session.send(Command::ReleaseAll);
+    running.stop.store(true, Ordering::Release);
+    if let Some(handle) = running.relay.take() {
+        let _ = handle.join();
+    }
+    match Arc::try_unwrap(running.session) {
+        Ok(session) => session.stop(),
+        Err(session) => session.send(Command::Stop),
+    }
+    let _ = app.emit(DEBUG_EVENT, &off_frame());
+}
+
+/// Drops the debug session, if any. Called before anything else takes the board (upload, flash,
+/// monitor, simulation); blocks for the time the session thread needs to stop.
+pub fn stop_session(app: &AppHandle) {
+    let slot = app.state::<DebugSlot>();
+    let taken = slot.0.lock().expect("debug slot").take();
+    if let Some(running) = taken {
+        shutdown(app, running);
+    }
+    // The schema is editable again: this is the only place that clears the debug lock.
+    app.state::<Arc<EditLock>>().set_debug(false);
+}
+
+/// Connector of the link: USB, or the network with the project password.
+fn connector(project: &Project, chosen: &Chosen) -> Result<Connector, String> {
+    match chosen {
+        Chosen::Serial(port) => Ok(crab_debug::transport::serial(port)),
+        Chosen::Net(host) => {
+            let password = &project.config.project.password;
+            if password.is_empty() {
+                return Err(
+                    "отладка по сети требует пароль проекта: задайте его в меню проекта и запишите ключ на плату по USB"
+                        .to_owned(),
+                );
+            }
+            Ok(crab_debug::transport::tcp(host, password))
+        }
+    }
+}
+
+/// Connects to the board running the modules of `project`, on `link` (`COM5`, `tcp:host`) or on the
+/// link of the project when `None`. Builds the modules first, so it blocks: call it off the UI
+/// thread. The simulation, the monitor and the old session let go first.
+pub fn connect(
+    app: &AppHandle,
+    project: Project,
+    lib: Library,
+    link: Option<String>,
+) -> Result<DebugFrame, String> {
+    stop_session(app);
+    crate::stop_sim(app)?;
+    // Locked from the start: the modules are built from this copy of the project.
+    let lock = app.state::<Arc<EditLock>>();
+    lock.set_debug(true);
+    let result = connect_session(app, project, lib, link);
+    if result.is_err() {
+        lock.set_debug(false);
+    }
+    result
+}
+
+fn connect_session(
+    app: &AppHandle,
+    project: Project,
+    lib: Library,
+    link: Option<String>,
+) -> Result<DebugFrame, String> {
+    app.state::<crate::monitor::MonitorSlot>().release(app);
+
+    let chosen = match link {
+        Some(text) => match BoardLink::parse(&text) {
+            BoardLink::Serial(port) => Chosen::Serial(port),
+            BoardLink::Tcp(host) => Chosen::Net(host),
+        },
+        None => crab_build::project_link(&project.config.board)?,
+    };
+    // The same project the upload built (local values included), or the CRCs differ.
+    let store = LocalValues::open_default().map_err(|e| e.to_string())?;
+    let project = project.with_local(&lib, &store);
+    let connector = connector(&project, &chosen)?;
+
+    let prepared = crab_codegen::prepare(&project, &lib);
+    let mut program = Program::build(&prepared, &lib).map_err(|e| e.to_string())?;
+    program
+        .auto_group_for_board(true)
+        .map_err(|e| e.to_string())?;
+    let table = crab_codegen::debug::debug_table(&program);
+    let modules = crab_build::debug_modules(&program, &table, &prepared.work_dir())?;
+
+    let outputs = watched_outputs(&table);
+    let session = Arc::new(MasterSession::start(table, modules, connector, || {}));
+    let first = frame_of(&session.snapshot(), &outputs);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let relay = {
+        let (app, weak, outputs, stop) = (
+            app.clone(),
+            Arc::downgrade(&session),
+            outputs.clone(),
+            stop.clone(),
+        );
+        thread::spawn(move || relay_frames(app, weak, outputs, stop))
+    };
+    let slot = app.state::<DebugSlot>();
+    *slot.0.lock().expect("debug slot") = Some(Running {
+        session,
+        outputs,
+        stop,
+        relay: Some(relay),
+    });
+    // Set again: a stop that came while the modules were built cleared the lock.
+    app.state::<Arc<EditLock>>().set_debug(true);
+    Ok(first)
+}
+
+/// Runs `f` on the running session; an error when it is not connected.
+fn with_running<T>(
+    app: &AppHandle,
+    f: impl FnOnce(&Running) -> Result<T, String>,
+) -> Result<T, String> {
+    let slot = app.state::<DebugSlot>();
+    let guard = slot.0.lock().expect("debug slot");
+    let result = match guard.as_ref() {
+        Some(running) => f(running),
+        None => Err("отладка не подключена".to_owned()),
+    };
+    result
+}
+
+/// Forces the output `port` (`"block.port"`) to `value`; `None` releases it.
+pub fn force(app: &AppHandle, port: &str, value: Option<&Json>) -> Result<(), String> {
+    with_running(app, |running| {
+        let out = running
+            .outputs
+            .iter()
+            .find(|o| o.key == port)
+            .ok_or_else(|| format!("выхода {port} нет в отладке"))?;
+        let value = value.map(|v| value_of(out.ty, v)).transpose()?;
+        running.session.send(Command::Force {
+            index: out.index,
+            value,
+        });
+        Ok(())
+    })
+}
+
+/// Releases the output `port`, or every forced value when `port` is `None`.
+pub fn release(app: &AppHandle, port: Option<&str>) -> Result<(), String> {
+    match port {
+        Some(port) => force(app, port, None),
+        None => with_running(app, |running| {
+            running.session.send(Command::ReleaseAll);
+            Ok(())
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crab_core::PortRef;
+    use crab_debug::table::Entry;
+
+    fn entry(source: Source, ty: SignalType) -> Entry {
+        Entry {
+            source,
+            ty,
+            storage: "s".to_owned(),
+            cpp_type: "",
+        }
+    }
+
+    #[test]
+    fn frame_lists_outputs_by_port_name() {
+        let table = DebugTable {
+            entries: vec![
+                entry(
+                    Source::Output(PortRef::new("pump", "run")),
+                    SignalType::Bool,
+                ),
+                entry(Source::Var("temp".into()), SignalType::Float),
+                entry(
+                    Source::Output(PortRef::new("tank", "level")),
+                    SignalType::Float,
+                ),
+            ],
+            texts: Vec::new(),
+        };
+        let outputs = watched_outputs(&table);
+        assert_eq!(outputs.len(), 2);
+        let live = Live {
+            connected: true,
+            schema_matches: Some(true),
+            status: "ok".to_owned(),
+            values: vec![Some(Value::Bool(true)), None, Some(Value::Float(f32::NAN))],
+            forced: vec![None, None, Some(Value::Float(2.5))],
+            ..Default::default()
+        };
+        let frame = frame_of(&live, &outputs);
+        assert!(frame.connected && frame.online);
+        assert_eq!(frame.forced, 1);
+        assert_eq!(
+            frame.ports["pump.run"],
+            DebugPort {
+                value: json!(true),
+                forced: false
+            }
+        );
+        assert_eq!(
+            frame.ports["tank.level"],
+            DebugPort {
+                value: Json::Null,
+                forced: true
+            }
+        );
+    }
+
+    #[test]
+    fn foreign_firmware_is_connected_but_not_online() {
+        let live = Live {
+            connected: true,
+            schema_matches: Some(false),
+            ..Default::default()
+        };
+        let frame = frame_of(&live, &[]);
+        assert!(frame.connected);
+        assert!(!frame.online);
+    }
+
+    #[test]
+    fn forced_value_follows_output_type() {
+        assert_eq!(
+            value_of(SignalType::Bool, &json!(true)),
+            Ok(Value::Bool(true))
+        );
+        assert!(value_of(SignalType::Bool, &json!(1)).is_err());
+        assert_eq!(value_of(SignalType::Int, &json!(2.6)), Ok(Value::Int(3)));
+        assert_eq!(
+            value_of(SignalType::Float, &json!(0.5)),
+            Ok(Value::Float(0.5))
+        );
+        assert!(value_of(SignalType::Float, &json!("x")).is_err());
+    }
+}

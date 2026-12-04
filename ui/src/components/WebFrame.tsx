@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { isTauri, simSet } from "@crab/shared/api";
+import { isTauri } from "@crab/shared/api";
 import { onSimFrame, simFrame } from "@/logic/simStore";
 import { currentPageBase } from "@crab/shared/webbase";
 import {
@@ -26,13 +26,15 @@ export interface WebFrameProps {
   designer?: boolean;
   /** Changes after every edit: the constructor reloads the project. */
   revision?: number;
+  /** A value the page sets by hand: the editor routes it to the board (debug) or the simulation. */
+  onSet: (port: string, value: boolean | number | string) => void;
 }
 
 /**
  * Full-size frame of a built-in web page. Inside Tauri the page always loads from its scheme.
  * In a browser the page is served by `crablogic-web`; if it does not answer, a hint is shown.
  */
-export function WebFrame({ path, designer = false, revision = 0 }: WebFrameProps) {
+export function WebFrame({ path, designer = false, revision = 0, onSet }: WebFrameProps) {
   const url = currentPageBase() + path + (designer ? "?embed=1" : "");
   const browser = !isTauri();
   const [reach, setReach] = useState<Reach>(browser ? "checking" : "ok");
@@ -58,7 +60,7 @@ export function WebFrame({ path, designer = false, revision = 0 }: WebFrameProps
       const v = data.value;
       if (typeof v !== "boolean" && typeof v !== "number" && typeof v !== "string") return;
       // a port that is not set by hand is refused by the backend: nothing to show
-      simSet(data.port, v).catch(() => {});
+      onSet(data.port, v);
     };
     window.addEventListener("message", onMessage);
     return () => {
@@ -66,7 +68,7 @@ export function WebFrame({ path, designer = false, revision = 0 }: WebFrameProps
       el?.removeEventListener("load", send);
       window.removeEventListener("message", onMessage);
     };
-  }, [url, reach]);
+  }, [url, reach, onSet]);
 
   // The constructor gets the view switches of the panels when it loads and tells its palette and
   // display back ({type: "crab-palette", title, items}, {type: "crab-display", id}).

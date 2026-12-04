@@ -272,6 +272,8 @@ export function SheetView({
   // The lines of a supply line as they will be after the drag, by operation index: shown while it
   // is held, the sheet's own lines of it are hidden meanwhile.
   const [wirePreview, setWirePreview] = useState<Record<number, PanelSheet["ops"][number]> | null>(null);
+  // A dropped drag keeps its preview until the redrawn sheet arrives, like the ghost above.
+  useEffect(() => setWirePreview(null), [sheet]);
   const [rubber, setRubber] = useState<{ from: Point; to: Point } | null>(null);
   // The group frame drawn by a right-button drag.
   const [frame, setFrame] = useState<{ from: Point; to: Point } | null>(null);
@@ -644,7 +646,7 @@ export function SheetView({
     // A dropped device keeps its ghost until the redrawn sheet arrives (see the effect on `sheet`).
     if (!(g?.mode === "drag" && g.moved)) setGhost(null);
     setPointAt(null);
-    setWirePreview(null);
+    if (!(g?.mode === "drag" && g.moved)) setWirePreview(null);
     setRubber(null);
     setFrame(null);
     setDropTarget(null);

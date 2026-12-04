@@ -304,10 +304,10 @@ export function ProjectPanel({
       ],
     });
 
-  /** Adds a tag of the kind to the current sheet, from the «+» of the inputs or outputs. */
+  /** Adds a tag of the kind to the tree only; the user drags it onto the sheet. */
   const addTag = async (type: string) => {
     try {
-      await api.runCommand("add_block", { type, sheet });
+      await api.runCommand("add_block", { type, sheet, placed: false });
     } catch (e) {
       onError(e);
     }

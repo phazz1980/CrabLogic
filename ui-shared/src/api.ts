@@ -1380,6 +1380,68 @@ export function onSim(cb: (frame: SimFrame) => void): () => void {
   };
 }
 
+// ---- debug (live values of the board over USB) ----
+
+/** One port of the board: its live value, and whether a hand force holds it. */
+export interface DebugPort {
+  value: unknown;
+  forced: boolean;
+}
+
+/** The state of the debug link, sent after every command and about ten times a second. */
+export interface DebugFrame {
+  connected: boolean;
+  online: boolean;
+  status: string;
+  needs_password: boolean;
+  /** How many ports are forced now. */
+  forced: number;
+  /** Live values keyed `block.port`. */
+  ports: Record<string, DebugPort>;
+}
+
+/** Connects to the board on `link` (a port name, null for the default); rejects with the error text. */
+export function debugConnect(link: string | null): Promise<DebugFrame> {
+  if (!isTauri()) {
+    void link;
+    return mockCall<DebugFrame>({
+      connected: true,
+      online: false,
+      status: "Демо: плата не подключена",
+      needs_password: false,
+      forced: 0,
+      ports: {},
+    });
+  }
+  return invoke<DebugFrame>("debug_connect", { link });
+}
+
+export function debugDisconnect(): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("debug_disconnect");
+}
+
+/** Forces a port of the board to a value; the board keeps it until released. */
+export function debugSet(port: string, value: unknown): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("debug_set", { port, value });
+}
+
+/** Releases the force of one port, or of all ports when `port` is null. */
+export function debugRelease(port: string | null): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("debug_release", { port });
+}
+
+/** Subscribes to the `debug` events; the result unsubscribes. */
+export function onDebug(cb: (frame: DebugFrame) => void): () => void {
+  if (!isTauri()) return () => {};
+  const unlisten = listen<DebugFrame>("debug", (e) => cb(e.payload));
+  return () => {
+    void unlisten.then((stop) => stop());
+  };
+}
+
 /** Subscribes to `project-changed`, sent when a web page or the canvas changed the project. */
 export function onProjectChanged(cb: () => void): () => void {
   if (!isTauri()) return () => {};
