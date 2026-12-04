@@ -24,6 +24,8 @@ use crate::state::EditLock;
 pub const DEBUG_EVENT: &str = "debug";
 /// How often the relay looks at the session: frames go out only when they changed.
 const FRAME_EVERY: Duration = Duration::from_millis(100);
+/// How many `FRAME_EVERY` steps `connect` waits for the board to say whether its modules match.
+const VERDICT_TRIES: u32 = 50;
 
 /// One output of the debug table as the front end knows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +52,8 @@ pub struct DebugFrame {
     pub online: bool,
     pub status: String,
     pub needs_password: bool,
+    /// Connected, but the modules on the board differ from the schema: the editor uploads them.
+    pub stale: bool,
     /// Forced entries of the debug table (outputs, variables and array elements).
     pub forced: u32,
     /// Outputs by `"block.port"`.
@@ -92,6 +96,7 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
         online: live.connected && live.schema_matches == Some(true),
         status: live.status.clone(),
         needs_password: live.needs_password,
+        stale: live.connected && live.schema_matches == Some(false),
         forced: live.forced.iter().flatten().count() as u32,
         ports: outputs
             .iter()
@@ -118,6 +123,7 @@ fn off_frame() -> DebugFrame {
         online: false,
         status: "Отключено".to_owned(),
         needs_password: false,
+        stale: false,
         forced: 0,
         ports: BTreeMap::new(),
     }
@@ -274,7 +280,17 @@ fn connect_session(
 
     let outputs = watched_outputs(&table);
     let session = Arc::new(MasterSession::start(table, modules, connector, || {}));
-    let first = frame_of(&session.snapshot(), &outputs);
+    // The board names its modules in the first moments: wait for the verdict (match or not), so
+    // the editor can upload at once instead of showing a board that runs another schema.
+    let mut live = session.snapshot();
+    for _ in 0..VERDICT_TRIES {
+        if live.schema_matches.is_some() || live.needs_password {
+            break;
+        }
+        thread::sleep(FRAME_EVERY);
+        live = session.snapshot();
+    }
+    let first = frame_of(&live, &outputs);
 
     let stop = Arc::new(AtomicBool::new(false));
     let relay = {
@@ -410,6 +426,19 @@ mod tests {
         let frame = frame_of(&live, &[]);
         assert!(frame.connected);
         assert!(!frame.online);
+        assert!(frame.stale);
+    }
+
+    #[test]
+    fn matching_or_unknown_modules_are_not_stale() {
+        for schema_matches in [Some(true), None] {
+            let live = Live {
+                connected: true,
+                schema_matches,
+                ..Default::default()
+            };
+            assert!(!frame_of(&live, &[]).stale);
+        }
     }
 
     #[test]

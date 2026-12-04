@@ -538,6 +538,13 @@ function CanvasInner({
     if (commands.length > 0) void runBatch(commands);
   };
 
+  /** Ctrl+A: every block of the sheet becomes selected (the latest closure, read by the key handler). */
+  const selectAllRef = useRef(() => {});
+  selectAllRef.current = () => {
+    selectedRef.current = new Set(nodes.map((n) => n.id));
+    setNodes((prev) => prev.map((n) => ({ ...n, selected: true })));
+  };
+
   const onSelect = ({ nodes: selected }: { nodes: BlockFlowNode[] }) => {
     selectedRef.current = new Set(selected.map((n) => n.id));
   };
@@ -548,6 +555,13 @@ function CanvasInner({
       if (!(e.ctrlKey || e.metaKey) || e.altKey || isTextInput(e.target)) return;
       const code = e.code ?? "";
       const key = e.key.toLowerCase();
+      if (code === "KeyA" || (!code && key === "a")) {
+        // Text selected in a message wins over selecting blocks.
+        if (window.getSelection()?.toString()) return;
+        e.preventDefault();
+        selectAllRef.current();
+        return;
+      }
       if (code === "KeyC" || (!code && key === "c")) {
         // Text selected in a message wins over copying blocks.
         if (selectedRef.current.size === 0 || window.getSelection()?.toString()) return;

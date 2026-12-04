@@ -32,6 +32,7 @@ mod netfind;
 mod note_queue;
 mod notes;
 mod pcf;
+mod projcopy;
 mod pulse;
 mod reboot;
 mod retain;
@@ -59,7 +60,9 @@ use crab_master_rs::protocol::{
     MAX_SLOTS,
 };
 use crab_master_rs::restart::Restart;
-use crab_master_rs::storage::{crc32_update, Area, Meta, Storage, SECTOR};
+use crab_master_rs::storage::{
+    crc32_update, Area, Meta, Storage, MAX_PROJECT, PROJECT_AREA, SECTOR,
+};
 use crab_master_rs::wamr::{crab_mem, ExecutionMode};
 use esp_idf_svc::sys;
 
@@ -273,8 +276,10 @@ impl Master {
             .storage
             .areas()
             .iter()
+            .filter(|a| !a.is_project())
             .map(|a| (a.meta.name.clone(), a.at))
             .collect();
+        master.publish_project();
         for (name, at) in stored {
             if safe {
                 master.slots.push(Slot::new(name, at, None, 0));
@@ -286,6 +291,16 @@ impl Master {
             }
         }
         Ok(master)
+    }
+
+    /// Hands the stored copy of the project (if any) to `crab-io`, which answers `proj read`.
+    fn publish_project(&self) {
+        let copy = self.storage.project().and_then(|a| {
+            // SAFETY: the area stays until a newer copy is published (`chunk`, `delete`), and
+            // `projcopy` is only read under its lock.
+            unsafe { self.storage.flash().mapped(a.data_at(), a.meta.len) }.map(|b| (b, a.meta.crc))
+        });
+        projcopy::publish(copy);
     }
 
     fn log(&mut self, name: &str, text: &str) {
@@ -577,7 +592,7 @@ impl Master {
             println!("err busy");
             return;
         }
-        if len == 0 {
+        if len == 0 || (name == PROJECT_AREA && len > MAX_PROJECT) {
             println!("err bad put");
             return;
         }
@@ -635,7 +650,15 @@ impl Master {
         let Some(mut u) = self.upload.take() else {
             return;
         };
-        if u.received == 0 {
+        let project = u.meta.name == PROJECT_AREA;
+        if u.received == 0 && project {
+            // A zip of the project, or one sealed with its password (`protect::seal`).
+            if !(data.starts_with(b"PK") || data.starts_with(b"CRB1")) {
+                println!("err not a project");
+                io::with_input(|i| i.cancel_body());
+                return;
+            }
+        } else if u.received == 0 {
             u.meta.mode = match data.get(..4) {
                 Some(b"\0asm") => ExecutionMode::Interpreter,
                 Some(b"\0aot") => ExecutionMode::AotXip,
@@ -664,6 +687,22 @@ impl Master {
             return;
         }
         let name = u.meta.name.clone();
+        if project {
+            // Data, not a module: never started. The new copy is published before the old one's
+            // sectors are freed, so a reader never holds freed flash.
+            let old = self.storage.project().map(|a| a.at);
+            if let Err(e) = self.storage.commit(u.at, u.meta) {
+                println!("err {e}");
+                return;
+            }
+            self.publish_project();
+            if let Some(old) = old.filter(|&old| old != u.at) {
+                self.storage.remove(old);
+            }
+            self.layout = self.layout.wrapping_add(1);
+            println!("ok");
+            return;
+        }
         let old_at = self.slot(&name).map(|i| self.slots[i].at);
         if let Err(e) = self.storage.commit(u.at, u.meta) {
             println!("err {e}");
@@ -694,6 +733,17 @@ impl Master {
     }
 
     fn delete(&mut self, name: &str) {
+        if name == PROJECT_AREA {
+            let Some(at) = self.storage.project().map(|a| a.at) else {
+                println!("err");
+                return;
+            };
+            projcopy::publish(None);
+            self.storage.remove(at);
+            self.layout = self.layout.wrapping_add(1);
+            println!("ok");
+            return;
+        }
         let Some(index) = self.slot(name) else {
             println!("err");
             return;
@@ -967,6 +1017,9 @@ impl Master {
             Ok(Command::CoreInfo) => coredump::answer_info(),
             Ok(Command::CoreRead { offset }) => coredump::answer_read(offset),
             Ok(Command::CoreErase) => coredump::answer_erase(),
+            // Answered by `crab-io`; here only if handed over anyway.
+            Ok(Command::ProjInfo) => projcopy::answer_info(),
+            Ok(Command::ProjRead { offset }) => projcopy::answer_read(offset),
             // Never a panic in the scan: the test crash is made by `crab-io` only.
             // Only test builds crash on purpose (in `crab-io`); a released master refuses it.
             Ok(Command::SelfTestPanic) => println!("err selftest is not in this build"),

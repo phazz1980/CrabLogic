@@ -557,6 +557,18 @@ impl Project {
         Ok(out.into_inner())
     }
 
+    /// The copy of the project that lives on the board (`specs/board-copy`): the archive without
+    /// `boards.pdf`, sealed with the project password when there is one.
+    pub fn board_copy(&self) -> Result<Vec<u8>> {
+        crate::protect::seal(&self.archive_bytes(&[])?, &self.config.project.password)
+    }
+
+    /// The project read back from the copy on the board; `path` is where it will be saved.
+    /// A sealed copy needs the project `password`.
+    pub fn from_board_copy(data: &[u8], password: &str, path: impl AsRef<Path>) -> Result<Self> {
+        Self::from_archive_bytes(&crate::protect::open(data, password)?, path)
+    }
+
     fn write_archive<W: Write + std::io::Seek>(
         &self,
         out: &mut W,

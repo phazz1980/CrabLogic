@@ -3,6 +3,7 @@ import {
   Bug,
   Check,
   ChevronRight,
+  Download,
   Link2,
   LoaderCircle,
   Menu,
@@ -45,6 +46,7 @@ interface BurgerMenuProps {
   onBuild: () => void;
   onUpload: (port: string | null, debug: boolean) => void;
   onFlash: (port: string | null) => void;
+  onPull: (port: string | null) => void;
   onToggleSim: () => void;
   onToggleFullscreen: () => void;
   onOpenSettings: (tab: SettingsTab) => void;
@@ -93,6 +95,7 @@ function BurgerMenu({
   onBuild,
   onUpload,
   onFlash,
+  onPull,
   onToggleSim,
   onToggleFullscreen,
   onOpenSettings,
@@ -175,6 +178,11 @@ function BurgerMenu({
               shortcut="Ctrl+S"
               disabled={!hasProject || !hasPath || !status?.dirty}
               onClick={() => pick(onSave)}
+            />
+            <MenuAction
+              label="Выгрузить из контроллера…"
+              disabled={!idle}
+              onClick={() => pick(() => onPull(selectedPort))}
             />
             <Separator className="my-1" />
             <MenuAction label="Автосохранение…" onClick={() => pick(() => onOpenSettings("editor"))} />
@@ -387,6 +395,8 @@ export interface AppBarProps {
   onBuild: () => void;
   onUpload: (port: string | null, debug: boolean) => void;
   onFlash: (port: string | null) => void;
+  /** Reads the project copy stored on the board into a new project. */
+  onPull: (port: string | null) => void;
   /** The simulation mode is on. */
   simOn: boolean;
   onToggleSim: () => void;
@@ -426,6 +436,7 @@ export function AppBar({
   onBuild,
   onUpload,
   onFlash,
+  onPull,
   simOn,
   onToggleSim,
   debugOn,
@@ -480,6 +491,7 @@ export function AppBar({
         onBuild={onBuild}
         onUpload={onUpload}
         onFlash={onFlash}
+        onPull={onPull}
         onToggleSim={onToggleSim}
         onToggleFullscreen={onToggleFullscreen}
         onOpenSettings={onOpenSettings}
@@ -582,6 +594,17 @@ export function AppBar({
           disabled={actionsOff}
         >
           <Package />
+        </Button>
+      </Tooltip>
+      <Tooltip content="Выгрузить проект из контроллера: копия, которую заливка кладёт на плату">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Выгрузить из контроллера"
+          onClick={() => onPull(selectedPort)}
+          disabled={busy}
+        >
+          <Download />
         </Button>
       </Tooltip>
       <Tooltip content="С отладкой: после заливки модулей подключиться к плате">

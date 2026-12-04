@@ -101,6 +101,16 @@ impl CrabmodSpace {
         self.free.saturating_add(replaced)
     }
 
+    /// The space with room kept for a copy of the project of `copy_len` bytes (`specs/board-copy`):
+    /// the new copy is written beside the old one, so its whole area must be free, and the sheets
+    /// are placed in what is left. The old copy's area is freed after it, not counted here.
+    pub fn reserving(&self, copy_len: usize) -> Self {
+        Self {
+            free: self.free.saturating_sub(area_bytes(copy_len)),
+            ..self.clone()
+        }
+    }
+
     /// Names of the stored modules that are not among `keep`, ascending: the ones an upload of
     /// `keep` has to remove (a sheet renamed, deleted or joined into another module).
     pub fn stale(&self, keep: &[&str]) -> Vec<String> {
@@ -108,7 +118,7 @@ impl CrabmodSpace {
             .areas
             .iter()
             .map(|a| a.name.as_str())
-            .filter(|n| !keep.contains(n))
+            .filter(|n| *n != crate::mcu_module::PROJECT_AREA && !keep.contains(n))
             .collect();
         names.into_iter().map(str::to_owned).collect()
     }
@@ -840,6 +850,44 @@ mod tests {
             capacity,
             areas,
         }
+    }
+
+    #[test]
+    fn the_project_copy_is_never_a_stale_module() {
+        let space = CrabmodSpace {
+            free: 40960,
+            capacity: 1 << 20,
+            areas: vec![
+                StoredArea {
+                    name: "sheet1".into(),
+                    at: 0,
+                    len: 100,
+                    gen: 1,
+                },
+                StoredArea {
+                    name: crate::mcu_module::PROJECT_AREA.into(),
+                    at: 4096,
+                    len: 3000,
+                    gen: 2,
+                },
+            ],
+        };
+        assert_eq!(space.stale(&["sheet2"]), ["sheet1"]);
+        assert_eq!(space.stale(&["sheet1"]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn reserving_takes_the_whole_area_of_the_copy() {
+        let space = CrabmodSpace {
+            free: 40960,
+            capacity: 1 << 20,
+            areas: Vec::new(),
+        };
+        // 3000 bytes and the header fit one sector; 4000 do not.
+        assert_eq!(space.reserving(3000).free, 40960 - 4096);
+        assert_eq!(space.reserving(4000).free, 40960 - 8192);
+        assert_eq!(space.reserving(1 << 30).free, 0);
+        assert_eq!(space.reserving(3000).capacity, space.capacity);
     }
 
     #[test]

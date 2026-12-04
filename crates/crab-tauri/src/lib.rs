@@ -84,6 +84,31 @@ async fn pick_project_file() -> Option<String> {
     None
 }
 
+/// Asks where to save the project read from the board; `None` when cancelled. The name gets
+/// the project extension when the chosen one has none.
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn pick_save_project_file() -> Option<String> {
+    use crab_core::project::PROJECT_EXT;
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Сохранить проект с платы")
+        .add_filter("Проект CrabLogic", &[PROJECT_EXT])
+        .set_file_name("с_платы.crab")
+        .save_file()
+        .await?;
+    let mut path = file.path().to_path_buf();
+    if path.extension().is_none() {
+        path.set_extension(PROJECT_EXT);
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn pick_save_project_file() -> Option<String> {
+    None
+}
+
 #[tauri::command]
 fn save_project(state: Shared<'_>) -> Result<Status, String> {
     let mut app = lock(&state)?;
@@ -304,11 +329,7 @@ fn new_project_options(state: Shared<'_>) -> Result<NewProjectOptions, String> {
 /// Creates a project and opens it. The answer is the state of the open project, or
 /// `{"exists": true, "path", "suggested"}` when the file exists and no answer was given.
 #[tauri::command]
-fn create_project(
-    handle: AppHandle,
-    state: Shared<'_>,
-    args: CreateArgs,
-) -> Result<Value, String> {
+fn create_project(handle: AppHandle, state: Shared<'_>, args: CreateArgs) -> Result<Value, String> {
     release_board(&handle)?;
     let mut app = lock(&state)?;
     // The library is copied: the project is written while the state is borrowed mutably.
@@ -360,6 +381,29 @@ fn upload(
         }
     });
     Ok(json!({}))
+}
+
+/// Reads the project copy stored on the board and saves it as `output` (the save dialog already
+/// asked about replacing). `link` is a port, a network address or null for the only USB port.
+/// Errors are the text of the command line.
+#[tauri::command]
+async fn pull_project(
+    app: AppHandle,
+    running: State<'_, Jobs>,
+    mon: State<'_, monitor::MonitorSlot>,
+    link: Option<String>,
+    password: Option<String>,
+    output: String,
+) -> Result<String, String> {
+    let _guard = running.begin()?;
+    mon.release(&app);
+    debug::stop_session(&app);
+    let password = password.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        crab_ai::pull_project(Path::new(&output), link, &password).map(|_| output)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Flashes the Rust master in the background; progress comes as `job` events.
@@ -737,6 +781,7 @@ pub fn run() {
             open_web_preview,
             open_project,
             pick_project_file,
+            pick_save_project_file,
             save_project,
             save_project_as,
             undo,
@@ -767,6 +812,7 @@ pub fn run() {
             build_modules,
             list_ports,
             upload,
+            pull_project,
             flash_master,
             new_project_options,
             create_project,

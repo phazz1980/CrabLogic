@@ -16,6 +16,12 @@ use crate::wamr::ExecutionMode;
 pub const SECTOR: usize = 4096;
 /// Bytes of an area before the image. A multiple of 16: AOT text must be aligned.
 pub const HEADER: usize = 256;
+/// Name of the area that holds the copy of the project (`specs/board-copy`): data for the editor,
+/// never started as a module. A newer copy replaces the older one like a module image does.
+pub const PROJECT_AREA: &str = "_project";
+/// Longest copy of the project the master takes (the copy is a few kilobytes; this stops a
+/// runaway upload from eating the module space).
+pub const MAX_PROJECT: usize = 128 * 1024;
 /// Longest module name (as the editor and the C++ master have it).
 pub const MAX_NAME: usize = 15;
 /// Longest list of hardware rights, comma separated.
@@ -116,6 +122,11 @@ impl Area {
     /// Bytes of the partition the area takes (whole sectors).
     pub fn size(&self) -> usize {
         area_size(self.meta.len)
+    }
+
+    /// Whether this is the copy of the project, not a module.
+    pub fn is_project(&self) -> bool {
+        self.meta.name == PROJECT_AREA
     }
 
     pub fn allow_list(&self) -> Vec<String> {
@@ -263,6 +274,11 @@ impl<F: Flash> Storage<F> {
     }
 
     /// The newest image with this name.
+    /// The copy of the project, if one is stored.
+    pub fn project(&self) -> Option<&Area> {
+        self.find(PROJECT_AREA)
+    }
+
     pub fn find(&self, name: &str) -> Option<&Area> {
         self.areas
             .iter()
@@ -500,6 +516,49 @@ mod tests {
         let mut data = alloc::vec![0; area.meta.len];
         assert!(s.flash().read(area.data_at(), &mut data));
         data
+    }
+
+    #[test]
+    fn the_project_copy_is_found_by_its_reserved_name() {
+        let mut s = Storage::open(RamFlash::new(8 * SECTOR));
+        assert!(s.project().is_none());
+        put(&mut s, "pump", &image(1, 100)).unwrap();
+        assert!(s.project().is_none());
+        let copy = image(9, 3000);
+        put(&mut s, PROJECT_AREA, &copy).unwrap();
+        let s = Storage::open(s.flash().clone());
+        let area = s.project().unwrap();
+        assert!(area.is_project());
+        assert!(!s.find("pump").unwrap().is_project());
+        assert_eq!(read(&s, area), copy);
+    }
+
+    #[test]
+    fn a_broken_upload_of_a_new_copy_keeps_the_old_one() {
+        let mut s = Storage::open(RamFlash::new(12 * SECTOR));
+        let old = image(1, 2000);
+        put(&mut s, PROJECT_AREA, &old).unwrap();
+        // The new copy is written but never committed (power lost, or its CRC was wrong).
+        let new = image(2, 6000);
+        let at = s.reserve(new.len()).unwrap();
+        for sector in (at..at + area_size(new.len())).step_by(SECTOR) {
+            s.erase_sector(sector).unwrap();
+        }
+        s.write(at, 0, &new[..3000]).unwrap();
+        let s = Storage::open(s.flash().clone());
+        assert_eq!(read(&s, s.project().unwrap()), old);
+        assert_eq!(s.areas().len(), 1);
+    }
+
+    #[test]
+    fn a_committed_new_copy_replaces_the_old_one_after_a_restart() {
+        let mut s = Storage::open(RamFlash::new(12 * SECTOR));
+        put(&mut s, PROJECT_AREA, &image(1, 2000)).unwrap();
+        let new = image(2, 6000);
+        put(&mut s, PROJECT_AREA, &new).unwrap();
+        let s = Storage::open(s.flash().clone());
+        assert_eq!(read(&s, s.project().unwrap()), new);
+        assert_eq!(s.areas().len(), 1);
     }
 
     #[test]

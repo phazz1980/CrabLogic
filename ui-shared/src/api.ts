@@ -504,6 +504,21 @@ export function pickProjectFile(): Promise<string | null> {
   return invoke<string | null>("pick_project_file");
 }
 
+/** The system "save as" dialog for a project pulled from the board; null when cancelled. */
+export function pickSaveProjectFile(): Promise<string | null> {
+  if (!isTauri()) return mockCall(null);
+  return invoke<string | null>("pick_save_project_file");
+}
+
+/**
+ * Reads the copy of the project stored on the board into `output` (`link`: port name, `tcp:host`, IP or null).
+ * Rejects with the Russian error text; see `needsPassword` for the password case.
+ */
+export function pullProject(link: string | null, password: string | null, output: string): Promise<string> {
+  if (!isTauri()) return Promise.reject(new Error("Выгрузка с платы работает только в приложении"));
+  return invoke<string>("pull_project", { link, password, output });
+}
+
 export function saveProject(): Promise<Status> {
   if (!isTauri()) {
     mockStatus = { ...mockStatus, dirty: false };
@@ -1394,6 +1409,8 @@ export interface DebugFrame {
   online: boolean;
   status: string;
   needs_password: boolean;
+  /** Connected, but the modules on the board differ from the schema: upload them. */
+  stale: boolean;
   /** How many ports are forced now. */
   forced: number;
   /** Live values keyed `block.port`. */
@@ -1409,6 +1426,7 @@ export function debugConnect(link: string | null): Promise<DebugFrame> {
       online: false,
       status: "Демо: плата не подключена",
       needs_password: false,
+      stale: false,
       forced: 0,
       ports: {},
     });

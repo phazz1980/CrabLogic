@@ -7,22 +7,6 @@ use super::common::{
     load, print_diagnostics, EXIT_BUILD_FAILED, EXIT_GEN_FAILED, EXIT_SCHEMA_ERRORS,
 };
 
-/// Reads the project out of the board's flash and saves it as `output`.
-/// `pull` read the project copy from the old debug firmware (binary protocol); the Rust master
-/// keeps no copy of the project, so there is nothing to read.
-pub(crate) fn run_pull(
-    _output: &Path,
-    _port: &str,
-    _password: &str,
-    _force: bool,
-    _library: Option<&Path>,
-) -> ExitCode {
-    eprintln!(
-        "ошибка: чтение проекта с платы недоступно: мастер-прошивка не хранит копию проекта          (это умела только удалённая отладочная прошивка на C++)"
-    );
-    ExitCode::FAILURE
-}
-
 /// Prints live values every half second until Ctrl+C.
 pub(crate) fn run_monitor(
     project_dir: &Path,

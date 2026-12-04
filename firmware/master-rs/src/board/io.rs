@@ -164,6 +164,8 @@ fn handle(event: Event, from_net: bool) {
             Ok(Command::CoreInfo) => return super::coredump::answer_info(),
             Ok(Command::CoreRead { offset }) => return super::coredump::answer_read(offset),
             Ok(Command::CoreErase) => return super::coredump::answer_erase(),
+            Ok(Command::ProjInfo) => return super::projcopy::answer_info(),
+            Ok(Command::ProjRead { offset }) => return super::projcopy::answer_read(offset),
             // A crash on purpose (`specs/bug-report`): ESP-IDF writes the dump and restarts.
             #[cfg(feature = "selftest")]
             Ok(Command::SelfTestPanic) => panic!("selftest panic"),

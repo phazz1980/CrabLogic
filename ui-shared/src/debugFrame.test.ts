@@ -7,6 +7,7 @@ const frame: DebugFrame = {
   online: true,
   status: "на связи",
   needs_password: false,
+  stale: false,
   forced: 1,
   ports: {
     "pump.run": { value: true, forced: true },

@@ -254,13 +254,30 @@ fn upload_sheets(
                 .map_or(SheetSpeed::Normal, |s| s.speed),
         })
         .collect();
+    // The copy of the project goes up after the modules (`specs/board-copy`), only with the whole
+    // project: a single sheet would leave the copy claiming the rest. Room for it is kept free.
+    let copy = if remove_stale {
+        match project.board_copy() {
+            Ok(copy) => Some(copy),
+            Err(e) => {
+                eprintln!("предупреждение: копия проекта не собрана: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let reserved = space
+        .as_ref()
+        .zip(copy.as_ref())
+        .map(|(space, copy)| space.reserving(copy.len()));
     let cache = project.work_dir().join("aot");
     // No cancelling from the command line: Ctrl+C ends the process.
     let never_cancelled = std::sync::atomic::AtomicBool::new(false);
     let mut shown = 0;
     let planned = upload_plan::plan_upload(
         &info,
-        space.as_ref(),
+        reserved.as_ref().or(space.as_ref()),
         &sheet_modules,
         &cache,
         &mut |target| {
@@ -353,6 +370,19 @@ fn upload_sheets(
                 ),
             },
             Err(e) => return failed(e.to_string()),
+        }
+    }
+    if let Some(copy) = &copy {
+        match mm::upload_project_copy(&mut serial, copy) {
+            Ok(()) => {
+                println!("Копия проекта залита на плату ({} байт)", copy.len());
+                if project.config.project.password.is_empty() {
+                    eprintln!(
+                        "предупреждение: копия проекта на плате не защищена: у проекта нет пароля"
+                    );
+                }
+            }
+            Err(e) => eprintln!("предупреждение: копия проекта на плату не записана: {e}"),
         }
     }
     // The project name for the network search; an old master that does not know it is skipped.

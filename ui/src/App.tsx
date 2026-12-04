@@ -10,6 +10,7 @@ import { NavRail, type Mode } from "@/components/NavRail";
 import { HelpDialog } from "@/components/HelpDialog";
 import { NewProjectDialog } from "@/components/NewProjectDialog";
 import { OpenDialog } from "@/components/OpenDialog";
+import { PasswordDialog } from "@/components/PasswordDialog";
 import { ProjectPanel } from "@/components/ProjectPanel";
 import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import { SidePanel } from "@/components/SidePanel";
@@ -19,6 +20,7 @@ import { WebFrame } from "@/components/WebFrame";
 import type { SimSetFn } from "@/logic/simContext";
 import { setSimFrame } from "@/logic/simStore";
 import { debugToSimFrame } from "@crab/shared/debugFrame";
+import { isWrongPassword, needsPassword } from "@crab/shared/pullPassword";
 import { BlockDialog } from "@/logic/BlockDialog";
 import { CheckPanel } from "@/logic/CheckPanel";
 import { LogicCanvas } from "@/logic/LogicCanvas";
@@ -152,6 +154,10 @@ export default function App() {
   const [message, setMessage] = useState<StatusMessage | null>(null);
   const [openDialogVisible, setOpenDialogVisible] = useState(false);
   const [newProjectVisible, setNewProjectVisible] = useState(false);
+  /** The password asked for the board copy (`error`: the refused try), or null when the dialog is closed. */
+  const [passwordAsk, setPasswordAsk] = useState<{ error: string } | null>(null);
+  /** Resolves the pending password question: the typed password, or null when cancelled. */
+  const passwordReply = useRef<((password: string | null) => void) | null>(null);
   /** The help page to show, or null when the help is closed. */
   const [helpPage, setHelpPage] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
@@ -228,6 +234,7 @@ export default function App() {
       online: frame.online,
       status: frame.status,
       needs_password: frame.needs_password,
+      stale: frame.stale,
       forced: frame.forced,
     };
     if (frame.connected) setSimFrame(debugToSimFrame(frame));
@@ -298,14 +305,22 @@ export default function App() {
       setDebugConnecting(true);
       try {
         if (simUnsub.current) await stopSim();
-        applyDebugFrame(await api.debugConnect(link));
+        const frame = await api.debugConnect(link);
+        if (frame.stale) {
+          // The board runs other modules than the schema: upload them with debugging (it connects after).
+          showInfo("На плате другая версия проекта — заливаю модули…");
+          await api.upload(link, true);
+        } else {
+          applyDebugFrame(frame);
+          if (frame.online) showInfo("Проект совпадает с платой");
+        }
       } catch (e) {
         showError(e);
       } finally {
         setDebugConnecting(false);
       }
     },
-    [applyDebugFrame, showError, stopSim],
+    [applyDebugFrame, showError, showInfo, stopSim],
   );
 
   const toggleDebug = useCallback(
@@ -491,8 +506,8 @@ export default function App() {
   );
 
   const openProject = useCallback(
-    async (path: string) => {
-      if (status?.dirty && !window.confirm("Есть несохранённые изменения. Открыть другой проект?")) {
+    async (path: string, confirmed = false) => {
+      if (!confirmed && status?.dirty && !window.confirm("Есть несохранённые изменения. Открыть другой проект?")) {
         return;
       }
       setOpenDialogVisible(false);
@@ -501,6 +516,67 @@ export default function App() {
       await runAction("Проект открыт", () => api.openProject(path), true);
     },
     [runAction, status?.dirty, stopSim],
+  );
+
+  /** Asks for the project password; resolves with the typed password, or null when cancelled. */
+  const askPassword = useCallback(
+    (error: string) =>
+      new Promise<string | null>((resolve) => {
+        passwordReply.current = resolve;
+        setPasswordAsk({ error });
+      }),
+    [],
+  );
+
+  const answerPassword = (password: string | null) => {
+    passwordReply.current?.(password);
+    passwordReply.current = null;
+    setPasswordAsk(null);
+  };
+
+  /** «Выгрузить из контроллера»: the board copy goes to a file the user picks, then it is opened as a project. */
+  const pull = useCallback(
+    async (port: string | null) => {
+      let output: string | null;
+      try {
+        output = await api.pickSaveProjectFile();
+      } catch (e) {
+        showError(e);
+        return;
+      }
+      if (!output) return;
+      showInfo("Читаю проект с платы…");
+      let password: string | null = null;
+      for (;;) {
+        try {
+          await api.pullProject(port, password, output);
+          break;
+        } catch (e) {
+          const again = needsPassword(e) || (password !== null && isWrongPassword(e));
+          if (!again) {
+            showError(e);
+            return;
+          }
+          const typed = await askPassword(password !== null ? errorText(e) : "");
+          if (typed === null) {
+            showInfo("Выгрузка отменена");
+            return;
+          }
+          password = typed;
+        }
+      }
+      // Unsaved changes of the open project are asked about before it is replaced.
+      if (status?.dirty) {
+        if (!window.confirm("Есть несохранённые изменения. Открыть выгруженный проект?")) {
+          showInfo("Проект выгружен: " + output);
+          return;
+        }
+        await openProject(output, true);
+      } else {
+        await openProject(output);
+      }
+    },
+    [askPassword, openProject, showError, showInfo, status?.dirty],
   );
 
   /** Double click in the library: the block goes onto the current sheet, placed by the backend. */
@@ -639,6 +715,7 @@ export default function App() {
         onBuild={build}
         onUpload={upload}
         onFlash={flash}
+        onPull={pull}
         simOn={simOn}
         onToggleSim={toggleSim}
         debugOn={debugOn}
@@ -734,6 +811,16 @@ export default function App() {
       )}
 
       {openDialogVisible && <OpenDialog onClose={() => setOpenDialogVisible(false)} onOpen={openProject} />}
+
+      {passwordAsk && (
+        <PasswordDialog
+          title="Пароль проекта на плате"
+          hint="Проект на плате защищён паролем. Введите пароль, чтобы выгрузить его."
+          error={passwordAsk.error || undefined}
+          onSubmit={answerPassword}
+          onCancel={() => answerPassword(null)}
+        />
+      )}
 
       {newProjectVisible && (
         <NewProjectDialog onClose={() => setNewProjectVisible(false)} onCreated={onProjectCreated} />

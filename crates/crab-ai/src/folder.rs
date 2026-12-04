@@ -180,27 +180,47 @@ fn network_address(port: &str) -> Option<&str> {
     (port.contains('.') && !port.contains(['/', '\\'])).then_some(port)
 }
 
-/// Uploads the modules of `project` through the command line of the program (`crablogic gen-wasm
-/// --upload`, found next to this executable): it owns the whole upload (planning, AOT, replacing
-/// the modules in place). Returns the tail of its output.
-/// Uploads the modules of `project` as saved on disk (the command line reads the project file).
-pub fn upload_project(
-    project: &Project,
-    port: Option<String>,
-    debug: bool,
-) -> Result<String, String> {
+/// The command line of the program, found next to this executable.
+fn cli_program() -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
         "crablogic.exe"
     } else {
         "crablogic"
     };
-    let cli = std::env::current_exe()
+    std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join(exe_name)))
         .filter(|p| p.is_file())
-        .ok_or(
-            "рядом с программой нет crablogic: залейте модули командой crablogic gen-wasm --upload",
-        )?;
+}
+
+/// The last lines of the command output (stdout then stderr); an error when the command failed.
+fn cli_result(output: std::process::Output) -> Result<String, String> {
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines[lines.len().saturating_sub(15)..].join("\n");
+    if output.status.success() {
+        Ok(tail)
+    } else {
+        Err(tail)
+    }
+}
+
+/// Uploads the modules of `project` through the command line of the program (`crablogic gen-wasm
+/// --upload`, found next to this executable): it owns the whole upload (planning, AOT, replacing
+/// the modules in place). Returns the tail of its output. The command line reads the project file,
+/// so the project must be saved.
+pub fn upload_project(
+    project: &Project,
+    port: Option<String>,
+    debug: bool,
+) -> Result<String, String> {
+    let cli = cli_program().ok_or(
+        "рядом с программой нет crablogic: залейте модули командой crablogic gen-wasm --upload",
+    )?;
     let mut command = std::process::Command::new(cli);
     command.arg("gen-wasm").arg(&project.path).arg("--upload");
     if debug {
@@ -213,22 +233,47 @@ pub fn upload_project(
             None => command.arg("--port").arg(port),
         };
     }
-    let output = command.output().map_err(|e| e.to_string())?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let lines: Vec<&str> = text.lines().collect();
-    let tail = lines[lines.len().saturating_sub(15)..].join(
-        "
-",
-    );
-    if output.status.success() {
-        Ok(tail)
-    } else {
-        Err(tail)
+    cli_result(command.output().map_err(|e| e.to_string())?)
+}
+
+/// Arguments of `crablogic pull`: the output file (always replaced: the save dialog asked),
+/// the link (a network address or a serial port, none for the only USB port) and the password.
+fn pull_args(output: &Path, link: Option<&str>, password: &str) -> Vec<String> {
+    let mut args = vec![
+        "pull".to_owned(),
+        output.to_string_lossy().into_owned(),
+        "--force".to_owned(),
+    ];
+    if let Some(link) = link.map(str::trim).filter(|l| !l.is_empty()) {
+        match network_address(link) {
+            Some(host) => args.extend(["--host".to_owned(), host.to_owned()]),
+            None => args.extend(["--port".to_owned(), link.to_owned()]),
+        }
     }
+    if !password.is_empty() {
+        args.extend(["--password".to_owned(), password.to_owned()]);
+    }
+    args
+}
+
+/// Reads the project copy stored on the board and saves it as `output` through the command line
+/// of the program. `link` is a serial port, a network address, or `None` for the only USB port.
+/// An encrypted copy needs `password`; on failure the error is the text of the command line.
+pub fn pull_project(output: &Path, link: Option<String>, password: &str) -> Result<String, String> {
+    let link = link.as_deref().map(str::trim).filter(|l| !l.is_empty());
+    // The command line needs the password with a network address; refuse before starting it.
+    if link.and_then(network_address).is_some() && password.is_empty() {
+        return Err("для сети нужен пароль проекта: укажите --password".into());
+    }
+    let cli =
+        cli_program().ok_or("рядом с программой нет crablogic: проект с платы не прочитать")?;
+    let args = pull_args(output, link, password);
+    cli_result(
+        std::process::Command::new(cli)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?,
+    )
 }
 
 #[cfg(test)]
@@ -241,5 +286,78 @@ mod net_tests {
         assert_eq!(network_address("tcp:board"), Some("board"));
         assert_eq!(network_address("COM3"), None);
         assert_eq!(network_address("/dev/ttyUSB0"), None);
+    }
+}
+
+#[cfg(test)]
+mod pull_tests {
+    use super::{pull_args, pull_project};
+    use std::path::Path;
+
+    fn args(link: Option<&str>, password: &str) -> Vec<String> {
+        pull_args(Path::new("D:/proj/с платы.crab"), link, password)
+    }
+
+    #[test]
+    fn serial_link_is_a_port_argument() {
+        assert_eq!(
+            args(Some("COM5"), ""),
+            ["pull", "D:/proj/с платы.crab", "--force", "--port", "COM5"]
+        );
+    }
+
+    #[test]
+    fn tcp_link_is_a_host_argument() {
+        assert_eq!(
+            args(Some("tcp:board"), "секрет"),
+            [
+                "pull",
+                "D:/proj/с платы.crab",
+                "--force",
+                "--host",
+                "board",
+                "--password",
+                "секрет"
+            ]
+        );
+    }
+
+    #[test]
+    fn bare_ip_is_a_host_argument() {
+        assert_eq!(
+            args(Some("192.168.1.5"), "p"),
+            [
+                "pull",
+                "D:/proj/с платы.crab",
+                "--force",
+                "--host",
+                "192.168.1.5",
+                "--password",
+                "p"
+            ]
+        );
+    }
+
+    #[test]
+    fn no_link_and_no_password_is_only_the_output() {
+        assert_eq!(args(None, ""), ["pull", "D:/proj/с платы.crab", "--force"]);
+        assert_eq!(
+            args(Some("  "), ""),
+            ["pull", "D:/proj/с платы.crab", "--force"]
+        );
+    }
+
+    #[test]
+    fn output_path_with_spaces_stays_one_argument() {
+        let all = args(None, "");
+        assert_eq!(all[1], "D:/proj/с платы.crab");
+    }
+
+    #[test]
+    fn network_without_password_is_refused_before_the_cli_starts() {
+        let err = pull_project(Path::new("out.crab"), Some("tcp:board".into()), "").unwrap_err();
+        assert_eq!(err, "для сети нужен пароль проекта: укажите --password");
+        let err = pull_project(Path::new("out.crab"), Some("192.168.1.5".into()), "").unwrap_err();
+        assert_eq!(err, "для сети нужен пароль проекта: укажите --password");
     }
 }

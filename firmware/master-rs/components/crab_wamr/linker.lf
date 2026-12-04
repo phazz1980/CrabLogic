@@ -1,0 +1,10 @@
+# ESP32 only: the classic interpreter runs from IRAM. Through the flash cache its speed depended on where
+# the linker put the code (+-5-15 % from a one-line change elsewhere, bench/history.md 04.12.2026).
+# Not on the C3: there IRAM and RAM are one pool, and the 19 KB would come out of the heap.
+[mapping:crab_wamr]
+archive: libcrab_wamr.a
+entries:
+    if IDF_TARGET_ESP32 = y:
+        wasm_interp_classic (noflash_text)
+    else:
+        * (default)

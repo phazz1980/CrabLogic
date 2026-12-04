@@ -22,6 +22,7 @@ file(GLOB EMS "${CORE}/shared/mem-alloc/ems/*.c")
 file(GLOB UTILS "${CORE}/shared/utils/*.c")
 
 idf_component_register(
+  LDFRAGMENTS "linker.lf"
   SRCS
     "shim.c"
     "${CORE}/iwasm/common/wasm_application.c"

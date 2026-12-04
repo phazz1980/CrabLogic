@@ -5,6 +5,7 @@ pub(crate) mod inspect;
 pub(crate) mod link;
 pub(crate) mod net;
 pub(crate) mod project;
+pub(crate) mod pull;
 pub(crate) mod wasm;
 
 use std::path::PathBuf;
@@ -59,15 +60,17 @@ enum Command {
         /// Файл проекта .crab (или папка с ним)
         project: PathBuf,
     },
-    /// Прочитать проект с платы (недоступно с мастер-прошивкой: она не хранит копию проекта)
-    #[command(hide = true)]
+    /// Прочитать проект с платы: копия лежит на плате после заливки модулей
     Pull {
         /// Куда сохранить проект (файл .crab)
         output: PathBuf,
-        /// Порт платы, например COM3
+        /// Порт платы, например COM3 (по умолчанию единственный найденный)
         #[arg(long, short)]
-        port: String,
-        /// Пароль проекта, если он был задан
+        port: Option<String>,
+        /// Адрес платы по сети, например 192.168.1.50 или 192.168.1.50:4040 (нужен --password)
+        #[arg(long)]
+        host: Option<String>,
+        /// Пароль проекта: для зашифрованной копии и для входа по сети
         #[arg(long)]
         password: Option<String>,
         /// Заменить файл, если он уже есть
@@ -330,14 +333,15 @@ pub(crate) fn run() -> ExitCode {
         Command::Pull {
             output,
             port,
+            host,
             password,
             force,
-        } => inspect::run_pull(
+        } => pull::run_pull(
             &output,
-            &port,
+            port,
+            host,
             password.as_deref().unwrap_or(""),
             force,
-            cli.library.as_deref(),
         ),
         Command::Netkey {
             project,

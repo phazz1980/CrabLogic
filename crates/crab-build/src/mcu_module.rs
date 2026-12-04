@@ -39,7 +39,21 @@ pub enum ModuleUploadError {
     OldModule,
     #[error("мастер не удалил модуль «{0}»")]
     NotDeleted(String),
+    #[error("копия проекта на плате не помещается: {0} байт, больше {MAX_PROJECT_COPY}")]
+    ProjectCopyTooBig(usize),
+    #[error("на плате нет копии проекта: залейте модули (📦)")]
+    NoProjectCopy,
+    #[error("мастер на плате не умеет хранить копию проекта: перепрошейте мастер")]
+    OldMasterNoCopy,
+    #[error("копия проекта на плате повреждена: {0}")]
+    BadProjectCopy(String),
 }
+
+/// The area of the master that holds the copy of the project (`specs/board-copy`). It is data, not
+/// a module: the lists of modules to remove never include it.
+pub const PROJECT_AREA: &str = "_project";
+/// Longest copy of the project the master takes.
+pub const MAX_PROJECT_COPY: usize = 128 * 1024;
 
 /// What the master reported about a stored module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,13 +189,39 @@ pub fn upload_image<P: Read + Write>(
     } else {
         allow.join(",")
     };
+    put_image(port, name, image, &format!("{rights} mem={mem}"))
+}
+
+/// Sends the copy of the project (`Project::board_copy`) to the master as the area
+/// [`PROJECT_AREA`]. The old copy stays until the new one is stored whole. A master without the
+/// copy answers that the data is not a module: told apart as [`ModuleUploadError::OldMasterNoCopy`].
+pub fn upload_project_copy<P: Read + Write>(
+    port: &mut P,
+    copy: &[u8],
+) -> Result<(), ModuleUploadError> {
+    if copy.len() > MAX_PROJECT_COPY {
+        return Err(ModuleUploadError::ProjectCopyTooBig(copy.len()));
+    }
+    put_image(port, PROJECT_AREA, copy, "-")
+        .map(|_| ())
+        .map_err(|e| match e {
+            ModuleUploadError::Rejected(r) if r.contains("not a module") => {
+                ModuleUploadError::OldMasterNoCopy
+            }
+            other => other,
+        })
+}
+
+/// The `put` exchange: header, chunks, answer. `tail` is what follows name, length and CRC.
+fn put_image<P: Read + Write>(
+    port: &mut P,
+    name: &str,
+    image: &[u8],
+    tail: &str,
+) -> Result<ModuleUploaded, ModuleUploadError> {
     // The board may have printed boot messages or answers to earlier commands.
     drain(port)?;
-    let header = format!(
-        "put {name} {} {:08x} {rights} mem={mem}\n",
-        image.len(),
-        crc32(image)
-    );
+    let header = format!("put {name} {} {:08x} {tail}\n", image.len(), crc32(image));
     port.write_all(header.as_bytes())?;
     port.flush()?;
     // `None` for a master that takes the module at once.
@@ -249,6 +289,115 @@ pub fn upload_image<P: Read + Write>(
             return Err(ModuleUploadError::Rejected(reason.trim().to_owned()));
         }
     }
+}
+
+/// Reads the copy of the project back from the master (`proj info`, `proj read`), each piece with
+/// its CRC and the whole against the CRC the master reported. The bytes are what
+/// `Project::board_copy` made: open them with `Project::from_board_copy`.
+pub fn read_project_copy<P: Read + Write>(port: &mut P) -> Result<Vec<u8>, ModuleUploadError> {
+    drain(port)?;
+    port.write_all(b"proj info\n")?;
+    port.flush()?;
+    let mut info = None;
+    loop {
+        let line = read_line(port)?;
+        if line == "ok" {
+            break;
+        }
+        if line.starts_with("err") {
+            return Err(ModuleUploadError::OldMasterNoCopy);
+        }
+        if line.starts_with("proj") {
+            info = Some(line);
+        }
+    }
+    let info = info
+        .ok_or_else(|| ModuleUploadError::BadProjectCopy("нет ответа на proj info".to_owned()))?;
+    let (len, crc) = match parse_proj_info(&info).map_err(ModuleUploadError::BadProjectCopy)? {
+        Some(found) => found,
+        None => return Err(ModuleUploadError::NoProjectCopy),
+    };
+    let mut copy = Vec::with_capacity(len);
+    while copy.len() < len {
+        port.write_all(format!("proj read {}\n", copy.len()).as_bytes())?;
+        port.flush()?;
+        let mut piece = None;
+        loop {
+            let line = read_line(port)?;
+            if line == "ok" {
+                break;
+            }
+            if let Some(reason) = line.strip_prefix("err") {
+                return Err(ModuleUploadError::BadProjectCopy(reason.trim().to_owned()));
+            }
+            if line.starts_with("proj") {
+                piece = Some(line);
+            }
+        }
+        let bytes = piece
+            .ok_or_else(|| ModuleUploadError::BadProjectCopy("нет куска копии".into()))
+            .and_then(|l| {
+                parse_proj_chunk(&l, copy.len()).map_err(ModuleUploadError::BadProjectCopy)
+            })?;
+        copy.extend_from_slice(&bytes);
+    }
+    if copy.len() != len || crc32(&copy) != crc {
+        return Err(ModuleUploadError::BadProjectCopy(
+            "длина или CRC не совпали".into(),
+        ));
+    }
+    Ok(copy)
+}
+
+/// `proj none` is `Ok(None)`, `proj len=<n> crc=<hex>` is the length and CRC.
+fn parse_proj_info(line: &str) -> Result<Option<(usize, u32)>, String> {
+    let bad = || format!("непонятный ответ «{line}»");
+    let rest = line.strip_prefix("proj").ok_or_else(bad)?.trim();
+    if rest == "none" {
+        return Ok(None);
+    }
+    let (mut len, mut crc) = (None, None);
+    for word in rest.split_whitespace() {
+        match word.split_once('=') {
+            Some(("len", v)) => len = v.parse().ok(),
+            Some(("crc", v)) => crc = u32::from_str_radix(v, 16).ok(),
+            _ => {}
+        }
+    }
+    match (len, crc) {
+        (Some(len), Some(crc)) => Ok(Some((len, crc))),
+        _ => Err(bad()),
+    }
+}
+
+/// `proj <offset> <hex> <crc>`: the piece at `offset`, checked against its CRC.
+fn parse_proj_chunk(line: &str, offset: usize) -> Result<Vec<u8>, String> {
+    let mut words = line.split_whitespace();
+    let (Some("proj"), Some(at), Some(hex), Some(crc), None) = (
+        words.next(),
+        words.next(),
+        words.next(),
+        words.next(),
+        words.next(),
+    ) else {
+        return Err(format!("непонятный кусок «{line}»"));
+    };
+    if at.parse::<usize>().ok() != Some(offset) {
+        return Err(format!(
+            "кусок не с того места: ждали {offset}, пришло {at}"
+        ));
+    }
+    if hex.len() % 2 != 0 || !hex.is_ascii() {
+        return Err("в куске нечётное число цифр".into());
+    }
+    let bytes: Option<Vec<u8>> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+        .collect();
+    let bytes = bytes.ok_or("в куске не шестнадцатеричные цифры")?;
+    if u32::from_str_radix(crc, 16).ok() != Some(crc32(&bytes)) {
+        return Err(format!("CRC куска с места {offset} не совпал"));
+    }
+    Ok(bytes)
 }
 
 /// Deletes module `name` from the master (`del`): its outputs go to the safe state and its flash
@@ -1089,5 +1238,173 @@ ok
         let err = delete_module(&mut port, "sheet1").unwrap_err();
         assert!(matches!(err, ModuleUploadError::NotDeleted(_)));
         assert!(err.to_string().contains("«sheet1»"));
+    }
+
+    /// A master with a stored copy of the project, answering `proj info` and `proj read`.
+    struct CopyMaster {
+        copy: Option<Vec<u8>>,
+        /// Piece number (counted from 0) whose bytes are damaged on the way.
+        damage_piece: Option<usize>,
+        pieces: usize,
+        out: VecDeque<u8>,
+        line: Vec<u8>,
+    }
+
+    impl CopyMaster {
+        fn new(copy: Option<Vec<u8>>) -> Self {
+            CopyMaster {
+                copy,
+                damage_piece: None,
+                pieces: 0,
+                out: VecDeque::new(),
+                line: Vec::new(),
+            }
+        }
+
+        fn answer(&mut self, line: &str) {
+            let text = match (line.split_whitespace().nth(1), &self.copy) {
+                (Some("info"), None) => "proj none\nok\n".to_owned(),
+                (Some("info"), Some(c)) => {
+                    format!("proj len={} crc={:08x}\nok\n", c.len(), crc32(c))
+                }
+                (Some("read"), Some(c)) => {
+                    let at: usize = line.split_whitespace().nth(2).unwrap().parse().unwrap();
+                    let mut piece = c[at..(at + 512).min(c.len())].to_vec();
+                    let crc = crc32(&piece);
+                    if self.damage_piece == Some(self.pieces) {
+                        piece[0] ^= 1;
+                    }
+                    self.pieces += 1;
+                    let hex: String = piece.iter().map(|b| format!("{b:02x}")).collect();
+                    format!("proj {at} {hex} {crc:08x}\nok\n")
+                }
+                _ => "err no project\n".to_owned(),
+            };
+            self.out.extend(text.into_bytes());
+        }
+    }
+
+    impl Read for CopyMaster {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.out.pop_front() {
+                Some(b) => {
+                    buf[0] = b;
+                    Ok(1)
+                }
+                None => Err(io::ErrorKind::TimedOut.into()),
+            }
+        }
+    }
+
+    impl Write for CopyMaster {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.line.extend_from_slice(data);
+            while let Some(end) = self.line.iter().position(|b| *b == b'\n') {
+                let line = String::from_utf8(self.line.drain(..=end).collect()).unwrap();
+                self.answer(line.trim());
+            }
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn copy_of(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 + 7) as u8).collect()
+    }
+
+    #[test]
+    fn the_project_copy_is_read_back_in_pieces() {
+        for len in [1, 511, 512, 513, 3000] {
+            let copy = copy_of(len);
+            let mut master = CopyMaster::new(Some(copy.clone()));
+            assert_eq!(read_project_copy(&mut master).unwrap(), copy, "{len}");
+        }
+    }
+
+    #[test]
+    fn a_board_without_a_copy_says_so() {
+        let mut master = CopyMaster::new(None);
+        assert!(matches!(
+            read_project_copy(&mut master),
+            Err(ModuleUploadError::NoProjectCopy)
+        ));
+    }
+
+    #[test]
+    fn an_old_master_does_not_know_the_command() {
+        struct Old(VecDeque<u8>);
+        impl Read for Old {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.0.pop_front() {
+                    Some(b) => {
+                        buf[0] = b;
+                        Ok(1)
+                    }
+                    None => Err(io::ErrorKind::TimedOut.into()),
+                }
+            }
+        }
+        impl Write for Old {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0.extend(b"err unknown command\n");
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(matches!(
+            read_project_copy(&mut Old(VecDeque::new())),
+            Err(ModuleUploadError::OldMasterNoCopy)
+        ));
+    }
+
+    #[test]
+    fn a_damaged_piece_is_not_accepted() {
+        let mut master = CopyMaster::new(Some(copy_of(1500)));
+        master.damage_piece = Some(1);
+        let err = read_project_copy(&mut master).unwrap_err();
+        assert!(
+            matches!(&err, ModuleUploadError::BadProjectCopy(t) if t.contains("CRC куска")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_copy_goes_up_as_the_project_area_without_a_memory_word() {
+        let copy = b"PK\x03\x04 project".to_vec();
+        let mut master = ChunkMaster::new(64, copy.len(), "ok\n");
+        upload_project_copy(&mut master, &copy).unwrap();
+        let header =
+            String::from_utf8(master.written[..master.header_len.unwrap()].to_vec()).unwrap();
+        assert_eq!(
+            header,
+            format!("put _project {} {:08x} -\n", copy.len(), crc32(&copy))
+        );
+        assert_eq!(master.data(), copy);
+    }
+
+    #[test]
+    fn a_master_that_calls_the_copy_not_a_module_is_old() {
+        let copy = b"PK\x03\x04 project".to_vec();
+        let mut master = ChunkMaster::new(64, copy.len(), "ok\n");
+        master.script.push((1, "err not a module\n"));
+        assert!(matches!(
+            upload_project_copy(&mut master, &copy),
+            Err(ModuleUploadError::OldMasterNoCopy)
+        ));
+    }
+
+    #[test]
+    fn a_copy_over_the_limit_is_not_sent() {
+        let mut master = ChunkMaster::new(64, 0, "ok\n");
+        let big = vec![b'P'; MAX_PROJECT_COPY + 1];
+        assert!(matches!(
+            upload_project_copy(&mut master, &big),
+            Err(ModuleUploadError::ProjectCopyTooBig(_))
+        ));
+        assert!(master.written.is_empty());
     }
 }

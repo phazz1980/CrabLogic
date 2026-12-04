@@ -118,6 +118,12 @@ pub enum Command {
     },
     /// `core erase`: forgets the stored dump.
     CoreErase,
+    /// `proj info`: whether a copy of the project is stored, its length and CRC (`specs/board-copy`).
+    ProjInfo,
+    /// `proj read <offset>`: up to [`PROJ_CHUNK`] bytes of the copy from `offset`.
+    ProjRead {
+        offset: usize,
+    },
     /// `selftest panic`: crashes the master on purpose, to check the crash dump.
     SelfTestPanic,
     /// `selftest hang`: hangs the scan on purpose, to check the scan watchdog.
@@ -150,6 +156,8 @@ pub const BOARD_NAME_MAX: usize = 40;
 
 /// Bytes of the crash dump in one `core read` answer (1024 hex digits on the line).
 pub const CORE_CHUNK: usize = 512;
+/// Bytes of the project copy in one `proj read` answer.
+pub const PROJ_CHUNK: usize = 512;
 
 /// Longest topic name, exclusive (as in the C++ master).
 pub const MAX_TOPIC_NAME: usize = 24;
@@ -452,6 +460,13 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
             "erase" => Command::CoreErase,
             _ => return Err(ParseError::UnknownCommand),
         },
+        "proj" => match one(&mut args)? {
+            "info" => Command::ProjInfo,
+            "read" => Command::ProjRead {
+                offset: number(&mut args)?,
+            },
+            _ => return Err(ParseError::UnknownCommand),
+        },
         "netkey" => match one(&mut args)? {
             "-" => Command::NetKey(None),
             hex => Command::NetKey(Some(
@@ -539,6 +554,35 @@ pub fn format_core_chunk(offset: usize, data: &[u8]) -> String {
     }
     let _ = write!(line, " {:08x}", crate::storage::crc32(data));
     line
+}
+
+/// `proj len=<n> crc=<hex>` or `proj none`: what `proj info` tells about the copy.
+pub fn format_proj_info(copy: Option<(usize, u32)>) -> String {
+    match copy {
+        Some((len, crc)) => alloc::format!("proj len={len} crc={crc:08x}"),
+        None => String::from("proj none"),
+    }
+}
+
+/// The answer to `proj read <offset>` for a copy of `total` bytes: `proj <offset> <hex> <crc32
+/// hex>` with the piece the CRC covers, or the `err` line. `read(at, buf)` fills `buf` from the
+/// copy; it is called once.
+pub fn proj_chunk_line(
+    total: Option<usize>,
+    offset: usize,
+    read: impl FnOnce(usize, &mut [u8]) -> bool,
+) -> Result<String, &'static str> {
+    let total = total.ok_or("err no project")?;
+    if offset >= total {
+        return Err("err offset past the end");
+    }
+    let n = PROJ_CHUNK.min(total - offset);
+    let mut piece = [0u8; PROJ_CHUNK];
+    if !read(offset, &mut piece[..n]) {
+        return Err("err flash");
+    }
+    let line = format_core_chunk(offset, &piece[..n]);
+    Ok(line.replacen("core ", "proj ", 1))
 }
 
 pub fn format_events(name: &str, now_ms: u32, lost: u32, events: &[(u8, u8, u32)]) -> String {
@@ -675,6 +719,69 @@ impl Input {
 #[cfg(test)]
 mod core_tests {
     use super::*;
+
+    #[test]
+    fn proj_commands_parse() {
+        assert_eq!(parse_command("proj info"), Ok(Command::ProjInfo));
+        assert_eq!(
+            parse_command("proj read 512"),
+            Ok(Command::ProjRead { offset: 512 })
+        );
+        assert!(parse_command("proj").is_err());
+        assert!(parse_command("proj read").is_err());
+        assert!(parse_command("proj read x").is_err());
+        assert!(parse_command("proj erase").is_err());
+    }
+
+    #[test]
+    fn proj_info_line() {
+        assert_eq!(format_proj_info(None), "proj none");
+        assert_eq!(
+            format_proj_info(Some((1234, 0xdead_beef))),
+            "proj len=1234 crc=deadbeef"
+        );
+    }
+
+    #[test]
+    fn proj_chunks_walk_the_whole_copy() {
+        let copy: Vec<u8> = (0..1300u32).map(|i| (i * 7) as u8).collect();
+        let mut got = Vec::new();
+        let mut offset = 0;
+        while offset < copy.len() {
+            let line = proj_chunk_line(Some(copy.len()), offset, |at, buf| {
+                buf.copy_from_slice(&copy[at..at + buf.len()]);
+                true
+            })
+            .unwrap();
+            let mut words = line.split(' ');
+            assert_eq!(words.next(), Some("proj"));
+            assert_eq!(words.next().unwrap().parse::<usize>().unwrap(), offset);
+            let hex = words.next().unwrap();
+            let piece: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect();
+            let crc = u32::from_str_radix(words.next().unwrap(), 16).unwrap();
+            assert_eq!(crc, crate::storage::crc32(&piece));
+            assert!(piece.len() <= PROJ_CHUNK);
+            offset += piece.len();
+            got.extend(piece);
+        }
+        assert_eq!(got, copy);
+    }
+
+    #[test]
+    fn proj_chunk_errors() {
+        let never = |_: usize, _: &mut [u8]| -> bool { unreachable!() };
+        assert_eq!(proj_chunk_line(None, 0, never), Err("err no project"));
+        assert_eq!(
+            proj_chunk_line(Some(10), 10, never),
+            Err("err offset past the end")
+        );
+        assert_eq!(
+            proj_chunk_line(Some(10), 0, |_, _| false),
+            Err("err flash")
+        );
+    }
 
     #[test]
     fn core_commands_parse() {

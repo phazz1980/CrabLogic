@@ -439,9 +439,24 @@ fn upload_modules(
         None
     };
     let sheets = sheet_modules(project, &modules, &numbers);
+    // The copy of the project goes up after the modules (`specs/board-copy`); room for it is kept free.
+    let copy = match project.board_copy() {
+        Ok(copy) => Some(copy),
+        Err(e) => {
+            out(
+                LogLevel::Warning,
+                &crate::i18n::fmt("Копия проекта не собрана: {0}", &[&e]),
+            );
+            None
+        }
+    };
+    let reserved = space
+        .as_ref()
+        .zip(copy.as_ref())
+        .map(|(space, copy)| space.reserving(copy.len()));
     let plan = crab_build::upload_plan::plan_upload(
         &info,
-        space.as_ref(),
+        reserved.as_ref().or(space.as_ref()),
         &sheets,
         &project.work_dir().join("aot"),
         &mut |target| {
@@ -553,6 +568,26 @@ fn upload_modules(
                 &[&module.name, &seconds(module_started)],
             ),
         );
+    }
+    if let Some(copy) = &copy {
+        match crab_build::mcu_module::upload_project_copy(&mut serial, copy) {
+            Ok(()) => {
+                out(
+                    LogLevel::Info,
+                    &crate::i18n::fmt("Копия проекта залита на плату ({0} байт)", &[&copy.len()]),
+                );
+                if project.config.project.password.is_empty() {
+                    out(
+                        LogLevel::Warning,
+                        crate::i18n::tr("Копия проекта на плате не защищена: у проекта нет пароля"),
+                    );
+                }
+            }
+            Err(e) => out(
+                LogLevel::Warning,
+                &crate::i18n::fmt("Копия проекта на плату не записана: {0}", &[&e]),
+            ),
+        }
     }
     // The project name for the network search; an old master that does not know it is skipped.
     let _ = crab_build::mcu_module::set_board_name(&mut serial, &project.config.project.name);
