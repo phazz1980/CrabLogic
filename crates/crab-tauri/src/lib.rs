@@ -198,6 +198,12 @@ fn logic_view(state: Shared<'_>) -> Result<LogicView, String> {
     lock(&state)?.logic_view()
 }
 
+/// The widgets that a «Виджет веб» / «Виджет экран» card can show.
+#[tauri::command]
+fn widget_choices(state: Shared<'_>, screen: bool) -> Result<Vec<view::WidgetChoice>, String> {
+    lock(&state)?.widget_choices(screen)
+}
+
 #[tauri::command]
 fn block_info(state: Shared<'_>, id: String) -> Result<BlockInfo, String> {
     lock(&state)?.block_info(&id)
@@ -826,6 +832,7 @@ pub fn run() {
             service_edit,
             bus_edit,
             block_info,
+            widget_choices,
             check_project,
             panel_sheets,
             panel_sheet,

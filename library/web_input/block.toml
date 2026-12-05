@@ -16,12 +16,19 @@ description = "Пока вход подключён, виджет всегда �
 [[output]]
 name = "out"
 type = "float"
-when = "not integer"
+when = "can_write and not integer"
 
 [[output]]
 name = "out_i"
 type = "int"
-when = "integer"
+when = "can_write and integer"
+
+[[param]]
+name = "can_write"
+type = "bool"
+label = "Разрешить запись"
+default = true
+description = "Пользователь может менять значение на странице; выключено — виджет только показывает значение входа"
 
 [[param]]
 name = "integer"

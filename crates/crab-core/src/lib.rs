@@ -41,6 +41,7 @@ pub mod tags;
 pub mod uart;
 pub mod value;
 pub mod vars;
+pub mod widget_blocks;
 
 mod toml_io;
 

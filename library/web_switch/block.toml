@@ -16,6 +16,14 @@ description = "Пока вход подключён, виджет всегда �
 [[output]]
 name = "out"
 type = "bool"
+when = "can_write"
+
+[[param]]
+name = "can_write"
+type = "bool"
+label = "Разрешить запись"
+default = true
+description = "Пользователь может менять значение на странице; выключено — виджет только показывает значение входа"
 
 [[param]]
 name = "caption"

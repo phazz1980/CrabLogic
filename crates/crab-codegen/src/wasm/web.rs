@@ -99,7 +99,7 @@ impl Emitter<'_, '_> {
             }
             "web_switch" => {
                 w.kind = "switch";
-                w.rw = true;
+                w.rw = self.web_num(inst, "can_write") != 0.0;
                 w.init = self.web_num(inst, "initial");
             }
             "web_label" => w.kind = "label",
@@ -164,7 +164,7 @@ impl Emitter<'_, '_> {
                     "input"
                 };
                 w.unit = unit;
-                w.rw = true;
+                w.rw = self.web_num(inst, "can_write") != 0.0;
                 w.init = self.web_num(inst, "initial");
                 w.lo = self.web_num(inst, "min");
                 w.hi = self.web_num(inst, "max");

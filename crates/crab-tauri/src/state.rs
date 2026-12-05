@@ -502,6 +502,16 @@ impl AppState {
         Ok(crate::view::logic_view(self.open_project()?, &self.library))
     }
 
+    /// Widgets of the web page (`screen` false) or of the screens that a card can show.
+    pub fn widget_choices(&self, screen: bool) -> Result<Vec<crate::view::WidgetChoice>, String> {
+        let kind = if screen { "disp_value" } else { "web_value" };
+        Ok(crate::view::widget_choices(
+            self.open_project()?,
+            &self.library,
+            kind,
+        ))
+    }
+
     /// Properties of one block, for the properties dialog.
     pub fn block_info(&self, id: &str) -> Result<BlockInfo, String> {
         crate::view::block_info(self.open_project()?, &self.library, id)

@@ -88,7 +88,7 @@ fn text_param<'a>(
 }
 
 /// Names of the web interface pages (at least one), from its `pages` parameter.
-fn page_names(p: &Project) -> Vec<String> {
+pub(crate) fn page_names(p: &Project) -> Vec<String> {
     let names: Vec<String> = p
         .logic
         .blocks

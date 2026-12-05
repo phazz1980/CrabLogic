@@ -148,6 +148,13 @@ pub fn tools() -> Vec<Tool> {
             }, "required": ["id", "params"]}),
         },
         Tool {
+            name: "swap_widget",
+            description: "Карточка виджета на листе (создаётся place_on_sheet по id виджета) показывает другой виджет того же семейства (веб или экран): карточка берёт его вид и параметры, связи переходят на одноимённые порты, лишние снимаются. Ответ: новый id карточки и сколько связей снято.",
+            input_schema: json!({"type": "object", "properties": {
+                "id": id, "with": {"type": "string", "description": "id виджета, созданного в конструкторе"}
+            }, "required": ["id", "with"]}),
+        },
+        Tool {
             name: "connect",
             description: "Соединить выход одного блока со входом другого. Связь в занятый вход заменяет старую.",
             input_schema: json!({"type": "object", "properties": {
@@ -541,6 +548,15 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                     .map_err(|e| e.to_string())
             })?;
             Ok(ok(ctx, &lib))
+        }
+        "swap_widget" => {
+            let (id, with) = (s("id")?, s("with")?);
+            let mut done = (String::new(), 0);
+            ctx.edit(&mut |p| {
+                done = p.swap_widget(&lib, &id, &with).map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+            Ok(json!({"id": done.0, "removed_links": done.1, "check": report(ctx.project(), &lib)}))
         }
         "insert_block_in_link" => {
             let to = port("to")?;

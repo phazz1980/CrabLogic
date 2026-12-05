@@ -88,6 +88,9 @@ pub struct ViewBlock {
     pub outputs: Vec<OutputPort>,
     /// Short line under the block (`GPIO5`), or `None`.
     pub note: Option<String>,
+    /// For a widget card: the caption of its widget, shown over the block instead of the id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Id of the tag (board input or output) the block shows: the tag itself or a copy.
     pub tag: Option<String>,
     /// Place in the scan, from 1 (0 while the check has errors).
@@ -138,6 +141,61 @@ pub struct BlockInfo {
     pub params: Vec<ParamInfo>,
     /// The block's help `docs.md` (Markdown), if it has one.
     pub docs: Option<String>,
+    /// For a widget card on a sheet: the widgets of its family to choose from (itself included);
+    /// empty for other blocks.
+    pub widgets: Vec<WidgetChoice>,
+    /// For a widget card: the id of the widget it shows.
+    pub shown: Option<String>,
+}
+
+/// A widget of the web page or of a screen that a card can show.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WidgetChoice {
+    pub id: String,
+    /// The page of the web interface, or the screen of a display, the widget stands on.
+    pub group: String,
+    /// Caption of the widget (its id when it has none) and the name of its kind.
+    pub title: String,
+}
+
+/// The widgets of the family of `kind` that a card can show.
+pub fn widget_choices(p: &Project, lib: &Library, kind: &str) -> Vec<WidgetChoice> {
+    let family = crab_core::widget_blocks::family(kind);
+    p.logic
+        .blocks
+        .iter()
+        .filter(|b| family.contains(&b.kind.as_str()) && b.tag.is_none())
+        .map(|b| {
+            let caption = match b.params.get("caption") {
+                Some(ParamValue::Text(t)) if !t.trim().is_empty() => t.clone(),
+                _ => b.id.clone(),
+            };
+            let name = lib.get(&b.kind).map_or("", |l| l.def.info.name.as_str());
+            let int = |name: &str| match b.params.get(name) {
+                Some(ParamValue::Int(v)) => *v,
+                _ => 1,
+            };
+            let group = if crab_core::project::is_screen_kind(&b.kind) {
+                match b.params.get("display") {
+                    Some(ParamValue::Text(d)) if !d.is_empty() => {
+                        format!("{d} · экран {}", int("screen"))
+                    }
+                    _ => "Без экрана".to_owned(),
+                }
+            } else {
+                let pages = crate::network::page_names(p);
+                let n = int("page").max(1) as usize;
+                pages
+                    .get(n - 1)
+                    .map_or_else(|| format!("Страница {n}"), |name| format!("{n}. {name}"))
+            };
+            WidgetChoice {
+                group,
+                id: b.id.clone(),
+                title: format!("{caption} · {name} ({})", b.id),
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -191,8 +249,10 @@ pub fn logic_view(p: &Project, lib: &Library) -> LogicView {
         p.logic
             .block(id)
             .filter(|b| crab_core::project::is_web_kind(&b.kind) && b.kind != "web_ui")
+            // A widget dropped on a sheet is a card there; one without a place lives on its page.
+            .filter(|b| !p.layout.blocks.contains_key(&b.id))
     };
-    let shown = |id: &str| p.layout.blocks.contains_key(id) && page_widget(id).is_none();
+    let shown = |id: &str| p.layout.blocks.contains_key(id);
     let report = crab_core::check_project(p, lib);
     let mut number = vec![0u32; p.logic.blocks.len()];
     for (k, &i) in report.order.iter().enumerate() {
@@ -255,7 +315,11 @@ pub fn logic_view(p: &Project, lib: &Library) -> LogicView {
             from: l.from.to_string(),
             to: l.to.to_string(),
             ty: link_type(p, lib, l),
-            bend: p.layout.wires.get(&Layout::wire_key(&l.to)).and_then(|w| w.bend),
+            bend: p
+                .layout
+                .wires
+                .get(&Layout::wire_key(&l.to))
+                .and_then(|w| w.bend),
         })
         .collect();
     LogicView {
@@ -324,8 +388,13 @@ pub fn block_info(p: &Project, lib: &Library, id: &str) -> Result<BlockInfo, Str
     } else {
         Vec::new()
     };
+    // A widget card on a sheet shows only what the sheet needs: the page settings (caption, place,
+    // colours) are the constructor's, and the card keeps the write permission.
+    let on_sheet =
+        crab_core::project::is_widget_kind(&block.kind) && p.layout.blocks.contains_key(id);
     let params = def
         .active_params(&block.params)
+        .filter(|param| !on_sheet || param.name == "can_write")
         .map(|param| ParamInfo {
             pins: layout
                 .as_ref()
@@ -358,6 +427,12 @@ pub fn block_info(p: &Project, lib: &Library, id: &str) -> Result<BlockInfo, Str
             .docs_path()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .filter(|text| !text.trim().is_empty()),
+        shown: block.tag.clone().filter(|_| on_sheet),
+        widgets: if on_sheet {
+            widget_choices(p, lib, &block.kind)
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -524,6 +599,12 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
         inputs,
         outputs,
         note: note(block, def),
+        title: (block.tag.is_some() && crab_core::project::is_widget_kind(&block.kind)).then(
+            || match block.params.get("caption") {
+                Some(ParamValue::Text(t)) if !t.trim().is_empty() => t.clone(),
+                _ => block.tag.clone().unwrap_or_default(),
+            },
+        ),
         tag: block
             .tag
             .clone()
@@ -657,6 +738,53 @@ mod tests {
                 caption: "Давление".into(),
                 page: "web",
             }]
+        );
+    }
+
+    #[test]
+    fn widget_on_a_sheet_is_a_card_and_swaps() {
+        let mut state = open_pump();
+        for (kind, id) in [
+            ("web_value", "shown"),
+            ("web_value", "other"),
+            ("web_button", "btn"),
+        ] {
+            let add =
+                serde_json::json!({"type": kind, "id": id, "params": {"caption": "Давление"}});
+            state.run("add_block", &add).expect("widget added");
+        }
+        let place = serde_json::json!({"id": "shown", "sheet": 1, "x": 400.0, "y": 100.0});
+        state.run("place_on_sheet", &place).expect("placed");
+        let card_id = "shown_2";
+        let link = serde_json::json!({"from": "pressure.out", "to": format!("{card_id}.in")});
+        state.run("connect", &link).expect("card linked");
+        let view = state.logic_view().expect("logic view");
+        let card = block(&view, card_id);
+        assert!(view.links.iter().any(|l| l.to == "shown_2.in"));
+        assert!(view.page_refs.is_empty());
+        // The caption of the widget stands over the card instead of its id.
+        assert_eq!(card.title.as_deref(), Some("Давление"));
+        // The card offers the widgets of the page and only the write permission.
+        let info = state.block_info(card_id).expect("info");
+        assert_eq!(info.shown.as_deref(), Some("shown"));
+        let ids: Vec<_> = info.widgets.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, ["shown", "other", "btn"]);
+        assert!(info.widgets.iter().all(|w| w.group.starts_with("1.")));
+        assert!(info.params.iter().all(|p| p.name == "can_write"));
+        // The card takes another widget, keeps the link and is named after it.
+        let swap = serde_json::json!({"id": card_id, "with": "other"});
+        let out = state.run("swap_widget", &swap).expect("swapped");
+        assert_eq!(
+            (out["id"].as_str(), out["removed_links"].as_u64()),
+            (Some("other_2"), Some(0))
+        );
+        let view = state.logic_view().expect("logic view");
+        assert!(view.links.iter().any(|l| l.to == "other_2.in"));
+        // A button has no input: swapping to it drops the link.
+        let swap = serde_json::json!({"id": "other_2", "with": "btn"});
+        assert_eq!(
+            state.run("swap_widget", &swap).expect("swapped")["removed_links"],
+            1
         );
     }
 
