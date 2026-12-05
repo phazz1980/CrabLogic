@@ -19,6 +19,9 @@ mod sim;
 mod state;
 mod view;
 mod stats;
+mod update;
+mod view;
+mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -835,6 +838,8 @@ pub fn run() {
             panel_paste,
             panel_layout_edit,
             panel_sheet_edit,
+            update::check_update,
+            update::open_release_page,
             panel_delete_wire,
             panel_connect,
             build_modules,

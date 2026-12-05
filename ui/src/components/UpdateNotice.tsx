@@ -1,0 +1,109 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Button } from "@/components/ui/button";
+
+/** Fired by «Справка → Проверить обновления»: the check runs and always answers. */
+export const CHECK_UPDATE_EVENT = "crab-check-update";
+
+/** Delay of the check at start, so it does not compete with opening the project. */
+const START_DELAY_MS = 8000;
+
+interface UpdateInfo {
+  current: string;
+  latest: string;
+  newer: boolean;
+  url: string;
+  notes: string[];
+}
+
+type Shown = { kind: "newer"; info: UpdateInfo } | { kind: "same"; version: string } | { kind: "error"; text: string };
+
+const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/**
+ * Looks for a newer release on GitHub: silently at start (only a newer version is shown) and on
+ * demand from the Help menu (every answer is shown).
+ */
+export function UpdateNotice() {
+  const [shown, setShown] = useState<Shown | null>(null);
+
+  const check = useCallback(async (manual: boolean) => {
+    if (!isTauri()) return;
+    try {
+      const info = await invoke<UpdateInfo>("check_update");
+      if (info.newer) setShown({ kind: "newer", info });
+      else if (manual) setShown({ kind: "same", version: info.current });
+    } catch (e) {
+      if (manual) setShown({ kind: "error", text: String(e) });
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void check(false), START_DELAY_MS);
+    const onManual = () => void check(true);
+    window.addEventListener(CHECK_UPDATE_EVENT, onManual);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(CHECK_UPDATE_EVENT, onManual);
+    };
+  }, [check]);
+
+  if (!shown) return null;
+  const close = () => setShown(null);
+  return (
+    <div
+      role="status"
+      className="selectable fixed right-3 bottom-9 z-40 w-96 max-w-[calc(100vw-1.5rem)] rounded-md border bg-card p-3 text-sm text-card-foreground shadow-lg"
+    >
+      {shown.kind === "newer" && (
+        <>
+          <div className="font-medium">Вышла версия {shown.info.latest}</div>
+          <div className="text-xs text-muted-foreground">Сейчас установлена {shown.info.current}.</div>
+          {shown.info.notes.length > 0 && (
+            <ul className="mt-2 max-h-40 list-disc space-y-1 overflow-y-auto pl-4 text-xs">
+              {shown.info.notes.map((n) => (
+                <li key={n}>{n}</li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-3 flex justify-end gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={close}>
+              Позже
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                void invoke("open_release_page", { tag: `v${shown.info.latest}` });
+                close();
+              }}
+            >
+              Открыть страницу
+            </Button>
+          </div>
+        </>
+      )}
+      {shown.kind === "same" && (
+        <>
+          <div className="font-medium">Установлена последняя версия ({shown.version})</div>
+          <div className="mt-3 flex justify-end">
+            <Button type="button" size="sm" onClick={close}>
+              Закрыть
+            </Button>
+          </div>
+        </>
+      )}
+      {shown.kind === "error" && (
+        <>
+          <div className="font-medium text-destructive">Не удалось проверить обновления</div>
+          <div className="mt-1 text-xs">{shown.text}</div>
+          <div className="mt-3 flex justify-end">
+            <Button type="button" size="sm" onClick={close}>
+              Закрыть
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

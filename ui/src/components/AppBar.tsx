@@ -22,6 +22,7 @@ import {
 import * as api from "@crab/shared/api";
 import type { ExampleOption, PortInfo, Status } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
+import { CHECK_UPDATE_EVENT } from "@/components/UpdateNotice";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -277,6 +278,10 @@ function BurgerMenu({
             <MenuAction label="Что нового в этой версии" onClick={() => pick(() => onOpenHelp("news"))} />
             <Separator className="my-1" />
             <a
+            <MenuAction
+              label="Проверить обновления"
+              onClick={() => pick(() => window.dispatchEvent(new Event(CHECK_UPDATE_EVENT)))}
+            />
               href="https://t.me/Crablogic"
               target="_blank"
               rel="noreferrer"

@@ -18,6 +18,7 @@ import { StatusBar, type StatusMessage } from "@/components/StatusBar";
 import { TelemetryConsentDialog } from "@/components/TelemetryConsentDialog";
 import { Toast } from "@/components/Toast";
 import { WebFrame } from "@/components/WebFrame";
+import { UpdateNotice } from "@/components/UpdateNotice";
 import type { SimSetFn } from "@/logic/simContext";
 import { setSimFrame } from "@/logic/simStore";
 import { debugToSimFrame } from "@crab/shared/debugFrame";
@@ -862,3 +863,4 @@ export default function App() {
     </div>
   );
 }
+      <UpdateNotice />

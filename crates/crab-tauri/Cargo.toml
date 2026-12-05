@@ -21,6 +21,7 @@ path = "src/main.rs"
 tauri = { version = "2", features = [] }
 serde.workspace = true
 serde_json.workspace = true
+ureq = "2"
 toml.workspace = true
 crab-core = { path = "../crab-core" }
 crab-ai = { path = "../crab-ai" }
