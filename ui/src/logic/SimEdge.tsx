@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -51,6 +51,13 @@ export function SimEdge({
   const onBend = useContext(WireBendContext);
   const { screenToFlowPosition } = useReactFlow();
   const [drag, setDrag] = useState<number | null>(null);
+  // Distance from the pointer to the handle centre at the grab, so the line does not jump to the pointer.
+  const grab = useRef<number | null>(null);
+  // The saved position arrives with the reloaded view; until then the line stays where it was dropped
+  // (clearing it at once showed the old route for a moment).
+  useEffect(() => {
+    if (grab.current === null) setDrag(null);
+  }, [data]);
   // A link running forward has a vertical segment to drag; a link running back keeps its own route.
   const forward = targetX > sourceX + 2 * GRID;
   const bend = drag ?? data?.bend;
@@ -72,13 +79,14 @@ export function SimEdge({
   const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
+    grab.current = labelX - screenToFlowPosition({ x: e.clientX, y: e.clientY }).x;
   };
   const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
     setDrag(
       clamp(
         Math.round(
-          screenToFlowPosition({ x: e.clientX, y: e.clientY }).x / GRID,
+          (screenToFlowPosition({ x: e.clientX, y: e.clientY }).x + (grab.current ?? 0)) / GRID,
         ) * GRID,
       ),
     );
@@ -86,8 +94,8 @@ export function SimEdge({
   const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
     e.currentTarget.releasePointerCapture(e.pointerId);
+    grab.current = null;
     if (drag !== null) onBend(id, drag);
-    setDrag(null);
   };
   return (
     <>
