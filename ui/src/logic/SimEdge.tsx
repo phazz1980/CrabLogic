@@ -13,6 +13,9 @@ import { useSimHz, useSimValue } from "@/logic/simStore";
 /** Corner radius of the link bends. */
 export const EDGE_RADIUS = 4;
 
+/** Length of the straight stub that leaves a port before the link turns (React Flow's default is 20). */
+export const EDGE_STUB = 10;
+
 /** Saves a dragged vertical segment of a link (`null`: automatic path again). */
 export const WireBendContext = createContext<
   (to: string, x: number | null) => void
@@ -71,6 +74,7 @@ export function SimEdge({
     targetY,
     targetPosition,
     borderRadius: EDGE_RADIUS,
+    offset: EDGE_STUB,
     centerX: forward ? bend : undefined,
   });
   const look = simEdgeLook(value === undefined ? undefined : { value, hz });
