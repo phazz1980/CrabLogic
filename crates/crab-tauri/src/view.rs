@@ -7,7 +7,7 @@
 use crab_core::library::{BlockDef, Choice, ParamDef, ParamKind};
 use crab_core::pins::{pin_uses, BoardLayout, PinUse};
 
-use crab_core::vars::{VAR_GET, VAR_SET};
+use crab_core::vars::{self, VAR_GET, VAR_SET};
 use crab_core::{Block, BlockPos, Layout, Library, Link, ParamValue, PortRef, Project, SignalType};
 use serde::Serialize;
 use serde_json::Value;
@@ -468,7 +468,7 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
             })
             .collect()
     });
-    let outputs = def.map_or_else(Vec::new, |d| {
+    let mut outputs: Vec<OutputPort> = def.map_or_else(Vec::new, |d| {
         d.active_outputs(&block.params)
             .map(|port| OutputPort {
                 name: port.name.clone(),
@@ -478,6 +478,38 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
             })
             .collect()
     });
+    let mut inputs = inputs;
+    // A variable block with no link shows both sides: the first link decides whether it reads or
+    // writes, and the other side goes away (`Project::connect` flips the block).
+    if let (Some(d), true) = (def, block.var_name().is_some()) {
+        let linked = p
+            .logic
+            .links
+            .iter()
+            .any(|l| l.from.block == block.id || l.to.block == block.id);
+        let en = matches!(
+            block.params.get(vars::WRITE_ENABLE),
+            Some(ParamValue::Bool(true))
+        );
+        if !linked && !en && !vars::var_fixed(&p.logic, lib, block.var_name().unwrap_or_default()) {
+            if let (VAR_GET, Some(o)) = (block.kind.as_str(), d.outputs.first()) {
+                inputs.push(InputPort {
+                    name: "in".to_owned(),
+                    label: String::new(),
+                    ty: o.ty,
+                    inverted: false,
+                    value: None,
+                });
+            } else if let (VAR_SET, Some(i)) = (block.kind.as_str(), d.inputs.first()) {
+                outputs.push(OutputPort {
+                    name: "out".to_owned(),
+                    label: String::new(),
+                    ty: i.ty,
+                    inverted: false,
+                });
+            }
+        }
+    }
     ViewBlock {
         id: block.id.clone(),
         kind: block.kind.clone(),

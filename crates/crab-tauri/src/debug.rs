@@ -35,6 +35,8 @@ pub struct Output {
     /// `"block.port"`.
     key: String,
     ty: SignalType,
+    /// Entry of the variable a variable block reads: a hand-set value goes there, not onto the output.
+    var: Option<usize>,
 }
 
 /// Value of an output and whether it is forced by hand.
@@ -85,10 +87,25 @@ fn watched_outputs(table: &DebugTable) -> Vec<Output> {
                 index,
                 key: port.to_string(),
                 ty: e.ty,
+                var: None,
             }),
             _ => None,
         })
         .collect()
+}
+
+/// Points the outputs of variable blocks at the variable's entry of the table.
+fn bind_vars(outputs: &mut [Output], project: &Project, table: &DebugTable) {
+    for o in outputs {
+        let block = o.key.split('.').next().unwrap_or_default();
+        o.var = project
+            .logic
+            .blocks
+            .iter()
+            .find(|b| b.id == block)
+            .and_then(|b| b.var_name())
+            .and_then(|name| table.var_index(name));
+    }
 }
 
 /// The frame of the session: what the board reports now.
@@ -282,7 +299,8 @@ fn connect_session(
     let table = crab_codegen::debug::debug_table(&program);
     let modules = crab_build::debug_modules(&program, &table, &prepared.work_dir())?;
 
-    let outputs = watched_outputs(&table);
+    let mut outputs = watched_outputs(&table);
+    bind_vars(&mut outputs, &project, &table);
     let session = Arc::new(MasterSession::start(table, modules, connector, || {}));
     // The board names its modules in the first moments: wait for the verdict (match or not), so
     // the editor can upload at once instead of showing a board that runs another schema.
@@ -348,10 +366,14 @@ pub fn force(app: &AppHandle, port: &str, value: Option<&Json>) -> Result<(), St
             .find(|o| o.key == port)
             .ok_or_else(|| format!("выхода {port} нет в отладке"))?;
         let value = value.map(|v| value_of(out.ty, v)).transpose()?;
-        running.session.send(Command::Force {
-            index: out.index,
-            value,
-        });
+        match (out.var, value) {
+            // A variable block: write the variable itself (a forced output would not change it).
+            (Some(index), Some(value)) => running.session.send(Command::Set { index, value }),
+            _ => running.session.send(Command::Force {
+                index: out.index,
+                value,
+            }),
+        }
         Ok(())
     })
 }
