@@ -390,10 +390,10 @@ fn upload(
         let text = crab_ai::upload_project(&project, port, debug)?;
         stats::board(&project);
         stats::features(&project, debug, false, false);
-        };
-        // The modules run the debug firmware: connect to them; a failure is reported in the text.
         let Some(lib) = lib else {
             return Ok(text);
+        };
+        // The modules run the debug firmware: connect to them; a failure is reported in the text.
         match debug::connect(&debug_app, project, lib, link) {
             Ok(_) => Ok(format!("{text}. Отладка подключена")),
             Err(e) => Ok(format!("{text}. Отладка не подключилась: {e}")),
@@ -789,6 +789,7 @@ pub fn run() {
         // A project that no longer opens: start empty, the user picks another.
         let _ = state.open(&path);
     }
+    stats::startup();
     let edit_lock = state.edit_lock();
     tauri::Builder::default()
         .manage(Mutex::new(state))
@@ -799,7 +800,13 @@ pub fn run() {
         .manage(debug::DebugSlot::default())
         .register_uri_scheme_protocol(scheme::SCHEME, scheme::handle)
         .invoke_handler(tauri::generate_handler![
+            netfind::find_boards,
+            netfind::board_ip_usb,
+            stats::telemetry_consent,
+            stats::telemetry_set_consent,
+            stats::telemetry_preview,
             open_web_preview,
+            open_board_page,
             open_project,
             pick_project_file,
             pick_save_project_file,
@@ -826,7 +833,6 @@ pub fn run() {
             panel_palette,
             panel_drop,
             panel_paste,
-    stats::startup();
             panel_layout_edit,
             panel_sheet_edit,
             panel_delete_wire,
@@ -836,13 +842,7 @@ pub fn run() {
             upload,
             pull_project,
             flash_master,
-            netfind::find_boards,
-            netfind::board_ip_usb,
-            stats::telemetry_consent,
-            stats::telemetry_set_consent,
-            stats::telemetry_preview,
             new_project_options,
-            open_board_page,
             create_project,
             sheet_edit,
             library_view,

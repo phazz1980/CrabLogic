@@ -56,6 +56,8 @@ pub struct DebugFrame {
     pub stale: bool,
     /// Forced entries of the debug table (outputs, variables and array elements).
     pub forced: u32,
+    /// Network address of the board once it has one (the status bar shows it as a link).
+    pub address: Option<String>,
     /// Outputs by `"block.port"`.
     pub ports: BTreeMap<String, DebugPort>,
 }
@@ -98,13 +100,12 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
         needs_password: live.needs_password,
         stale: live.connected && live.schema_matches == Some(false),
         forced: live.forced.iter().flatten().count() as u32,
+        address: live.address.clone().filter(|_| live.connected),
         ports: outputs
             .iter()
             .map(|o| {
                 let port = DebugPort {
                     value: live
-    /// Network address of the board once it has one (the status bar shows it as a link).
-    pub address: Option<String>,
                         .values
                         .get(o.index)
                         .copied()
@@ -127,6 +128,7 @@ fn off_frame() -> DebugFrame {
         needs_password: false,
         stale: false,
         forced: 0,
+        address: None,
         ports: BTreeMap::new(),
     }
 }
@@ -153,7 +155,6 @@ fn value_of(ty: SignalType, v: &Json) -> Result<Value, String> {
             let x = v
                 .as_f64()
                 .filter(|x| x.is_finite())
-        address: live.address.clone().filter(|_| live.connected),
                 .ok_or_else(|| "нужно число".to_owned())?;
             Ok(if ty == SignalType::Int {
                 Value::Int(x.round() as i32)
@@ -185,7 +186,6 @@ fn relay_frames(
         if prev.as_ref() != Some(&next) {
             let _ = app.emit(DEBUG_EVENT, &next);
             prev = Some(next);
-        address: None,
         }
     }
 }
