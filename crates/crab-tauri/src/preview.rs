@@ -135,8 +135,13 @@ fn answer(mut stream: TcpStream, reply: &Reply) -> std::io::Result<()> {
 
 /// Opens the address in the system browser.
 pub fn open(url: &str) -> Result<(), String> {
+    // `explorer <url>` sometimes opens a folder on Windows 11; the URL handler always goes to the browser.
     #[cfg(windows)]
-    let mut command = std::process::Command::new("explorer");
+    let mut command = {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("open");
     #[cfg(all(not(windows), not(target_os = "macos")))]
