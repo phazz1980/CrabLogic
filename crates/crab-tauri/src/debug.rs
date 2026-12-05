@@ -301,8 +301,7 @@ fn connect_session(
         drop(session);
         return Err(message);
     }
-    let mut first = frame_of(&live, &outputs);
-    (first.values, first.texts) = crate::watch::values_of(&live, &watch);
+    let first = frame_of(&live, &outputs);
 
     let stop = Arc::new(AtomicBool::new(false));
     let relay = {
