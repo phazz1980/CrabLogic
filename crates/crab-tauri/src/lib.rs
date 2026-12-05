@@ -20,8 +20,6 @@ mod state;
 mod view;
 mod stats;
 mod update;
-mod view;
-mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
