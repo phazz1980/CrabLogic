@@ -8,7 +8,7 @@ use crab_core::library::{BlockDef, Choice, ParamDef, ParamKind};
 use crab_core::pins::{pin_uses, BoardLayout, PinUse};
 
 use crab_core::vars::{VAR_GET, VAR_SET};
-use crab_core::{Block, BlockPos, Library, Link, ParamValue, PortRef, Project, SignalType};
+use crab_core::{Block, BlockPos, Layout, Library, Link, ParamValue, PortRef, Project, SignalType};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -121,6 +121,9 @@ pub struct ViewLink {
     /// `block.port` of the input.
     pub to: String,
     pub ty: SignalType,
+    /// Hand-set x of the vertical segment (`WireRoute::bend`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bend: Option<f32>,
 }
 
 /// Properties of one block for the properties dialog.
@@ -252,6 +255,7 @@ pub fn logic_view(p: &Project, lib: &Library) -> LogicView {
             from: l.from.to_string(),
             to: l.to.to_string(),
             ty: link_type(p, lib, l),
+            bend: p.layout.wires.get(&Layout::wire_key(&l.to)).and_then(|w| w.bend),
         })
         .collect();
     LogicView {

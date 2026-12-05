@@ -50,7 +50,7 @@ import {
 import { neighbour, nextSheet, sheetHasContent, sheetNumbers, swapExtra } from "@crab/shared/logic/sheets";
 import { SHEET_TAB_ATTR, SheetTabs } from "@/logic/SheetTabs";
 import { SimBar } from "@/logic/SimBar";
-import { SimEdge } from "@/logic/SimEdge";
+import { SimEdge, WireBendContext } from "@/logic/SimEdge";
 import { groupSimPorts, sameSimPorts } from "@crab/shared/logic/simFormat";
 import { simFrame, useSimFrame } from "@/logic/simStore";
 import { findFocusBlock, STRUCT_DRAG_TYPE, TAG_DRAG_TYPE, VAR_DRAG_TYPE, type FocusRequest } from "@crab/shared/logic/tags";
@@ -129,7 +129,7 @@ function buildEdges(view: LogicView, sheet: number, selected: Set<string>): Edge
       target: toBlock,
       targetHandle: inHandle(toPort),
       type: "sim",
-      data: { source: link.from },
+      data: { source: link.from, bend: link.bend },
       selected: selected.has(link.to),
       style: { stroke: linkColor(link.ty), strokeWidth: 1.5 },
     } as Edge);
@@ -522,6 +522,32 @@ function CanvasInner({
     void runBatch([["connect", { from: `${c.source}.${from}`, to: `${c.target}.${to}` }]]);
   };
 
+  /** An end of a link dragged to another port: the old link goes, the new one comes. */
+  const onReconnect = (oldEdge: Edge, c: Connection) => {
+    const from = handlePort(c.sourceHandle, "out");
+    const to = handlePort(c.targetHandle, "in");
+    if (!from || !to || !c.source || !c.target) return;
+    const old = { from: `${oldEdge.source}.${handlePort(oldEdge.sourceHandle, "out")}`, to: oldEdge.id };
+    void (async () => {
+      try {
+        await api.runCommand("disconnect", { to: oldEdge.id });
+        try {
+          await api.runCommand("connect", { from: `${c.source}.${from}`, to: `${c.target}.${to}` });
+        } catch (e) {
+          await api.runCommand("connect", old); // the new link is refused: the old one stays
+          throw e;
+        }
+      } catch (e) {
+        setToast(errorText(e));
+      } finally {
+        await onReload();
+      }
+    })();
+  };
+
+  /** The vertical segment of a link was dragged to `x` (null: back to the automatic path). */
+  const onBend = (to: string, x: number | null) => void runBatch([["set_wire_bend", { to, x }]]);
+
   const isValidConnection: IsValidConnection<Edge> = (c) =>
     handlePort(c.sourceHandle, "out") !== null && handlePort(c.targetHandle, "in") !== null;
 
@@ -718,6 +744,7 @@ function CanvasInner({
                       </div>
                     </div>
                   ) : (
+                    <WireBendContext.Provider value={onBend}>
                     <ReactFlow
                       nodes={nodes}
                       edges={edges}
@@ -728,6 +755,7 @@ function CanvasInner({
                       onNodeDrag={onNodeDrag}
                       onNodeDragStop={onNodeDragStop}
                       onConnect={onConnect}
+                      onReconnect={onReconnect}
                       onConnectStart={onConnectStart}
                       onConnectEnd={onConnectEnd}
                       isValidConnection={isValidConnection}
@@ -759,6 +787,7 @@ function CanvasInner({
                       />
                       <Controls showInteractive={false} />
                     </ReactFlow>
+                    </WireBendContext.Provider>
                   )}
 
                   {toast && (

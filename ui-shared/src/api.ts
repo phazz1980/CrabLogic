@@ -359,6 +359,8 @@ export interface ViewLink {
   /** `block.port` of the target input. */
   to: string;
   ty: PortTy;
+  /** Hand-set x of the vertical segment of the wire, sheet px. */
+  bend?: number;
 }
 
 export interface LogicView {

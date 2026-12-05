@@ -1,11 +1,28 @@
-import { BaseEdge, getSmoothStepPath, type Edge, type EdgeProps } from "@xyflow/react";
+import { createContext, useContext, useState } from "react";
+import {
+  BaseEdge,
+  EdgeLabelRenderer,
+  getSmoothStepPath,
+  useReactFlow,
+  type Edge,
+  type EdgeProps,
+} from "@xyflow/react";
 import { simEdgeLook } from "@crab/shared/logic/simFormat";
 import { useSimHz, useSimValue } from "@/logic/simStore";
 
 /** Corner radius of the link bends. */
 export const EDGE_RADIUS = 4;
 
+/** Saves a dragged vertical segment of a link (`null`: automatic path again). */
+export const WireBendContext = createContext<
+  (to: string, x: number | null) => void
+>(() => {});
+
+const GRID = 10;
+
 export interface SimEdgeData extends Record<string, unknown> {
+  /** Hand-set x of the vertical segment, sheet px. */
+  bend?: number;
   /** The source output, `"block.port"`: its simulation value sets the look of the link. */
   source: string;
 }
@@ -28,11 +45,18 @@ export function SimEdge({
   style,
   markerEnd,
   interactionWidth,
+  selected,
   data,
 }: EdgeProps<SimFlowEdge>) {
+  const onBend = useContext(WireBendContext);
+  const { screenToFlowPosition } = useReactFlow();
+  const [drag, setDrag] = useState<number | null>(null);
+  // A link running forward has a vertical segment to drag; a link running back keeps its own route.
+  const forward = targetX > sourceX + 2 * GRID;
+  const bend = drag ?? data?.bend;
   const value = useSimValue(data?.source ?? "");
   const hz = useSimHz(data?.source ?? "");
-  const [path] = getSmoothStepPath({
+  const [path, labelX, labelY] = getSmoothStepPath({
     sourceX,
     sourceY,
     sourcePosition,
@@ -40,17 +64,58 @@ export function SimEdge({
     targetY,
     targetPosition,
     borderRadius: EDGE_RADIUS,
+    centerX: forward ? bend : undefined,
   });
   const look = simEdgeLook(value === undefined ? undefined : { value, hz });
+  const clamp = (x: number) =>
+    Math.min(Math.max(x, sourceX + GRID), targetX - GRID);
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    setDrag(
+      clamp(
+        Math.round(
+          screenToFlowPosition({ x: e.clientX, y: e.clientY }).x / GRID,
+        ) * GRID,
+      ),
+    );
+  };
+  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    e.currentTarget.releasePointerCapture(e.pointerId);
+    if (drag !== null) onBend(id, drag);
+    setDrag(null);
+  };
   return (
-    <BaseEdge
-      id={id}
-      path={path}
-      markerEnd={markerEnd}
-      interactionWidth={interactionWidth}
-      // A fast bool runs as a moving dash: at ~30 frames a second its flips would look like stutter.
-      className={look.flow ? "sim-edge-flow" : undefined}
-      style={{ ...style, strokeWidth: look.width, opacity: look.opacity }}
-    />
+    <>
+      <BaseEdge
+        id={id}
+        path={path}
+        markerEnd={markerEnd}
+        interactionWidth={interactionWidth}
+        // A fast bool runs as a moving dash: at ~30 frames a second its flips would look like stutter.
+        className={look.flow ? "sim-edge-flow" : undefined}
+        style={{ ...style, strokeWidth: look.width, opacity: look.opacity }}
+      />
+      {forward && (selected || drag !== null) && (
+        <EdgeLabelRenderer>
+          <div
+            title="Потяните, чтобы сдвинуть линию; двойной щелчок — вернуть путь"
+            className="nodrag nopan absolute size-3 cursor-ew-resize rounded-sm border border-primary bg-background"
+            style={{
+              transform: `translate(-50%, -50%) translate(${drag ?? labelX}px, ${labelY}px)`,
+              pointerEvents: "all",
+            }}
+            onPointerDown={startDrag}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onDoubleClick={() => data?.bend !== undefined && onBend(id, null)}
+          />
+        </EdgeLabelRenderer>
+      )}
+    </>
   );
 }

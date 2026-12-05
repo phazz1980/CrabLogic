@@ -169,6 +169,11 @@ pub fn tools() -> Vec<Tool> {
             input_schema: json!({"type": "object", "properties": {"to": port}, "required": ["to"]}),
         },
         Tool {
+            name: "set_wire_bend",
+            description: "Сдвинуть вертикальный участок связи, ведущей во вход, на x листа (только вид; null возвращает автоматический путь).",
+            input_schema: json!({"type": "object", "properties": {"to": port, "x": {"type": ["number", "null"]}}, "required": ["to"]}),
+        },
+        Tool {
             name: "set_input_const",
             description: "Поставить на вход константу вместо связи (связь во вход убирается) или убрать константу (value = null). Тип значения — как у входа: true/false, целое, число, строка.",
             input_schema: json!({"type": "object", "properties": {
@@ -575,6 +580,18 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 } else {
                     Err(format!("во вход {to} ничего не подано"))
                 }
+            })?;
+            Ok(ok(ctx, &lib))
+        }
+        "set_wire_bend" => {
+            let to = port("to")?;
+            let x = args.get("x").and_then(Value::as_f64).map(|x| x as f32);
+            if !ctx.project().logic.links.iter().any(|l| l.to == to) {
+                return Err(format!("во вход {to} ничего не подано"));
+            }
+            ctx.edit(&mut |p| {
+                p.set_wire_bend(&to, x);
+                Ok(())
             })?;
             Ok(ok(ctx, &lib))
         }
