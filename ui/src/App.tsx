@@ -15,9 +15,9 @@ import { ProjectPanel } from "@/components/ProjectPanel";
 import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import { SidePanel } from "@/components/SidePanel";
 import { StatusBar, type StatusMessage } from "@/components/StatusBar";
+import { TelemetryConsentDialog } from "@/components/TelemetryConsentDialog";
 import { Toast } from "@/components/Toast";
 import { WebFrame } from "@/components/WebFrame";
-import { TelemetryConsentDialog } from "@/components/TelemetryConsentDialog";
 import type { SimSetFn } from "@/logic/simContext";
 import { setSimFrame } from "@/logic/simStore";
 import { debugToSimFrame } from "@crab/shared/debugFrame";
@@ -237,6 +237,7 @@ export default function App() {
       needs_password: frame.needs_password,
       stale: frame.stale,
       forced: frame.forced,
+      address: frame.address,
     };
     if (frame.connected) setSimFrame(debugToSimFrame(frame));
     else if (debugOnRef.current) setSimFrame(null);
@@ -246,7 +247,6 @@ export default function App() {
     setDebugInfo((prev) => (prev && JSON.stringify(prev) === JSON.stringify(info) ? prev : info));
   }, [showInfo]);
 
-      address: frame.address,
   /** Disconnects from the board, whether or not the backend could close the link cleanly. */
   const stopDebug = useCallback(async () => {
     try {
@@ -828,6 +828,7 @@ export default function App() {
         <NewProjectDialog onClose={() => setNewProjectVisible(false)} onCreated={onProjectCreated} />
       )}
       {helpPage !== null && <HelpDialog page={helpPage} onClose={() => setHelpPage(null)} />}
+      <TelemetryConsentDialog />
 
       {settingsTab && (
         <SettingsDialog
@@ -861,4 +862,3 @@ export default function App() {
     </div>
   );
 }
-      <TelemetryConsentDialog />

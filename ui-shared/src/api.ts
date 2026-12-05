@@ -1448,6 +1448,8 @@ export interface DebugFrame {
   stale: boolean;
   /** How many ports are forced now. */
   forced: number;
+  /** Network address of the board, once it has one; null while it has none. */
+  address: string | null;
   /** Live values keyed `block.port`. */
   ports: Record<string, DebugPort>;
 }
@@ -1463,6 +1465,7 @@ export function debugConnect(link: string | null): Promise<DebugFrame> {
       needs_password: false,
       stale: false,
       forced: 0,
+      address: null,
       ports: {},
     });
   }
@@ -1489,8 +1492,6 @@ export function debugRelease(port: string | null): Promise<void> {
 /** Subscribes to the `debug` events; the result unsubscribes. */
 export function onDebug(cb: (frame: DebugFrame) => void): () => void {
   if (!isTauri()) return () => {};
-  /** Network address of the board, once it has one; null while it has none. */
-  address: string | null;
   const unlisten = listen<DebugFrame>("debug", (e) => cb(e.payload));
   return () => {
     void unlisten.then((stop) => stop());
@@ -1509,7 +1510,6 @@ export function onProjectChanged(cb: () => void): () => void {
 // ---- port monitor ----
 
 export interface MonitorEvent {
-      address: null,
   connected: boolean;
   status: string;
   lines: string[];
@@ -1593,6 +1593,25 @@ let mockProjectSettings: ProjectSettings = {
   period_ms: 10,
 };
 
+/** Consent to anonymous statistics: "unknown" until the user answers. */
+export type TelemetryConsent = "unknown" | "yes" | "no";
+
+export function telemetryConsent(): Promise<TelemetryConsent> {
+  if (!isTauri()) return mockCall("no");
+  return invoke<TelemetryConsent>("telemetry_consent");
+}
+
+export function telemetrySetConsent(yes: boolean): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("telemetry_set_consent", { yes });
+}
+
+/** What would be sent, as JSON. */
+export function telemetryPreview(): Promise<unknown> {
+  if (!isTauri()) return mockCall({});
+  return invoke<unknown>("telemetry_preview");
+}
+
 export function editorSettings(): Promise<EditorSettings> {
   if (!isTauri()) return mockCall({ ...mockEditorSettings });
   return invoke<EditorSettings>("editor_settings");
@@ -1649,25 +1668,6 @@ export function saveProjectSettings(settings: ProjectSettings): Promise<Status> 
   }
   return invoke<Status>("save_project_settings", { settings });
 }
-/** Consent to anonymous statistics: "unknown" until the user answers. */
-export type TelemetryConsent = "unknown" | "yes" | "no";
-
-export function telemetryConsent(): Promise<TelemetryConsent> {
-  if (!isTauri()) return mockCall("no");
-  return invoke<TelemetryConsent>("telemetry_consent");
-}
-
-export function telemetrySetConsent(yes: boolean): Promise<void> {
-  if (!isTauri()) return mockCall(undefined);
-  return invoke<void>("telemetry_set_consent", { yes });
-}
-
-/** What would be sent, as JSON. */
-export function telemetryPreview(): Promise<unknown> {
-  if (!isTauri()) return mockCall({});
-  return invoke<unknown>("telemetry_preview");
-}
-
 
 export function logicCopy(ids: string[]): Promise<string> {
   if (!isTauri()) return mockCall(JSON.stringify({ ids }));
