@@ -245,6 +245,7 @@ export default function App() {
     setDebugInfo((prev) => (prev && JSON.stringify(prev) === JSON.stringify(info) ? prev : info));
   }, [showInfo]);
 
+      address: frame.address,
   /** Disconnects from the board, whether or not the backend could close the link cleanly. */
   const stopDebug = useCallback(async () => {
     try {
@@ -796,7 +797,7 @@ export default function App() {
         busy={busy}
       />
 
-      <StatusBar status={status} message={message} job={job} />
+      <StatusBar status={status} message={message} job={job} boardAddress={debugInfo?.address ?? null} onBoardAddress={(ip) => api.openBoardPage(ip).catch(showError)} />
 
       {toast && <Toast text={toast.text} onClose={closeToast} />}
 

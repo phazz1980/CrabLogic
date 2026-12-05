@@ -584,6 +584,15 @@ export function openWebPreview(): Promise<string> {
   return invoke<string>("open_web_preview");
 }
 
+/** Opens the web page of the board (`http://<ip>/`) in the system browser. */
+export function openBoardPage(ip: string): Promise<void> {
+  if (!isTauri()) {
+    window.open(`http://${ip}/`, "_blank");
+    return mockCall(undefined);
+  }
+  return invoke<void>("open_board_page", { ip });
+}
+
 export function status(): Promise<Status> {
   if (!isTauri()) return mockCall(mockStatus);
   return invoke<Status>("status");
@@ -1478,6 +1487,8 @@ export function debugRelease(port: string | null): Promise<void> {
 /** Subscribes to the `debug` events; the result unsubscribes. */
 export function onDebug(cb: (frame: DebugFrame) => void): () => void {
   if (!isTauri()) return () => {};
+  /** Network address of the board, once it has one; null while it has none. */
+  address: string | null;
   const unlisten = listen<DebugFrame>("debug", (e) => cb(e.payload));
   return () => {
     void unlisten.then((stop) => stop());
@@ -1496,6 +1507,7 @@ export function onProjectChanged(cb: () => void): () => void {
 // ---- port monitor ----
 
 export interface MonitorEvent {
+      address: null,
   connected: boolean;
   status: string;
   lines: string[];

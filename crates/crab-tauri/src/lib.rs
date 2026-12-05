@@ -53,6 +53,17 @@ fn open_web_preview(app: tauri::AppHandle) -> Result<String, String> {
 #[tauri::command]
 fn open_project(handle: AppHandle, state: Shared<'_>, path: String) -> Result<Status, String> {
     release_board(&handle)?;
+/// Opens the web page of the board (`http://<ip>/`) in the system browser. Only an IPv4 address is
+/// accepted, so the command cannot be used to open anything else.
+#[tauri::command]
+fn open_board_page(ip: String) -> Result<(), String> {
+    let ip: std::net::Ipv4Addr = ip
+        .trim()
+        .parse()
+        .map_err(|_| "неверный адрес платы".to_owned())?;
+    preview::open(&format!("http://{ip}/"))
+}
+
     let mut app = lock(&state)?;
     app.open(&PathBuf::from(path))?;
     remember(&app);
@@ -832,6 +843,7 @@ pub fn run() {
             help_page,
             pick_wamrc_file,
             register_file_assoc,
+            open_board_page,
             is_fullscreen,
             toggle_fullscreen,
             project_settings,

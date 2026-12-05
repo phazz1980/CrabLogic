@@ -12,6 +12,7 @@ const frame: DebugFrame = {
   ports: {
     "pump.run": { value: true, forced: true },
     "tank.level": { value: 42, forced: false },
+  address: null,
     "label.text": { value: "ok", forced: false },
     "bad.obj": { value: { a: 1 }, forced: false },
   },

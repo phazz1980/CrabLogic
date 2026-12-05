@@ -103,6 +103,8 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
             .map(|o| {
                 let port = DebugPort {
                     value: live
+    /// Network address of the board once it has one (the status bar shows it as a link).
+    pub address: Option<String>,
                         .values
                         .get(o.index)
                         .copied()
@@ -153,6 +155,7 @@ fn value_of(ty: SignalType, v: &Json) -> Result<Value, String> {
                 .filter(|x| x.is_finite())
                 .ok_or_else(|| "нужно число".to_owned())?;
             Ok(if ty == SignalType::Int {
+        address: live.address.clone().filter(|_| live.connected),
                 Value::Int(x.round() as i32)
             } else {
                 Value::Float(x as f32)
@@ -183,6 +186,7 @@ fn relay_frames(
             let _ = app.emit(DEBUG_EVENT, &next);
             prev = Some(next);
         }
+        address: None,
     }
 }
 

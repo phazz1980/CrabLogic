@@ -12,10 +12,13 @@ export interface StatusBarProps {
   message: StatusMessage | null;
   /** The last job (upload or flash): a spinner while it runs, its result at the end. */
   job: JobEvent | null;
+  /** Network address of the connected board; shown as a link to its web page. */
+  boardAddress?: string | null;
+  onBoardAddress?: (ip: string) => void;
 }
 
 /** Bottom status bar matching egui: project name, blocks count, errors count, active job and version. */
-export function StatusBar({ status, message, job }: StatusBarProps) {
+export function StatusBar({ status, message, job, boardAddress, onBoardAddress }: StatusBarProps) {
   return (
     <footer className="flex h-6 shrink-0 items-center gap-3 border-t border-border bg-card px-3 text-xs text-card-foreground">
       <span className="min-w-0 max-w-[35%] truncate text-muted-foreground" title={status?.path ?? ""}>
@@ -32,6 +35,19 @@ export function StatusBar({ status, message, job }: StatusBarProps) {
         <>
           <span className="h-3.5 w-px shrink-0 bg-border" />
           <span className="shrink-0 font-medium text-destructive">{`Ошибок в схеме: ${status.errors_count}`}</span>
+        </>
+      )}
+      {boardAddress && (
+        <>
+          <span className="h-3.5 w-px shrink-0 bg-border" />
+          <button
+            type="button"
+            className="shrink-0 text-primary underline-offset-2 hover:underline"
+            title="Адрес платы в сети. Щелчок открывает её страницу в браузере"
+            onClick={() => onBoardAddress?.(boardAddress)}
+          >
+            {`Плата: ${boardAddress}`}
+          </button>
         </>
       )}
       {job && (
