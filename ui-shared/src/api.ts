@@ -510,6 +510,30 @@ export function pickSaveProjectFile(): Promise<string | null> {
   return invoke<string | null>("pick_save_project_file");
 }
 
+/** A board found in the network; `only_port` — only TCP 4040 answered, nothing else is known. */
+export interface FoundBoard {
+  ip: string;
+  id: string;
+  chip: string;
+  master: string;
+  hash: string | null;
+  has_key: boolean;
+  name: string;
+  only_port: boolean;
+}
+
+/** Searches the network for boards (about 4 s); `hostsFirst` are addresses to try first. */
+export function findBoards(hostsFirst: string[]): Promise<FoundBoard[]> {
+  if (!isTauri()) return mockCall([]);
+  return invoke<FoundBoard[]>("find_boards", { hostsFirst });
+}
+
+/** Network address the board on `port` reports over USB; null when it is not on a network. */
+export function boardIpUsb(port: string): Promise<string | null> {
+  if (!isTauri()) return mockCall(null);
+  return invoke<string | null>("board_ip_usb", { port });
+}
+
 /**
  * Reads the copy of the project stored on the board into `output` (`link`: port name, `tcp:host`, IP or null).
  * Rejects with the Russian error text; see `needsPassword` for the password case.

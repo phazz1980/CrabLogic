@@ -257,6 +257,33 @@ pub fn collect_from_port(name: &str) -> BoardDump {
     }
 }
 
+/// The `ip=a.b.c.d` value of the master's `info` answer; garbage and bad octets give `None`.
+pub fn parse_info_ip(lines: &[String]) -> Option<std::net::Ipv4Addr> {
+    lines
+        .iter()
+        .flat_map(|l| l.split_whitespace())
+        .find_map(|w| w.strip_prefix("ip=")?.parse().ok())
+}
+
+/// Asks the board on an open port for its network address; `None` if it has none. The master prints
+/// `ip=` in the answer to `list` (not `info`).
+pub fn ip_from_port<P: Read + Write>(port: &mut P) -> Result<Option<std::net::Ipv4Addr>, String> {
+    ask(port, "list", "end", Duration::from_secs(3)).map(|lines| parse_info_ip(&lines))
+}
+
+/// Opens the master's port (without resetting the board) and reads its network address.
+#[cfg(feature = "serial")]
+pub fn ip_over_usb(port_name: &str) -> Result<Option<std::net::Ipv4Addr>, String> {
+    let mut port = serialport::new(port_name, 115_200)
+        .timeout(Duration::from_millis(50))
+        .open()
+        .map_err(|e| format!("порт {port_name} не открыт: {e}"))?;
+    // Release DTR/RTS so opening the port does not reset the board.
+    let _ = port.write_data_terminal_ready(false);
+    let _ = port.write_request_to_send(false);
+    ip_from_port(&mut port)
+}
+
 /// Erases the crash dump on the board (`core erase`).
 pub fn erase_core<P: Read + Write>(port: &mut P) -> Result<(), String> {
     ask(port, "core erase", "ok", Duration::from_secs(5)).map(|_| ())
@@ -407,5 +434,42 @@ mod tests {
     #[test]
     fn crc_check_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn info_ip_is_parsed_and_garbage_rejected() {
+        let l = |s: &str| vec![s.to_owned()];
+        let ip = Some(std::net::Ipv4Addr::new(192, 168, 1, 130));
+        assert_eq!(parse_info_ip(&l("ip=192.168.1.130")), ip);
+        assert_eq!(parse_info_ip(&l("net=wifi ip=192.168.1.130 rssi=-60")), ip);
+        assert_eq!(parse_info_ip(&l("ip=300.1.1.1")), None);
+        assert_eq!(parse_info_ip(&l("ip=1.2.3")), None);
+        assert_eq!(parse_info_ip(&l("ip=")), None);
+        assert_eq!(parse_info_ip(&l("zip=1.2.3.4")), None);
+        assert_eq!(parse_info_ip(&[]), None);
+    }
+
+    #[test]
+    fn ip_from_port_reads_list_answer() {
+        let mut port = Fake::default();
+        port.on(
+            "list",
+            "master=crab-master-rs 2.0.0
+ip=192.168.1.130
+end
+",
+        );
+        assert_eq!(
+            ip_from_port(&mut port),
+            Ok(Some(std::net::Ipv4Addr::new(192, 168, 1, 130)))
+        );
+        let mut port = Fake::default();
+        port.on(
+            "list",
+            "master=crab-master-rs 2.0.0
+end
+",
+        );
+        assert_eq!(ip_from_port(&mut port), Ok(None));
     }
 }

@@ -14,7 +14,7 @@ use crate::i18n::tr;
 /// Command port of the board. An address on this port is written without the port.
 const COMMAND_PORT: u16 = 4040;
 /// How long the search listens for replies.
-const SEARCH_TIME: Duration = Duration::from_millis(1500);
+const SEARCH_TIME: Duration = Duration::from_millis(4000);
 
 /// State of the search shown in the network window.
 #[derive(Default)]
@@ -75,7 +75,9 @@ pub fn host_text(ip: Ipv4Addr, port: u16) -> String {
 
 /// One row of the list without the key state: `ip · id · chip · мастер версия · name`.
 pub fn row_text(found: &Found) -> String {
-    let b = &found.board;
+    let Some(b) = &found.board else {
+        return format!("{} · {}", found.ip, tr("порт 4040 открыт"));
+    };
     let mut parts = vec![
         found.ip.to_string(),
         b.id.clone(),
@@ -126,9 +128,9 @@ pub fn section(ui: &mut egui::Ui, state: &mut NetFind, host: &mut String) {
     for f in found {
         ui.horizontal(|ui| {
             if ui.selectable_label(false, row_text(f)).clicked() {
-                *host = host_text(f.ip, f.board.port);
+                *host = host_text(f.ip, f.board.as_ref().map_or(4040, |b| b.port));
             }
-            if !f.board.has_key {
+            if f.board.as_ref().is_some_and(|b| !b.has_key) {
                 ui.colored_label(ui.visuals().warn_fg_color, tr("ключа нет"))
                     .on_hover_text(tr(
                         "На плате нет ключа для сети: её видно, но войти по сети нельзя. Запишите ключ по USB (Проект → Записать ключ для заливки по сети)",
@@ -146,7 +148,7 @@ mod tests {
     fn found(name: &str, port: u16) -> Found {
         Found {
             ip: Ipv4Addr::new(192, 168, 1, 50),
-            board: Board {
+            board: Some(Board {
                 id: "a1b2c3d4e5f6".into(),
                 chip: "esp32".into(),
                 master: "2.0.1".into(),
@@ -154,7 +156,7 @@ mod tests {
                 has_key: true,
                 port,
                 name: name.into(),
-            },
+            }),
         }
     }
 

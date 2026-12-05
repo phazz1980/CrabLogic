@@ -104,10 +104,18 @@ enum Command {
         #[arg(long)]
         allow_stop: bool,
     },
-    /// Найти платы CrabLogic в локальной сети (ответ платы на широковещательный запрос)
+    /// Найти платы CrabLogic в сети: широковещание, перебор подсети, запомненный адрес проекта
     Find {
+        /// Файл проекта .crab: его `[board] host` проверяется первым
+        project: Option<PathBuf>,
+        /// Взять адрес платы по USB (порт, например COM5) и выйти
+        #[arg(long)]
+        usb: Option<String>,
+        /// Не перебирать адреса подсети (только широковещание и адрес проекта)
+        #[arg(long)]
+        no_sweep: bool,
         /// Сколько ждать ответов, миллисекунд
-        #[arg(long, default_value_t = 1500)]
+        #[arg(long, default_value_t = 4000)]
         timeout_ms: u64,
     },
     /// Записать на плату по USB ключ для заливки по сети (из пароля проекта) или убрать его
@@ -348,7 +356,12 @@ pub(crate) fn run() -> ExitCode {
             port,
             remove,
         } => net::run_netkey(&project, port, remove),
-        Command::Find { timeout_ms } => net::run_find(timeout_ms),
+        Command::Find {
+            project,
+            usb,
+            no_sweep,
+            timeout_ms,
+        } => net::run_find(project.as_deref(), usb, no_sweep, timeout_ms),
         Command::UploadWasm {
             file,
             name,

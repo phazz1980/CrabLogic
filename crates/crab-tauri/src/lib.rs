@@ -8,6 +8,7 @@ mod jobs;
 mod libview;
 mod monitor;
 mod network;
+mod netfind;
 mod newproject;
 mod panel;
 mod preview;

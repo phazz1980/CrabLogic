@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Cpu } from "lucide-react";
 import * as api from "@crab/shared/api";
 import type { NewProjectOptions, ProjectExists, Status } from "@crab/shared/api";
+import { FindBoardPanel } from "@/components/FindBoardPanel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
@@ -380,6 +381,9 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
                     className={FIELD_CLASS}
                   />
                 </Field>
+                <div className="col-span-2">
+                  <FindBoardPanel host={form.host} onPick={(host) => update({ host })} />
+                </div>
               </div>
             )}
           </div>

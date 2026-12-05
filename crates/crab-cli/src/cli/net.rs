@@ -6,16 +6,58 @@ use crab_core::Project;
 use super::common::{EXIT_BUILD_FAILED, EXIT_LOAD_FAILED};
 use super::link::open_master_port;
 
-/// `find`: prints the CrabLogic boards that answer the search in the local network.
-pub(crate) fn run_find(timeout_ms: u64) -> ExitCode {
-    let found = crab_debug::find::find_boards(std::time::Duration::from_millis(timeout_ms));
+/// `[board] host` (`192.168.1.5` or `192.168.1.5:4040`) as an address; other text gives `None`.
+fn host_ip(host: &str) -> Option<std::net::Ipv4Addr> {
+    host.trim().split(':').next()?.parse().ok()
+}
+
+/// `find`: prints the CrabLogic boards found in the local network, or with `--usb` the address
+/// the board reports over USB.
+pub(crate) fn run_find(
+    project: Option<&Path>,
+    usb: Option<String>,
+    no_sweep: bool,
+    timeout_ms: u64,
+) -> ExitCode {
+    if let Some(port) = usb {
+        return match crab_debug::board_report::ip_over_usb(&port) {
+            Ok(Some(ip)) => {
+                println!("{ip}  (по USB, {port})");
+                ExitCode::SUCCESS
+            }
+            Ok(None) => {
+                eprintln!("плата не сообщила адрес: не подключена к сети");
+                ExitCode::FAILURE
+            }
+            Err(message) => {
+                eprintln!("ошибка: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let mut remembered = Vec::new();
+    if let Some(dir) = project {
+        match Project::load(dir) {
+            Ok(p) => remembered.extend(p.config.board.host.as_deref().and_then(host_ip)),
+            Err(e) => {
+                eprintln!("ошибка: {e}");
+                return ExitCode::from(EXIT_LOAD_FAILED);
+            }
+        }
+    }
+    let found = crab_debug::find::find_levels(
+        std::time::Duration::from_millis(timeout_ms),
+        &remembered,
+        !no_sweep,
+    );
     if found.is_empty() {
         eprintln!("платы не найдены.");
         eprintln!("  Проверьте, что плата подключена к той же сети (Wi-Fi или Ethernet).");
         eprintln!(
             "  Брандмауэр Windows может блокировать ответы: разрешите crablogic в частной сети."
         );
-        eprintln!("  Широковещание не проходит через другую подсеть и VLAN: тогда введите адрес вручную (--host).");
+        eprintln!("  Другая подсеть и VLAN: введите адрес вручную (--host).");
+        eprintln!("  Найти по USB: crablogic find --usb COM5");
         return ExitCode::FAILURE;
     }
     for f in &found {
@@ -26,7 +68,9 @@ pub(crate) fn run_find(timeout_ms: u64) -> ExitCode {
 
 /// One line of `find`: address, id, chip, master version, hash, key state and name.
 fn find_line(f: &crab_debug::find::Found) -> String {
-    let b = &f.board;
+    let Some(b) = &f.board else {
+        return format!("{}  порт 4040 открыт (плата не ответила на поиск)", f.ip);
+    };
     let hash = b.hash.as_deref().unwrap_or("-");
     let key = if b.has_key {
         "ключ есть"
@@ -81,4 +125,17 @@ pub(crate) fn run_netkey(project_dir: &Path, port: Option<String>, remove: bool)
         );
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    #[test]
+    fn host_ip_accepts_port_and_rejects_names() {
+        let ip = Some(std::net::Ipv4Addr::new(192, 168, 1, 5));
+        assert_eq!(host_ip("192.168.1.5"), ip);
+        assert_eq!(host_ip(" 192.168.1.5:4040 "), ip);
+        assert_eq!(host_ip("board.local"), None);
+    }
 }
