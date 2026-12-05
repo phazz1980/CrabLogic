@@ -492,10 +492,10 @@ export function SettingsDialog({
 
                   <div className="flex justify-end gap-2 pt-1">
                     <Button type="button" variant="outline" onClick={onClose}>
-                      Закрыть
+                      Отмена
                     </Button>
                     <Button type="button" disabled={projectBusy} onClick={() => void saveProject()}>
-                      Применить
+                      Сохранить
                     </Button>
                   </div>
                 </>
@@ -599,10 +599,10 @@ export function SettingsDialog({
 
                   <div className="flex justify-end gap-2 pt-1">
                     <Button type="button" variant="outline" onClick={onClose}>
-                      Закрыть
+                      Отмена
                     </Button>
                     <Button type="button" disabled={projectBusy} onClick={() => void saveProject()}>
-                      Применить
+                      Сохранить
                     </Button>
                   </div>
                 </>

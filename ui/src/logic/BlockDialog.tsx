@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as api from "@crab/shared/api";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
@@ -15,10 +15,13 @@ export interface BlockDialogProps {
 
 /**
  * Settings window of a block (double click on the canvas, «Свойства…» in the tree): parameters on
- * the left, the block's help on the right, as in the egui editor; edits apply at once.
+ * the left, the block's help on the right, as in the egui editor; edits apply at once, «Отмена»
+ * puts the opening values back, «Сохранить» just closes.
  */
 export function BlockDialog({ blockId, revision, onEdited, onError, onClose }: BlockDialogProps) {
   const [docs, setDocs] = useState<string | null>(null);
+  // Values at opening: «Отмена» puts them back (the edits themselves apply at once).
+  const initial = useRef<Record<string, unknown> | null>(null);
 
   // The help belongs to the block type, so it is read once per block.
   useEffect(() => {
@@ -26,7 +29,9 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose }: B
     setDocs(null);
     api.blockInfo(blockId).then(
       (info) => {
-        if (!cancelled) setDocs(info.docs ?? null);
+        if (cancelled) return;
+        initial.current ??= Object.fromEntries(info.params.map((p) => [p.name, p.value]));
+        setDocs(info.docs ?? null);
       },
       () => {
         // The parameters column reports the error; the help just stays empty.
@@ -36,6 +41,25 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose }: B
       cancelled = true;
     };
   }, [blockId]);
+
+  const cancel = async () => {
+    try {
+      const was = initial.current;
+      if (was) {
+        const now = await api.blockInfo(blockId);
+        const changed = Object.fromEntries(
+          now.params.filter((p) => p.name in was && JSON.stringify(p.value) !== JSON.stringify(was[p.name])).map((p) => [p.name, was[p.name]]),
+        );
+        if (Object.keys(changed).length > 0) {
+          await api.runCommand("set_params", { id: blockId, params: changed });
+          await onEdited();
+        }
+      }
+    } catch (e) {
+      onError(e);
+    }
+    onClose();
+  };
 
   return (
     <div
@@ -71,9 +95,12 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose }: B
             </section>
           )}
         </CardContent>
-        <div className="flex justify-end px-4 pb-3">
+        <div className="flex justify-end gap-2 px-4 pb-3">
+          <Button type="button" size="sm" variant="outline" onClick={() => void cancel()}>
+            Отмена
+          </Button>
           <Button type="button" size="sm" autoFocus onClick={onClose}>
-            Закрыть
+            Сохранить
           </Button>
         </div>
       </Card>

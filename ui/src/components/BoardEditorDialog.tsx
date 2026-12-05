@@ -650,7 +650,7 @@ export function BoardEditorDialog({ boardId, onClose, onSaved, onDeleted }: Boar
                     Сохранить
                   </Button>
                   <Button type="button" variant="ghost" onClick={onClose}>
-                    Закрыть
+                    Отмена
                   </Button>
 
                   <div ref={basedRef} className="relative">
