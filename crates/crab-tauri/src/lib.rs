@@ -51,9 +51,6 @@ fn open_web_preview(app: tauri::AppHandle) -> Result<String, String> {
     Ok(url)
 }
 
-#[tauri::command]
-fn open_project(handle: AppHandle, state: Shared<'_>, path: String) -> Result<Status, String> {
-    release_board(&handle)?;
 /// Opens the web page of the board (`http://<ip>/`) in the system browser. Only an IPv4 address is
 /// accepted, so the command cannot be used to open anything else.
 #[tauri::command]
@@ -67,6 +64,9 @@ fn open_board_page(ip: String) -> Result<(), String> {
 
     let mut app = lock(&state)?;
     app.open(&PathBuf::from(path))?;
+#[tauri::command]
+fn open_project(handle: AppHandle, state: Shared<'_>, path: String) -> Result<Status, String> {
+    release_board(&handle)?;
     remember(&app);
     Ok(app.status())
 }
@@ -388,12 +388,12 @@ fn upload(
     let debug_app = app.clone();
     jobs::spawn(app, Kind::Upload, guard, move |_progress| {
         let text = crab_ai::upload_project(&project, port, debug)?;
-        let Some(lib) = lib else {
-            return Ok(text);
         stats::board(&project);
         stats::features(&project, debug, false, false);
         };
         // The modules run the debug firmware: connect to them; a failure is reported in the text.
+        let Some(lib) = lib else {
+            return Ok(text);
         match debug::connect(&debug_app, project, lib, link) {
             Ok(_) => Ok(format!("{text}. Отладка подключена")),
             Err(e) => Ok(format!("{text}. Отладка не подключилась: {e}")),
@@ -836,12 +836,13 @@ pub fn run() {
             upload,
             pull_project,
             flash_master,
-            new_project_options,
             netfind::find_boards,
             netfind::board_ip_usb,
             stats::telemetry_consent,
             stats::telemetry_set_consent,
             stats::telemetry_preview,
+            new_project_options,
+            open_board_page,
             create_project,
             sheet_edit,
             library_view,
@@ -858,7 +859,6 @@ pub fn run() {
             help_page,
             pick_wamrc_file,
             register_file_assoc,
-            open_board_page,
             is_fullscreen,
             toggle_fullscreen,
             project_settings,

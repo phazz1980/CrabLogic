@@ -153,9 +153,9 @@ fn value_of(ty: SignalType, v: &Json) -> Result<Value, String> {
             let x = v
                 .as_f64()
                 .filter(|x| x.is_finite())
+        address: live.address.clone().filter(|_| live.connected),
                 .ok_or_else(|| "нужно число".to_owned())?;
             Ok(if ty == SignalType::Int {
-        address: live.address.clone().filter(|_| live.connected),
                 Value::Int(x.round() as i32)
             } else {
                 Value::Float(x as f32)
@@ -185,8 +185,8 @@ fn relay_frames(
         if prev.as_ref() != Some(&next) {
             let _ = app.emit(DEBUG_EVENT, &next);
             prev = Some(next);
-        }
         address: None,
+        }
     }
 }
 
