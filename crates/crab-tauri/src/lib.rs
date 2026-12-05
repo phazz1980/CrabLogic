@@ -62,11 +62,11 @@ fn open_board_page(ip: String) -> Result<(), String> {
     preview::open(&format!("http://{ip}/"))
 }
 
-    let mut app = lock(&state)?;
-    app.open(&PathBuf::from(path))?;
 #[tauri::command]
 fn open_project(handle: AppHandle, state: Shared<'_>, path: String) -> Result<Status, String> {
     release_board(&handle)?;
+    let mut app = lock(&state)?;
+    app.open(&PathBuf::from(path))?;
     remember(&app);
     Ok(app.status())
 }
