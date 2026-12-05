@@ -108,6 +108,8 @@ export function SimEdge({
             style={{
               transform: `translate(-50%, -50%) translate(${drag ?? labelX}px, ${labelY}px)`,
               pointerEvents: "all",
+              // Above the edge layer, or a click lands on the link and not on the handle.
+              zIndex: 1000,
             }}
             onPointerDown={startDrag}
             onPointerMove={moveDrag}
