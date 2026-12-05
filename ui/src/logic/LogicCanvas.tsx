@@ -36,6 +36,7 @@ import { blockMenu, linkMenu, portMenu, type CanvasMenuEntry } from "@crab/share
 import { ConstDialog } from "@/logic/ConstDialog";
 import { PortMenuContext, type PortMenuFn } from "@/logic/portMenuContext";
 import { SimSetContext, type SimSetFn } from "@/logic/simContext";
+import { WidgetPicker } from "@/logic/WidgetPicker";
 import { handlePort, inHandle, LIBRARY_DRAG_TYPE, linkColor, outHandle, snapToGrid } from "@crab/shared/logic/ports";
 import { LinkSheetDialog } from "@/logic/LinkSheetDialog";
 import { SheetDialog, type SheetDialogValues } from "@/logic/SheetDialog";
@@ -198,6 +199,7 @@ function CanvasInner({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   /** The open right-click menu and the input whose constant is being typed. */
+  const [pick, setPick] = useState<{ list: api.WidgetChoice[]; sheet: number; x: number; y: number } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [constFor, setConstFor] = useState<{ block: string; port: ViewPort } | null>(null);
   /** The port whose link to another sheet is being chosen. */
@@ -697,6 +699,18 @@ function CanvasInner({
         .dataEdit({ action: "add_struct_block", kind: "struct_unpack", name: structure, sheet, x, y })
         .catch((err: unknown) => setToast(errorText(err)))
         .finally(() => void onReload());
+    } else if (kind === "widget_web" || kind === "widget_screen") {
+      // The card shows a widget created in the constructor: nested lists by page or screen.
+      void api
+        .widgetChoices(kind === "widget_screen")
+        .then((list) => {
+          if (list.length === 0) {
+            setToast("Нет виджетов: создайте виджет в конструкторе страницы или экрана.");
+            return;
+          }
+          setPick({ list, sheet, x, y });
+        })
+        .catch((err: unknown) => setToast(errorText(err)));
     } else if (kind) {
       void runBatch([["add_block", { type: kind, sheet, x, y }]]);
     } else if (tag) {
@@ -801,6 +815,16 @@ function CanvasInner({
                 </div>
               </div>
 
+              {pick && (
+                <WidgetPicker
+                  widgets={pick.list}
+                  onClose={() => setPick(null)}
+                  onPick={(id) => {
+                    void runBatch([["place_on_sheet", { id, sheet: pick.sheet, x: pick.x, y: pick.y }]]);
+                    setPick(null);
+                  }}
+                />
+              )}
               {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
               {sheetDialog !== null && (
                 <SheetDialog

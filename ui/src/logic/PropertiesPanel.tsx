@@ -370,6 +370,18 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
     await onEdited();
   };
 
+  /** A widget card: shows another widget instead; links to ports it lacks go away. */
+  const swapWidget = async (withId: string) => {
+    if (!info) return;
+    try {
+      const r = (await api.runCommand("swap_widget", { id: info.id, with: withId })) as { removed_links?: number };
+      if (r?.removed_links) onError(`Снято связей с портами, которых нет у выбранного виджета: ${r.removed_links}`);
+    } catch (e) {
+      onError(e);
+    }
+    await onEdited();
+  };
+
   if (!blockId) {
     return <Hint>Выберите элемент на холсте, чтобы увидеть его свойства.</Hint>;
   }
@@ -425,7 +437,30 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
 
       <Card className="shadow-none">
         <CardContent className="space-y-0.5 p-1.5">
-          {info.params.length === 0 ? (
+          {info.widgets && info.widgets.length > 0 && (
+            <label className="flex items-center justify-between gap-2 px-1 py-0.5 text-xs">
+              <span>Виджет</span>
+              <select
+                aria-label="Виджет"
+                className={INPUT_CLASS}
+                value={info.shown ?? ""}
+                onChange={(e) => void swapWidget(e.target.value)}
+              >
+                {[...new Set(info.widgets.map((w) => w.group))].map((group) => (
+                  <optgroup key={group} label={group}>
+                    {info.widgets!
+                      .filter((w) => w.group === group)
+                      .map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.title}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+          )}
+          {info.params.length === 0 && !info.widgets?.length ? (
             <div className="px-1 text-xs text-muted-foreground">У блока нет параметров.</div>
           ) : (
             info.params.map((p) => (

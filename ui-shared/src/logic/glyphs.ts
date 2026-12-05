@@ -199,8 +199,8 @@ export function glyphFor(kind: string, group: string): Glyph {
   for (const [prefix, symbol] of PREFIX_TEXT) {
     if (kind.startsWith(prefix)) return { kind: "text", text: symbol };
   }
-  if (kind.startsWith("disp_")) return { kind: "screen" };
-  if (kind.startsWith("web_")) return { kind: "icon", icon: "globe" };
+  if (kind.startsWith("disp_") || kind === "widget_screen") return { kind: "screen" };
+  if (kind.startsWith("web_") || kind === "widget_web") return { kind: "icon", icon: "globe" };
   const byGroup = TEXT_BY_GROUP[group];
   if (byGroup !== undefined) return { kind: "text", text: byGroup };
   return ICON_BY_GROUP[group] ?? FALLBACK_GLYPH;

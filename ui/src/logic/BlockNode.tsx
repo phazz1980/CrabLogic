@@ -306,7 +306,7 @@ export function BlockNode({ data, selected }: NodeProps<BlockFlowNode>) {
         className="pointer-events-none absolute right-0 bottom-full left-0 truncate pb-0.5 text-[10px] leading-none text-(--md-on-surface-variant)"
         title={block.id}
       >
-        {block.id}
+        {block.title || block.id}
       </div>
 
       {isBox ? <BoxBody block={block} selected={selected} /> : <TagBody block={block} selected={selected} />}

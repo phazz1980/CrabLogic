@@ -345,6 +345,8 @@ export interface ViewBlock {
   inputs: ViewPort[];
   outputs: ViewPort[];
   note: string | null;
+  /** For a widget card: the caption of its widget, shown over the block instead of the id. */
+  title?: string | null;
   /** Id of the tag (board input or output) this block shows, for a tag and its copies. */
   tag?: string | null;
   /** Place in the scan, from 1; 0 while the check has errors (specs/canvas-rules). */
@@ -449,6 +451,24 @@ export interface BlockInfo {
   params: ParamInfo[];
   /** The block's help `docs.md` (Markdown), or null. */
   docs?: string | null;
+  /** For a widget card on a sheet: the widgets it can show; empty otherwise. */
+  widgets?: WidgetChoice[];
+  /** For a widget card: the id of the widget it shows. */
+  shown?: string | null;
+}
+
+/** A widget of the web page or of a screen that a card can show. */
+export interface WidgetChoice {
+  id: string;
+  /** The web page, or the screen of a display, the widget stands on. */
+  group: string;
+  title: string;
+}
+
+/** The widgets of the web page or of the screens a card can show. */
+export function widgetChoices(screen: boolean): Promise<WidgetChoice[]> {
+  if (!isTauri()) return mockCall([]);
+  return invoke<WidgetChoice[]>("widget_choices", { screen });
 }
 
 export interface LibraryItem {
