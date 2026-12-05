@@ -124,6 +124,8 @@ foreach ($dir in 'library', 'examples') {
     }
 }
 Copy-Item (Join-Path $PSScriptRoot 'dist-README.txt') (Join-Path $dist 'README.txt') -Force
+# Start with a console (--console), for a window that does not open (video card, WebView2).
+Copy-Item (Join-Path $PSScriptRoot 'run-console.cmd') (Join-Path $dist 'run-console.cmd') -Force
 # AI instructions (skills, AGENTS.md/CLAUDE.md, Claude Code hooks, Cursor rules) and blocks_src\.
 & (Join-Path $PSScriptRoot 'copy-skills.ps1') -Dest $dist
 
