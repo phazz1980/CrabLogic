@@ -276,12 +276,12 @@ function BurgerMenu({
           <>
             <MenuAction label="Справка…" onClick={() => pick(() => onOpenHelp("quickstart"))} />
             <MenuAction label="Что нового в этой версии" onClick={() => pick(() => onOpenHelp("news"))} />
-            <Separator className="my-1" />
-            <a
             <MenuAction
               label="Проверить обновления"
               onClick={() => pick(() => window.dispatchEvent(new Event(CHECK_UPDATE_EVENT)))}
             />
+            <Separator className="my-1" />
+            <a
               href="https://t.me/Crablogic"
               target="_blank"
               rel="noreferrer"
