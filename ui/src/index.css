@@ -118,6 +118,12 @@ textarea {
   user-select: text;
 }
 
+/* React Flow marks its own nodes and links with the class "selectable": they stay unselectable. */
+.react-flow .selectable,
+.react-flow .selectable * {
+  user-select: none;
+}
+
 *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
