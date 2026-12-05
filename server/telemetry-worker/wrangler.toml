@@ -1,11 +1,12 @@
 name = "crablogic-telemetry"
 main = "src/index.ts"
 compatibility_date = "2024-11-01"
+preview_urls = false
 
 # Fill database_id with the value printed by `wrangler d1 create crablogic-telemetry`.
 [[d1_databases]]
 binding = "DB"
 database_name = "crablogic-telemetry"
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "8e2287d8-c080-4113-88c3-a7f16ffe2cec"
 
 # DASH_TOKEN is a secret, never put it here: `wrangler secret put DASH_TOKEN`
