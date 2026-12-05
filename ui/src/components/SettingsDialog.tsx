@@ -12,6 +12,9 @@ import {
 } from "@crab/shared/api";
 import { SEEDS, toHex } from "@crab/shared/theme/material";
 import { BoardEditorDialog } from "@/components/BoardEditorDialog";
+import { FindBoardPanel } from "@/components/FindBoardPanel";
+import { Switch } from "@/components/Switch";
+import { TelemetryPreview } from "@/components/TelemetryConsentDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
@@ -56,6 +59,8 @@ export function SettingsDialog({
   const [editorBusy, setEditorBusy] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [assocBusy, setAssocBusy] = useState(false);
+  const [statsOn, setStatsOn] = useState(false);
+  const [statsPreview, setStatsPreview] = useState(false);
 
   const [projectForm, setProjectForm] = useState<ProjectSettings | null>(null);
   const [options, setOptions] = useState<NewProjectOptions | null>(null);
@@ -63,6 +68,13 @@ export function SettingsDialog({
   const [projectBusy, setProjectBusy] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [boardEditor, setBoardEditor] = useState<{ id: string | null } | null>(null);
+
+  useEffect(() => {
+    void api
+      .telemetryConsent()
+      .then((c) => setStatsOn(c === "yes"))
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -325,6 +337,34 @@ export function SettingsDialog({
                 </>
               )}
 
+              <Separator />
+
+              {/* Статистика */}
+              <div className="flex flex-col gap-2">
+                <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Статистика</div>
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span>Отправлять анонимную статистику</span>
+                  <Switch
+                    label="Отправлять анонимную статистику"
+                    checked={statsOn}
+                    onChange={(on) => {
+                      setStatsOn(on);
+                      void api.telemetrySetConsent(on).catch((e: unknown) => setEditorError(errorText(e)));
+                    }}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-fit"
+                  onClick={() => setStatsPreview((p) => !p)}
+                >
+                  Показать, что отправляется
+                </Button>
+                {statsPreview && <TelemetryPreview />}
+              </div>
+
               {editorError && <p className="text-sm text-destructive">{editorError}</p>}
             </TabsContent>
 
@@ -441,6 +481,11 @@ export function SettingsDialog({
                         />
                       </label>
                     </div>
+                    <FindBoardPanel
+                      host={projectForm.host ?? ""}
+                      port={projectForm.port}
+                      onPick={(host) => setProjectForm({ ...projectForm, host })}
+                    />
                   </div>
 
                   {projectError && <p className="text-sm text-destructive">{projectError}</p>}

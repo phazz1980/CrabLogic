@@ -17,6 +17,7 @@ import { SidePanel } from "@/components/SidePanel";
 import { StatusBar, type StatusMessage } from "@/components/StatusBar";
 import { Toast } from "@/components/Toast";
 import { WebFrame } from "@/components/WebFrame";
+import { TelemetryConsentDialog } from "@/components/TelemetryConsentDialog";
 import type { SimSetFn } from "@/logic/simContext";
 import { setSimFrame } from "@/logic/simStore";
 import { debugToSimFrame } from "@crab/shared/debugFrame";
@@ -860,3 +861,4 @@ export default function App() {
     </div>
   );
 }
+      <TelemetryConsentDialog />

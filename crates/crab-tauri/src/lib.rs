@@ -18,6 +18,7 @@ mod settings;
 mod sim;
 mod state;
 mod view;
+mod stats;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -322,7 +323,11 @@ fn panel_connect(
 /// Checks the project: the `check` command of the shared set (errors, warnings, order).
 #[tauri::command]
 fn check_project(state: Shared<'_>) -> Result<Value, String> {
-    lock(&state)?.run("check", &json!({}))
+    let mut s = lock(&state)?;
+    if let Ok(p) = s.project_copy() {
+        stats::check_errors(&p, s.library_data());
+    }
+    s.run("check", &json!({}))
 }
 
 /// Builds the modules of the sheets: the `build` command of the shared set.
@@ -385,6 +390,8 @@ fn upload(
         let text = crab_ai::upload_project(&project, port, debug)?;
         let Some(lib) = lib else {
             return Ok(text);
+        stats::board(&project);
+        stats::features(&project, debug, false, false);
         };
         // The modules run the debug firmware: connect to them; a failure is reported in the text.
         match debug::connect(&debug_app, project, lib, link) {
@@ -432,7 +439,9 @@ fn flash_master(
     debug::stop_session(&app);
     let project = lock(&state)?.project_copy()?;
     jobs::spawn(app, Kind::Flash, guard, move |progress| {
-        jobs::flash_master(&project, port.as_deref(), progress)
+        let text = jobs::flash_master(&project, port.as_deref(), progress)?;
+        stats::board(&project);
+        Ok(text)
     });
     Ok(json!({}))
 }
@@ -817,6 +826,7 @@ pub fn run() {
             panel_palette,
             panel_drop,
             panel_paste,
+    stats::startup();
             panel_layout_edit,
             panel_sheet_edit,
             panel_delete_wire,
@@ -827,6 +837,11 @@ pub fn run() {
             pull_project,
             flash_master,
             new_project_options,
+            netfind::find_boards,
+            netfind::board_ip_usb,
+            stats::telemetry_consent,
+            stats::telemetry_set_consent,
+            stats::telemetry_preview,
             create_project,
             sheet_edit,
             library_view,

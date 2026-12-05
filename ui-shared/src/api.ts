@@ -1647,6 +1647,25 @@ export function saveProjectSettings(settings: ProjectSettings): Promise<Status> 
   }
   return invoke<Status>("save_project_settings", { settings });
 }
+/** Consent to anonymous statistics: "unknown" until the user answers. */
+export type TelemetryConsent = "unknown" | "yes" | "no";
+
+export function telemetryConsent(): Promise<TelemetryConsent> {
+  if (!isTauri()) return mockCall("no");
+  return invoke<TelemetryConsent>("telemetry_consent");
+}
+
+export function telemetrySetConsent(yes: boolean): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("telemetry_set_consent", { yes });
+}
+
+/** What would be sent, as JSON. */
+export function telemetryPreview(): Promise<unknown> {
+  if (!isTauri()) return mockCall({});
+  return invoke<unknown>("telemetry_preview");
+}
+
 
 export function logicCopy(ids: string[]): Promise<string> {
   if (!isTauri()) return mockCall(JSON.stringify({ ids }));

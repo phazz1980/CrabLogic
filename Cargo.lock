@@ -1598,6 +1598,7 @@ dependencies = [
  "crab-pdf",
  "crab-schematic",
  "crab-sim",
+ "crab-telemetry",
  "crab-web",
  "rfd",
  "serde",
@@ -1606,6 +1607,16 @@ dependencies = [
  "tauri-build",
  "toml 0.8.23",
  "winreg 0.55.0",
+]
+
+[[package]]
+name = "crab-telemetry"
+version = "2.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+ "ureq",
 ]
 
 [[package]]
