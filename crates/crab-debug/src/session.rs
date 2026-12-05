@@ -49,6 +49,9 @@ pub struct Live {
     pub address: Option<String>,
     /// `id=` of the master firmware: its fingerprint; `None` for a master that does not tell.
     pub master_id: Option<String>,
+    /// `modcaps=` of the master: what it offers to modules, among them its CPU (`rv32imc`,
+    /// `xtensa-esp32`); empty for a master that does not tell.
+    pub modcaps: Vec<String>,
     /// `native=` of the master firmware: native parts of blocks built in, (type, instances).
     pub master_natives: Vec<(String, u32)>,
     /// `safe=` of the master: bad resets in a row after which it started no stored module;

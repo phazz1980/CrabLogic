@@ -315,8 +315,11 @@ fn handle_line(
     }
     // `list` answer: what the master offers to modules; the editor reads it before uploads, so
     // here it is only kept out of the console.
-    if text.starts_with("modcaps=") {
-        return false;
+    if let Some(caps) = text.strip_prefix("modcaps=") {
+        let caps: Vec<String> = caps.split(',').map(|c| c.trim().to_owned()).collect();
+        let changed = l.modcaps != caps;
+        l.modcaps = caps;
+        return changed;
     }
     // `list` answer: `free=<bytes> largest=<bytes> min=<bytes>`.
     if let Some(rest) = text.strip_prefix("free=") {
@@ -827,8 +830,10 @@ mod tests {
             Instant::now(),
             &live,
         );
-        assert!(!changed);
-        assert_eq!(live.lock().unwrap().console_total, 0);
+        assert!(changed);
+        let l = live.lock().unwrap();
+        assert_eq!(l.console_total, 0);
+        assert_eq!(l.modcaps.last().map(String::as_str), Some("rv32imc"));
     }
 
     #[test]

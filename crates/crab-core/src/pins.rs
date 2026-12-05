@@ -21,6 +21,29 @@ pub enum Chip {
     Esp32C3SuperMini,
 }
 
+/// Text of the error when the master on the connected board is built for another chip than the
+/// project's board (`caps` are the `modcaps=` of the board). `None` when they agree or cannot be
+/// told: an old master without `modcaps=`, a chip without a master yet, a board without a pin table.
+pub fn master_chip_mismatch(board: &BoardConfig, caps: &[String]) -> Option<String> {
+    let chip = Chip::of_board(board)?;
+    let want = chip.cpu_cap()?;
+    let has = |cap: &str| caps.iter().any(|c| c == cap);
+    let found = if has("rv32imc") {
+        "ESP32-C3"
+    } else if has("xtensa-esp32") {
+        "ESP32"
+    } else {
+        return None;
+    };
+    if has(want) {
+        return None;
+    }
+    Some(format!(
+        "подключена плата {found}, а проект для {}. Выберите другой порт или поменяйте плату проекта в «Настройки МК…»; ничего не залито.",
+        chip.name()
+    ))
+}
+
 /// A board with its own pin layout on top of a generic FQBN.
 pub struct BoardModel {
     /// Value of `board.model` in `project.toml`.
@@ -216,6 +239,16 @@ impl Chip {
             None
         } else {
             Some(Self::Esp32)
+        }
+    }
+
+    /// `modcaps=` entry that names the CPU of the master for this chip; `None` while there is no
+    /// master for it (ESP32-S3).
+    pub fn cpu_cap(self) -> Option<&'static str> {
+        match self {
+            Self::Esp32 => Some("xtensa-esp32"),
+            Self::Esp32C3 | Self::Esp32C3SuperMini => Some("rv32imc"),
+            Self::Esp32S3 => None,
         }
     }
 
@@ -563,6 +596,35 @@ pub fn pin_uses(logic: &Logic, lib: &Library) -> Vec<PinUse> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn master_for_another_chip_is_told() {
+        let board = |fqbn: &str| BoardConfig {
+            fqbn: fqbn.to_owned(),
+            model: None,
+            port: None,
+            host: None,
+            options: Default::default(),
+        };
+        let caps = |s: &str| s.split(',').map(str::to_owned).collect::<Vec<_>>();
+        let c3 = board("esp32:esp32:esp32c3");
+        let classic = board("esp32:esp32:esp32");
+        assert!(master_chip_mismatch(&c3, &caps("aot,xtensa-esp32"))
+            .is_some_and(|m| m.contains("ESP32, а проект для ESP32-C3")));
+        assert!(master_chip_mismatch(&classic, &caps("aot,rv32imc"))
+            .is_some_and(|m| m.contains("ESP32-C3, а проект для ESP32")));
+        assert_eq!(master_chip_mismatch(&c3, &caps("aot,rv32imc")), None);
+        assert_eq!(
+            master_chip_mismatch(&classic, &caps("aot,xtensa-esp32")),
+            None
+        );
+        // An old master (no CPU in modcaps) and a chip without a master are not judged.
+        assert_eq!(master_chip_mismatch(&c3, &caps("flashmod")), None);
+        assert_eq!(
+            master_chip_mismatch(&board("esp32:esp32:esp32s3"), &caps("rv32imc")),
+            None
+        );
+    }
 
     #[test]
     fn chips_from_fqbn() {

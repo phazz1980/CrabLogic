@@ -288,13 +288,21 @@ fn connect_session(
     // the editor can upload at once instead of showing a board that runs another schema.
     let mut live = session.snapshot();
     for _ in 0..VERDICT_TRIES {
-        if live.schema_matches.is_some() || live.needs_password {
+        if (live.schema_matches.is_some() && !live.modcaps.is_empty()) || live.needs_password {
             break;
         }
         thread::sleep(FRAME_EVERY);
         live = session.snapshot();
     }
-    let first = frame_of(&live, &outputs);
+    // A board with the master of another chip: nothing to debug, and the editor must not upload to it.
+    if let Some(message) =
+        crab_core::pins::master_chip_mismatch(&project.config.board, &live.modcaps)
+    {
+        drop(session);
+        return Err(message);
+    }
+    let mut first = frame_of(&live, &outputs);
+    (first.values, first.texts) = crate::watch::values_of(&live, &watch);
 
     let stop = Arc::new(AtomicBool::new(false));
     let relay = {

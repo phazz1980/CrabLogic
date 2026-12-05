@@ -221,6 +221,10 @@ fn upload_sheets(
         Ok(info) => info,
         Err(e) => return failed(e.to_string()),
     };
+    if let Some(message) = crab_core::pins::master_chip_mismatch(&project.config.board, &info.caps)
+    {
+        return failed(message);
+    }
     for module in modules {
         let missing = info.missing_caps(&module.needs);
         if !missing.is_empty() {
