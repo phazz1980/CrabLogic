@@ -62,13 +62,15 @@ TARGETS = {
 SECTION = "## Из Telegram"
 
 
-def sync_item_file(kind: str, id_: int, text: str, author: str, ts: int) -> None:
+def sync_item_file(kind: str, id_: int, text: str, author: str, ts: int, chat_id: int | None = None,
+                   src: int | None = None) -> None:
     """Append `- [ ] ... (tg#id)` to the Telegram section of bugs.md / wishes.md (created if missing)."""
     path, header = TARGETS[kind]
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else header.splitlines()
     d = datetime.fromtimestamp(ts, timezone.utc).strftime("%d.%m.%Y")
     first, *rest = text.strip().splitlines() or [""]
-    entry = [f"- [ ] **{first}** (Telegram tg#{id_}, {author}, {d})"] + [f"  {r}" for r in rest]
+    tag = f"tg#{id_}" + (f"@{chat_id}" if chat_id is not None else "") + (f":{src}" if src else "")
+    entry = [f"- [ ] **{first}** (Telegram {tag}, {author}, {d})"] + [f"  {r}" for r in rest]
     if SECTION not in lines:
         lines += ["", SECTION, ""]
     start = lines.index(SECTION)
@@ -95,7 +97,7 @@ def add_item(kind: str, text: str, author: str, chat_id: int | None, src: int | 
     con.commit()
     con.close()
     try:
-        sync_item_file(kind, cur.lastrowid, text, author, int(time.time()))
+        sync_item_file(kind, cur.lastrowid, text, author, int(time.time()), chat_id, src)
     except OSError:
         logging.exception("cannot write %s", TARGETS[kind][0])
     return cur.lastrowid
@@ -104,7 +106,9 @@ def add_item(kind: str, text: str, author: str, chat_id: int | None, src: int | 
 RANK = {"open": 0, "work": 1, "done": 2}
 MARK = {"open": " ", "work": "~", "done": "x"}
 FROM_MARK = {v: k for k, v in MARK.items()}
-LINE_RE = re.compile(r"- \[([ ~x])\] .*tg#(\d+),")
+LINE_RE = re.compile(r"- \[([ ~x])\] .*tg#(\d+)(?:@-?\d+(?::\d+)?)?,")
+ENTRY_RE = re.compile(
+    r"- \[([ ~x])\] \*\*(.*)\*\* \(Telegram tg#(\d+)(?:@(-?\d+)(?::(\d+))?)?, (.*), (\d\d\.\d\d\.\d{4})\)\s*$")
 REPORT = "  Отчёт:"
 
 
@@ -183,6 +187,39 @@ def changed_in_files() -> list[tuple[int, str, str]]:
                 out.append((id_, new, note))
     con.close()
     return out
+
+
+def restore_from_files() -> int:
+    """Rebuild missing DB rows from bugs.md / wishes.md (the files are the source of truth, the DB is a cache).
+    Existing rows are never changed, so moving the bot to another machine neither duplicates nor re-announces
+    anything. Returns the number of restored items."""
+    restored = 0
+    con = db()
+    for kind, (path, _) in TARGETS.items():
+        if not path.exists():
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for i, ln in enumerate(lines):
+            m = ENTRY_RE.match(ln)
+            if not m:
+                continue
+            mark, first, id_, chat, src, author, date = m.groups()
+            text = [first]
+            for x in lines[i + 1:]:
+                if not x.startswith("  ") or x.startswith(REPORT):
+                    break
+                text.append(x[2:])
+            ts = int(datetime.strptime(date, "%d.%m.%Y").replace(tzinfo=timezone.utc).timestamp())
+            cur = con.execute(
+                "INSERT OR IGNORE INTO items (id, kind, text, author, chat_id, src_message_id, ts, status, source) "
+                "VALUES (?,?,?,?,?,?,?,?,'restored')",
+                (int(id_), kind, "\n".join(text), author, int(chat) if chat else None,
+                 int(src) if src else None, ts, FROM_MARK[mark]),
+            )
+            restored += cur.rowcount
+    con.commit()
+    con.close()
+    return restored
 
 
 def items_markdown(include_done: bool = False) -> str:
@@ -265,6 +302,9 @@ def run_bot() -> None:
     no_history = "Сбор всей переписки выключен (COLLECT_ALL=1 в .env): бот хранит только записи по командам /bug и /wish."
     no_key = "Не задан ANTHROPIC_API_KEY в .env: эта команда недоступна (сбор сообщений, /bug, /wish работают)."
     db().close()  # create schema
+    n = restore_from_files()
+    if n:
+        logging.info("restored %d items from %s", n, ", ".join(p.name for p, _ in TARGETS.values()))
 
     def chat_ok(chat_id: int) -> bool:
         return not allowed_chats or chat_id in allowed_chats
@@ -475,10 +515,13 @@ if __name__ == "__main__":
     e = sub.add_parser("export")
     e.add_argument("--hours", type=float, default=24)
     e.add_argument("--chat", type=int)
+    sub.add_parser("restore")  # rebuild the DB from bugs.md / wishes.md
     i = sub.add_parser("items")  # dump open bugs/wishes as markdown
     i.add_argument("--all", action="store_true")
     a = p.parse_args()
-    if a.cmd == "items":
+    if a.cmd == "restore":
+        print(f"restored: {restore_from_files()}")
+    elif a.cmd == "items":
         sys.stdout.reconfigure(encoding="utf-8")
         print(items_markdown(a.all))
     elif a.cmd == "export":
