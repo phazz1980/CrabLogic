@@ -4,6 +4,7 @@ Run:      python bot.py
 Export:   python bot.py export --hours 24 [--chat CHAT_ID]   (text dump, e.g. to paste into a Claude session)
 """
 import argparse
+import json
 import re
 import asyncio
 import logging
@@ -61,6 +62,26 @@ TARGETS = {
 }
 SECTION = "## Из Telegram"
 
+# Last status announced to Telegram per item id. Kept in git (not in the SQLite cache) so that a fresh
+# machine / CI run can tell "file is ahead of what was announced" from "nothing changed".
+STATE_FILE = Path(os.environ.get("STATE_FILE", HERE / "state.json"))
+
+
+def load_state() -> dict[str, str]:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def mark_announced(id_: int, status: str) -> None:
+    state = load_state()
+    state[str(id_)] = status
+    try:
+        STATE_FILE.write_text(json.dumps(state, indent=0, sort_keys=True), encoding="utf-8")
+    except OSError:
+        logging.exception("cannot write %s", STATE_FILE)
+
 
 def sync_item_file(kind: str, id_: int, text: str, author: str, ts: int, chat_id: int | None = None,
                    src: int | None = None) -> None:
@@ -98,6 +119,7 @@ def add_item(kind: str, text: str, author: str, chat_id: int | None, src: int | 
     con.close()
     try:
         sync_item_file(kind, cur.lastrowid, text, author, int(time.time()), chat_id, src)
+        mark_announced(cur.lastrowid, "open")
     except OSError:
         logging.exception("cannot write %s", TARGETS[kind][0])
     return cur.lastrowid
@@ -146,6 +168,7 @@ def set_status(id_: int, new: str, note: str = "") -> tuple[str, int | None, int
     con.execute("UPDATE items SET status=? WHERE id=?", (new, id_))
     con.commit()
     con.close()
+    mark_announced(id_, new)
     kind, text, chat_id, src = row[0], row[1], row[2], row[3]
     try:
         set_item_file(kind, id_, new, note)
@@ -194,6 +217,7 @@ def restore_from_files() -> int:
     Existing rows are never changed, so moving the bot to another machine neither duplicates nor re-announces
     anything. Returns the number of restored items."""
     restored = 0
+    state = load_state()
     con = db()
     for kind, (path, _) in TARGETS.items():
         if not path.exists():
@@ -214,7 +238,7 @@ def restore_from_files() -> int:
                 "INSERT OR IGNORE INTO items (id, kind, text, author, chat_id, src_message_id, ts, status, source) "
                 "VALUES (?,?,?,?,?,?,?,?,'restored')",
                 (int(id_), kind, "\n".join(text), author, int(chat) if chat else None,
-                 int(src) if src else None, ts, FROM_MARK[mark]),
+                 int(src) if src else None, ts, state.get(id_, FROM_MARK[mark])),
             )
             restored += cur.rowcount
     con.commit()
@@ -284,10 +308,8 @@ def cli_export(hours: float, chat: int | None) -> None:
     print(format_rows(rows, with_chat=chat is None))
 
 
-def run_bot() -> None:
-    import json
+def run_bot(once: bool = False) -> None:
 
-    from anthropic import AsyncAnthropic
     from telegram import ReplyParameters, Update
     from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -296,7 +318,11 @@ def run_bot() -> None:
     allowed_chats = {int(x) for x in os.environ.get("ALLOWED_CHAT_IDS", "").split(",") if x.strip()}
     admins = {int(x) for x in os.environ.get("ADMIN_USER_IDS", "").split(",") if x.strip()}
     # The key is optional: without it only /analyze and /extract are unavailable.
-    claude = AsyncAnthropic() if os.environ.get("ANTHROPIC_API_KEY") else None
+    claude = None
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        from anthropic import AsyncAnthropic
+
+        claude = AsyncAnthropic()
     # Whole-chat collection is opt-in: by default only items saved with /bug and /wish are kept.
     collect_all = os.environ.get("COLLECT_ALL", "") == "1"
     no_history = "Сбор всей переписки выключен (COLLECT_ALL=1 в .env): бот хранит только записи по командам /bug и /wish."
@@ -478,22 +504,47 @@ def run_bot() -> None:
         except Exception:
             logging.exception("cannot post status to chat %s", chat_id)
 
+    async def check_files_once(bot) -> None:
+        """Announce items marked [~] / [x] in bugs.md / wishes.md that were not announced yet."""
+        for id_, new, note in changed_in_files():
+            res = set_status(id_, new, note)
+            if res:
+                await announce(bot, res)
+
     async def watch_files(app) -> None:
-        """Every 30 s: items marked [~] / [x] in bugs.md / wishes.md get announced to their chat."""
+        """Every 30 s: check_files_once in a loop."""
         while True:
             await asyncio.sleep(30)
             try:
-                for id_, new, note in changed_in_files():
-                    res = set_status(id_, new, note)
-                    if res:
-                        await announce(app.bot, res)
+                await check_files_once(app.bot)
             except Exception:
                 logging.exception("file watcher failed")
+
+    async def once_cycle(app) -> None:
+        """One pass for CI: handle all pending Telegram updates, announce file changes, exit."""
+        await app.initialize()
+        try:
+            offset = None
+            while True:  # the next get_updates(offset) call confirms the previous batch
+                updates = await app.bot.get_updates(offset=offset, limit=100, timeout=0,
+                                                    allowed_updates=Update.ALL_TYPES)
+                if not updates:
+                    break
+                for u in updates:
+                    try:
+                        await app.process_update(u)
+                    except Exception:
+                        logging.exception("update %s failed", u.update_id)
+                offset = updates[-1].update_id + 1
+            await check_files_once(app.bot)
+        finally:
+            await app.shutdown()
 
     async def post_init(app) -> None:
         app.bot_data["watcher"] = asyncio.create_task(watch_files(app))  # keep a reference
 
-    app = Application.builder().token(token).post_init(post_init).build()
+    builder = Application.builder().token(token).connect_timeout(30).read_timeout(30)
+    app = (builder if once else builder.post_init(post_init)).build()
     app.add_handler(CommandHandler("analyze", analyze))
     app.add_handler(CommandHandler("id", chat_id_cmd))
     app.add_handler(CommandHandler("bug", bug_cmd))
@@ -503,8 +554,11 @@ def run_bot() -> None:
     app.add_handler(CommandHandler("work", work_cmd))
     app.add_handler(CommandHandler("extract", extract))
     app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND & ~filters.ChatType.PRIVATE, collect))
-    logging.info("bot started, model=%s", model)
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    logging.info("bot started (%s), model=%s", "once" if once else "polling", model)
+    if once:
+        asyncio.run(once_cycle(app))
+    else:
+        app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":
@@ -515,11 +569,14 @@ if __name__ == "__main__":
     e = sub.add_parser("export")
     e.add_argument("--hours", type=float, default=24)
     e.add_argument("--chat", type=int)
+    sub.add_parser("once")  # CI mode: process pending updates once and exit
     sub.add_parser("restore")  # rebuild the DB from bugs.md / wishes.md
     i = sub.add_parser("items")  # dump open bugs/wishes as markdown
     i.add_argument("--all", action="store_true")
     a = p.parse_args()
-    if a.cmd == "restore":
+    if a.cmd == "once":
+        run_bot(once=True)
+    elif a.cmd == "restore":
         print(f"restored: {restore_from_files()}")
     elif a.cmd == "items":
         sys.stdout.reconfigure(encoding="utf-8")
