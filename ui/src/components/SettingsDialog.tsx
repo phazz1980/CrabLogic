@@ -155,6 +155,7 @@ export function SettingsDialog({
       const nextStatus = await api.saveProjectSettings(projectForm);
       onProjectSaved(nextStatus);
       onNotice("Настройки проекта применены");
+      onClose();
     } catch (e) {
       setProjectError(errorText(e));
     } finally {
