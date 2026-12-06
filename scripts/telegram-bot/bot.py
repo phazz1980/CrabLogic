@@ -52,6 +52,46 @@ def db() -> sqlite3.Connection:
 
 KINDS = {"bug": "Баги", "wish": "Пожелания"}
 
+# Auto-written lists (repo root by default); set to empty to disable.
+ROOT = HERE.parent.parent
+TARGETS = {
+    "bug": (Path(os.environ.get("BUGS_FILE", ROOT / "bugs.md")), "# Список багов\n"),
+    "wish": (Path(os.environ.get("WISHES_FILE", ROOT / "wishes.md")), "# Пожелания\n"),
+}
+SECTION = "## Из Telegram"
+
+
+def sync_item_file(kind: str, id_: int, text: str, author: str, ts: int) -> None:
+    """Append `- [ ] ... (tg#id)` to the Telegram section of bugs.md / wishes.md (created if missing)."""
+    path, header = TARGETS[kind]
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else header.splitlines()
+    d = datetime.fromtimestamp(ts, timezone.utc).strftime("%d.%m.%Y")
+    first, *rest = text.strip().splitlines() or [""]
+    entry = [f"- [ ] **{first}** (Telegram tg#{id_}, {author}, {d})"] + [f"  {r}" for r in rest]
+    if SECTION not in lines:
+        lines += ["", SECTION, ""]
+    start = lines.index(SECTION)
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    lines[end:end] = entry
+    if end < len(lines) - len(entry):
+        lines.insert(end + len(entry), "")  # keep a blank line before the next section
+    path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+
+
+def close_item_file(kind: str, id_: int) -> None:
+    """Tick the box of tg#id in the list file."""
+    path, _ = TARGETS[kind]
+    if not path.exists():
+        return
+    tag = f"tg#{id_},"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith("- [ ] ") and tag in ln:
+            lines[i] = "- [x] " + ln[6:]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
 
 def add_item(kind: str, text: str, author: str, chat_id: int | None, src: int | None, source: str = "user") -> int | None:
     """Insert an item; returns its id, or None if an identical open item already exists."""
@@ -66,6 +106,10 @@ def add_item(kind: str, text: str, author: str, chat_id: int | None, src: int | 
     )
     con.commit()
     con.close()
+    try:
+        sync_item_file(kind, cur.lastrowid, text, author, int(time.time()))
+    except OSError:
+        logging.exception("cannot write %s", TARGETS[kind][0])
     return cur.lastrowid
 
 
@@ -237,9 +281,15 @@ def run_bot() -> None:
             await m.reply_text("Использование: /done номер")
             return
         con = db()
+        row = con.execute("SELECT kind FROM items WHERE id=?", (id_,)).fetchone()
         n = con.execute("UPDATE items SET status='done' WHERE id=?", (id_,)).rowcount
         con.commit()
         con.close()
+        if row:
+            try:
+                close_item_file(row[0], id_)
+            except OSError:
+                logging.exception("cannot update list file")
         await m.reply_text("Закрыто." if n else "Нет такой записи.")
 
     async def extract(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
