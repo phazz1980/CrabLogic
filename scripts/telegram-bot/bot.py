@@ -233,6 +233,13 @@ def run_bot() -> None:
     def chat_ok(chat_id: int) -> bool:
         return not allowed_chats or chat_id in allowed_chats
 
+    def staff_ok(update: Update) -> bool:
+        """Allowed chat, or a private chat with a bot admin (for /done and /list by number, no group needed)."""
+        chat, user = update.effective_chat, update.effective_user
+        if chat is None or user is None:
+            return False
+        return chat_ok(chat.id) or (chat.type == "private" and user.id in admins)
+
     async def collect(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         m = update.effective_message
         chat = update.effective_chat
@@ -307,14 +314,14 @@ def run_bot() -> None:
 
     async def list_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         m = update.effective_message
-        if m and update.effective_chat and chat_ok(update.effective_chat.id):
+        if m and staff_ok(update):
             text = items_markdown(include_done=bool(ctx.args and ctx.args[0] == "all"))
             for i in range(0, len(text), TG_LIMIT):
                 await m.reply_text(text[i:i + TG_LIMIT])
 
     async def done_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         m, user = update.effective_message, update.effective_user
-        if m is None or user is None or not update.effective_chat or not chat_ok(update.effective_chat.id):
+        if m is None or user is None or not staff_ok(update):
             return
         if admins and user.id not in admins:
             await m.reply_text("Команда доступна только администраторам бота.")
