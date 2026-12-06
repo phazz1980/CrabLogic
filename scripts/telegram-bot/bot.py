@@ -260,6 +260,9 @@ def run_bot() -> None:
     admins = {int(x) for x in os.environ.get("ADMIN_USER_IDS", "").split(",") if x.strip()}
     # The key is optional: without it only /analyze and /extract are unavailable.
     claude = AsyncAnthropic() if os.environ.get("ANTHROPIC_API_KEY") else None
+    # Whole-chat collection is opt-in: by default only items saved with /bug and /wish are kept.
+    collect_all = os.environ.get("COLLECT_ALL", "") == "1"
+    no_history = "Сбор всей переписки выключен (COLLECT_ALL=1 в .env): бот хранит только записи по командам /bug и /wish."
     no_key = "Не задан ANTHROPIC_API_KEY в .env: эта команда недоступна (сбор сообщений, /bug, /wish работают)."
     db().close()  # create schema
 
@@ -276,7 +279,7 @@ def run_bot() -> None:
     async def collect(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         m = update.effective_message
         chat = update.effective_chat
-        if m is None or chat is None or not chat_ok(chat.id):
+        if not collect_all or m is None or chat is None or not chat_ok(chat.id):
             return
         text = m.text or m.caption
         if not text or (m.from_user and m.from_user.is_bot):
@@ -306,7 +309,7 @@ def run_bot() -> None:
         hours, question = parse_hours(ctx.args or [])
         rows = fetch(chat.id, int(time.time() - hours * 3600))
         if not rows:
-            await m.reply_text("За этот период сообщений нет.")
+            await m.reply_text("За этот период сообщений нет." if collect_all else no_history)
             return
         task = question or "Сделай краткую сводку: основные темы, решения, открытые вопросы, задачи."
         await m.reply_text(f"Анализирую {len(rows)} сообщений за {hours:g} ч...")
@@ -392,7 +395,7 @@ def run_bot() -> None:
         hours, _ = parse_hours(ctx.args or [])
         rows = fetch(chat.id, int(time.time() - hours * 3600))
         if not rows:
-            await m.reply_text("За этот период сообщений нет.")
+            await m.reply_text("За этот период сообщений нет." if collect_all else no_history)
             return
         await m.reply_text(f"Ищу баги и пожелания в {len(rows)} сообщениях за {hours:g} ч...")
         resp = await claude.messages.create(
