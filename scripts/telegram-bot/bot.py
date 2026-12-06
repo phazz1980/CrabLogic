@@ -246,7 +246,10 @@ def run_bot() -> None:
         src = None
         if m.reply_to_message:  # /bug as a reply: the replied message is the report
             src = m.reply_to_message.message_id
-            quoted = m.reply_to_message.text or m.reply_to_message.caption or ""
+            # a selected fragment (Telegram "quote") wins over the whole replied post
+            quote = getattr(m, "quote", None)
+            quoted = (quote.text if quote and quote.text else None) \
+                or m.reply_to_message.text or m.reply_to_message.caption or ""
             text = f"{text}\n> {quoted}".strip() if text else quoted
         if not text:
             await m.reply_text(f"Напишите текст после команды или ответьте командой на сообщение: /{kind} текст")
