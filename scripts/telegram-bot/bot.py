@@ -113,6 +113,47 @@ def add_item(kind: str, text: str, author: str, chat_id: int | None, src: int | 
     return cur.lastrowid
 
 
+def finish_item(id_: int, note: str = "") -> tuple[str, int | None, int | None, str] | None:
+    """Mark an open item done. Returns (text, chat_id, src_message_id, announcement) or None if absent/already done."""
+    con = db()
+    row = con.execute("SELECT kind, text, chat_id, src_message_id, status FROM items WHERE id=?", (id_,)).fetchone()
+    if row is None or row[4] != "open":
+        con.close()
+        return None
+    con.execute("UPDATE items SET status='done' WHERE id=?", (id_,))
+    con.commit()
+    con.close()
+    kind, text, chat_id, src = row[0], row[1], row[2], row[3]
+    try:
+        close_item_file(kind, id_)
+    except OSError:
+        logging.exception("cannot update list file")
+    head = text.strip().splitlines()[0][:200] if text.strip() else ""
+    msg = (f"✅ Баг #{id_} исправлен: {head}" if kind == "bug" else f"✨ Пожелание #{id_} реализовано: {head}")
+    if note:
+        msg += f"\n{note}"
+    return text, chat_id, src, msg
+
+
+def ticked_in_files() -> list[int]:
+    """Ids of open DB items whose line in bugs.md / wishes.md was ticked `[x]` by hand (or by an agent)."""
+    import re
+    ticked = []
+    con = db()
+    for path, _ in TARGETS.values():
+        if not path.exists():
+            continue
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            mt = re.match(r"- \[x\] .*tg#(\d+),", ln)
+            if mt:
+                id_ = int(mt.group(1))
+                st = con.execute("SELECT status FROM items WHERE id=?", (id_,)).fetchone()
+                if st and st[0] == "open":
+                    ticked.append(id_)
+    con.close()
+    return ticked
+
+
 def items_markdown(include_done: bool = False) -> str:
     con = db()
     out = []
@@ -179,7 +220,7 @@ def run_bot() -> None:
     import json
 
     from anthropic import AsyncAnthropic
-    from telegram import Update
+    from telegram import ReplyParameters, Update
     from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
     token = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -281,19 +322,13 @@ def run_bot() -> None:
         try:
             id_ = int((ctx.args or [""])[0].lstrip("#"))
         except ValueError:
-            await m.reply_text("Использование: /done номер")
+            await m.reply_text("Использование: /done номер [примечание, например версия]")
             return
-        con = db()
-        row = con.execute("SELECT kind FROM items WHERE id=?", (id_,)).fetchone()
-        n = con.execute("UPDATE items SET status='done' WHERE id=?", (id_,)).rowcount
-        con.commit()
-        con.close()
-        if row:
-            try:
-                close_item_file(row[0], id_)
-            except OSError:
-                logging.exception("cannot update list file")
-        await m.reply_text("Закрыто." if n else "Нет такой записи.")
+        res = finish_item(id_, " ".join((ctx.args or [])[1:]).strip())
+        if res is None:
+            await m.reply_text("Нет такой открытой записи.")
+            return
+        await announce(ctx.bot, res)
 
     async def extract(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         chat, user, m = update.effective_chat, update.effective_user, update.effective_message
@@ -337,7 +372,33 @@ def run_bot() -> None:
             await update.effective_message.reply_text(
                 f"chat_id: {update.effective_chat.id}\nuser_id: {update.effective_user.id}")
 
-    app = Application.builder().token(token).build()
+    async def announce(bot, res) -> None:
+        """Post the status into the chat where the item was reported (as a reply to the source message if known)."""
+        _, chat_id, src, msg = res
+        if chat_id is None:
+            return
+        try:
+            rp = ReplyParameters(message_id=src, allow_sending_without_reply=True) if src else None
+            await bot.send_message(chat_id, msg, reply_parameters=rp)
+        except Exception:
+            logging.exception("cannot post status to chat %s", chat_id)
+
+    async def watch_files(app) -> None:
+        """Every 30 s: items ticked [x] in bugs.md / wishes.md get announced to their chat."""
+        while True:
+            await asyncio.sleep(30)
+            try:
+                for id_ in ticked_in_files():
+                    res = finish_item(id_)
+                    if res:
+                        await announce(app.bot, res)
+            except Exception:
+                logging.exception("file watcher failed")
+
+    async def post_init(app) -> None:
+        app.bot_data["watcher"] = asyncio.create_task(watch_files(app))  # keep a reference
+
+    app = Application.builder().token(token).post_init(post_init).build()
     app.add_handler(CommandHandler("analyze", analyze))
     app.add_handler(CommandHandler("id", chat_id_cmd))
     app.add_handler(CommandHandler("bug", bug_cmd))
