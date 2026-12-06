@@ -329,7 +329,7 @@ export function DisplaysFolder({
                 name={d.row.caption}
                 ty=""
                 detail={`${d.menu ? "меню" : ""}${d.row.id === current ? " ●" : ""}`}
-                missing={!d.row.placed}
+                missing={false}
                 missingTitle={NOT_ON_SHEET}
                 title="Щелчок — открыть в конструкторе экранов. Двойной щелчок — свойства; перетащите на плату (вид «Логика»), чтобы поставить."
                 onDragStart={(e) => {
