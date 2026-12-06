@@ -4,6 +4,7 @@ Run:      python bot.py
 Export:   python bot.py export --hours 24 [--chat CHAT_ID]   (text dump, e.g. to paste into a Claude session)
 """
 import argparse
+import re
 import asyncio
 import logging
 import os
@@ -80,23 +81,10 @@ def sync_item_file(kind: str, id_: int, text: str, author: str, ts: int) -> None
     path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
 
 
-def close_item_file(kind: str, id_: int) -> None:
-    """Tick the box of tg#id in the list file."""
-    path, _ = TARGETS[kind]
-    if not path.exists():
-        return
-    tag = f"tg#{id_},"
-    lines = path.read_text(encoding="utf-8").splitlines()
-    for i, ln in enumerate(lines):
-        if ln.startswith("- [ ] ") and tag in ln:
-            lines[i] = "- [x] " + ln[6:]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 def add_item(kind: str, text: str, author: str, chat_id: int | None, src: int | None, source: str = "user") -> int | None:
     """Insert an item; returns its id, or None if an identical open item already exists."""
     con = db()
-    dup = con.execute("SELECT 1 FROM items WHERE kind=? AND text=? AND status='open'", (kind, text)).fetchone()
+    dup = con.execute("SELECT 1 FROM items WHERE kind=? AND text=? AND status!='done'", (kind, text)).fetchone()
     if dup:
         con.close()
         return None
@@ -113,45 +101,88 @@ def add_item(kind: str, text: str, author: str, chat_id: int | None, src: int | 
     return cur.lastrowid
 
 
-def finish_item(id_: int, note: str = "") -> tuple[str, int | None, int | None, str] | None:
-    """Mark an open item done. Returns (text, chat_id, src_message_id, announcement) or None if absent/already done."""
+RANK = {"open": 0, "work": 1, "done": 2}
+MARK = {"open": " ", "work": "~", "done": "x"}
+FROM_MARK = {v: k for k, v in MARK.items()}
+LINE_RE = re.compile(r"- \[([ ~x])\] .*tg#(\d+),")
+REPORT = "  Отчёт:"
+
+
+def set_item_file(kind: str, id_: int, status: str, note: str) -> None:
+    """Set the checkbox of tg#id in the list file and add a `  Отчёт: ...` line if a note is given."""
+    path, _ = TARGETS[kind]
+    if not path.exists():
+        return
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for i, ln in enumerate(lines):
+        m = LINE_RE.match(ln)
+        if m and int(m.group(2)) == id_:
+            lines[i] = f"- [{MARK[status]}] " + ln[6:]
+            end = i + 1
+            while end < len(lines) and lines[end].startswith("  "):
+                end += 1
+            if note:  # the latest report replaces the previous one
+                rep = next((j for j in range(i + 1, end) if lines[j].startswith(REPORT)), None)
+                if rep is None:
+                    lines.insert(end, f"{REPORT} {note}")
+                else:
+                    lines[rep] = f"{REPORT} {note}"
+            break
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def set_status(id_: int, new: str, note: str = "") -> tuple[str, int | None, int | None, str] | None:
+    """Move an item forward (open -> work -> done). Returns (text, chat_id, src_message_id, announcement),
+    or None if the item is absent or already at/after that status."""
     con = db()
     row = con.execute("SELECT kind, text, chat_id, src_message_id, status FROM items WHERE id=?", (id_,)).fetchone()
-    if row is None or row[4] != "open":
+    if row is None or RANK[row[4]] >= RANK[new]:
         con.close()
         return None
-    con.execute("UPDATE items SET status='done' WHERE id=?", (id_,))
+    con.execute("UPDATE items SET status=? WHERE id=?", (new, id_))
     con.commit()
     con.close()
     kind, text, chat_id, src = row[0], row[1], row[2], row[3]
     try:
-        close_item_file(kind, id_)
+        set_item_file(kind, id_, new, note)
     except OSError:
         logging.exception("cannot update list file")
     head = text.strip().splitlines()[0][:200] if text.strip() else ""
-    msg = (f"✅ Баг #{id_} исправлен: {head}" if kind == "bug" else f"✨ Пожелание #{id_} реализовано: {head}")
+    bug = kind == "bug"
+    msg = {
+        "work": f"🛠 Баг #{id_} взят в работу: {head}" if bug else f"🛠 Пожелание #{id_} в работе: {head}",
+        "done": f"✅ Баг #{id_} исправлен: {head}" if bug else f"✨ Пожелание #{id_} реализовано: {head}",
+    }[new]
     if note:
-        msg += f"\n{note}"
+        msg += f"\nОтчёт: {note}"
     return text, chat_id, src, msg
 
 
-def ticked_in_files() -> list[int]:
-    """Ids of open DB items whose line in bugs.md / wishes.md was ticked `[x]` by hand (or by an agent)."""
-    import re
-    ticked = []
+def changed_in_files() -> list[tuple[int, str, str]]:
+    """(id, new_status, note) for items whose checkbox in bugs.md / wishes.md is ahead of the DB status
+    (`[~]` = in work, `[x]` = done), set by hand or by an agent. A `  Отчёт: ...` line under the entry is the note."""
+    out = []
     con = db()
     for path, _ in TARGETS.values():
         if not path.exists():
             continue
-        for ln in path.read_text(encoding="utf-8").splitlines():
-            mt = re.match(r"- \[x\] .*tg#(\d+),", ln)
-            if mt:
-                id_ = int(mt.group(1))
-                st = con.execute("SELECT status FROM items WHERE id=?", (id_,)).fetchone()
-                if st and st[0] == "open":
-                    ticked.append(id_)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for i, ln in enumerate(lines):
+            m = LINE_RE.match(ln)
+            if not m or m.group(1) == " ":
+                continue
+            id_, new = int(m.group(2)), FROM_MARK[m.group(1)]
+            st = con.execute("SELECT status FROM items WHERE id=?", (id_,)).fetchone()
+            if st and RANK[new] > RANK[st[0]]:
+                note = ""
+                for x in lines[i + 1:]:
+                    if not x.startswith("  "):
+                        break
+                    if x.startswith(REPORT):
+                        note = x[len(REPORT):].strip()
+                out.append((id_, new, note))
     con.close()
-    return ticked
+    return out
 
 
 def items_markdown(include_done: bool = False) -> str:
@@ -160,12 +191,12 @@ def items_markdown(include_done: bool = False) -> str:
     for kind, title in KINDS.items():
         q = "SELECT id, text, author, ts, status FROM items WHERE kind=?"
         if not include_done:
-            q += " AND status='open'"
+            q += " AND status!='done'"
         rows = con.execute(q + " ORDER BY id", (kind,)).fetchall()
         out.append(f"## {title}\n")
         for id_, text, author, ts, status in rows:
             d = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
-            out.append(f"- [{'x' if status == 'done' else ' '}] #{id_} {text} ({author}, {d})")
+            out.append(f"- [{MARK[status]}] #{id_} {text} ({author}, {d})")
         if not rows:
             out.append("- (пусто)")
         out.append("")
@@ -319,7 +350,7 @@ def run_bot() -> None:
             for i in range(0, len(text), TG_LIMIT):
                 await m.reply_text(text[i:i + TG_LIMIT])
 
-    async def done_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    async def status_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE, new: str) -> None:
         m, user = update.effective_message, update.effective_user
         if m is None or user is None or not staff_ok(update):
             return
@@ -329,13 +360,19 @@ def run_bot() -> None:
         try:
             id_ = int((ctx.args or [""])[0].lstrip("#"))
         except ValueError:
-            await m.reply_text("Использование: /done номер [примечание, например версия]")
+            await m.reply_text(f"Использование: /{'work' if new == 'work' else 'done'} номер [отчёт: что сделано, версия]")
             return
-        res = finish_item(id_, " ".join((ctx.args or [])[1:]).strip())
+        res = set_status(id_, new, " ".join((ctx.args or [])[1:]).strip())
         if res is None:
-            await m.reply_text("Нет такой открытой записи.")
+            await m.reply_text("Нет такой записи или она уже в этом (или более позднем) статусе.")
             return
         await announce(ctx.bot, res)
+
+    async def done_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        await status_cmd(update, ctx, "done")
+
+    async def work_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        await status_cmd(update, ctx, "work")
 
     async def extract(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         chat, user, m = update.effective_chat, update.effective_user, update.effective_message
@@ -391,12 +428,12 @@ def run_bot() -> None:
             logging.exception("cannot post status to chat %s", chat_id)
 
     async def watch_files(app) -> None:
-        """Every 30 s: items ticked [x] in bugs.md / wishes.md get announced to their chat."""
+        """Every 30 s: items marked [~] / [x] in bugs.md / wishes.md get announced to their chat."""
         while True:
             await asyncio.sleep(30)
             try:
-                for id_ in ticked_in_files():
-                    res = finish_item(id_)
+                for id_, new, note in changed_in_files():
+                    res = set_status(id_, new, note)
                     if res:
                         await announce(app.bot, res)
             except Exception:
@@ -412,6 +449,7 @@ def run_bot() -> None:
     app.add_handler(CommandHandler("wish", wish_cmd))
     app.add_handler(CommandHandler("list", list_cmd))
     app.add_handler(CommandHandler("done", done_cmd))
+    app.add_handler(CommandHandler("work", work_cmd))
     app.add_handler(CommandHandler("extract", extract))
     app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND & ~filters.ChatType.PRIVATE, collect))
     logging.info("bot started, model=%s", model)
