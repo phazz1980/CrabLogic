@@ -101,6 +101,13 @@ if (EMBED) document.documentElement.classList.add("embed");
 function toEditor(message) {
   if (EMBED && window.parent !== window) window.parent.postMessage(message, "*");
 }
+// Keys typed inside the frame do not reach the editor's window: undo and redo are passed on to it.
+if (EMBED) document.addEventListener("keydown", (ev) => {
+  if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.target.closest?.("input, select, textarea")) return;
+  if (ev.code !== "KeyZ" && ev.code !== "KeyY") return;
+  ev.preventDefault();
+  toEditor({ type: "crab-key", code: ev.code, shift: ev.shiftKey });
+});
 // items: [{ key, name }]; onAdd(key) is called on a click. Rebuilt only when the item list changes.
 function buildPalette(items, onAdd, title) {
   const el = $("palette");

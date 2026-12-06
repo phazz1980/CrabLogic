@@ -54,7 +54,12 @@ export function WebFrame({ path, designer = false, revision = 0, onSet }: WebFra
     const el = frame.current;
     el?.addEventListener("load", send);
     const onMessage = (ev: MessageEvent) => {
-      const data = ev.data as { type?: string; port?: unknown; value?: unknown } | null;
+      const data = ev.data as { type?: string; port?: unknown; value?: unknown; code?: unknown; shift?: unknown } | null;
+      // Ctrl+Z / Ctrl+Y typed inside the frame: the editor's own shortcut handler takes them.
+      if (ev.source === frame.current?.contentWindow && data?.type === "crab-key" && typeof data.code === "string") {
+        window.dispatchEvent(new KeyboardEvent("keydown", { code: data.code, key: data.code === "KeyZ" ? "z" : "y", ctrlKey: true, shiftKey: data.shift === true }));
+        return;
+      }
       if (ev.source !== frame.current?.contentWindow || data?.type !== "crab-sim-set") return;
       if (typeof data.port !== "string" || !simFrame()) return;
       const v = data.value;
