@@ -312,6 +312,12 @@ fn connect_session(
         thread::sleep(FRAME_EVERY);
         live = session.snapshot();
     }
+    // The link never came up (a closed socket, a wrong address): say so, not a dead "connected" state.
+    if !live.connected && !live.needs_password {
+        let status = live.status.clone();
+        drop(session);
+        return Err(status);
+    }
     // A board with the master of another chip: nothing to debug, and the editor must not upload to it.
     if let Some(message) =
         crab_core::pins::master_chip_mismatch(&project.config.board, &live.modcaps)
