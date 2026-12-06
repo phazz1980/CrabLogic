@@ -745,7 +745,7 @@ export function ProjectPanel({
             onDesigner={(id) => sendToDesigner({ display: id })}
           />
         )}
-        {mode === "screens" && <DisplaySettings revision={revision} onEdited={onReload} onError={onError} />}
+        {mode === "screens" && <DisplaySettings revision={revision} onOpenProperties={onOpenProperties} onError={onError} />}
 
         {mode === "logic" && tree && tab === "tree" && logicTree(tree)}
         {mode === "logic" && tree && tab === "blocks" && (

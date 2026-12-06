@@ -104,6 +104,7 @@ export function SubGroup({
   onAdd,
   defaultOpen = true,
   card = false,
+  action,
   children,
 }: {
   title: string;
@@ -112,6 +113,8 @@ export function SubGroup({
   onAdd?: (x: number, y: number) => void;
   defaultOpen?: boolean;
   card?: boolean;
+  /** A small button after the title (settings of the group). */
+  action?: ReactNode;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -152,6 +155,7 @@ export function SubGroup({
             <Plus className="size-3.5" />
           </button>
         )}
+        {action}
         {count !== undefined && <span className="ml-auto text-[11px] text-muted-foreground">{count}</span>}
       </div>
       {/* the rows of a nested group hang on a guide line under its arrow */}

@@ -1,9 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import * as api from "@crab/shared/api";
 import type { BlockInfo } from "@crab/shared/api";
-import type { I2cTree } from "@crab/shared/api";
-import { I2cDialog } from "@/components/I2cDialog";
-import { SubGroup } from "@/components/treeParts";
+import { SettingsIcon } from "@/components/SettingsIcon";
+import { Empty, SubGroup } from "@/components/treeParts";
 import {
   designerView,
   onDesignerView,
@@ -11,32 +10,26 @@ import {
   startPanelDrag,
   widgetDragText,
 } from "@crab/shared/components/designerLink";
-import { ParamField } from "@/logic/PropertiesPanel";
 import { WidgetName } from "@/components/WebWidgets";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 
 const useView = () => useSyncExternalStore(onDesignerView, designerView);
 
-/** Left panel of the screen constructor: the settings of the display it shows. */
+/** Left panel of the screen constructor: the display it shows; its settings are in the properties window. */
 export function DisplaySettings({
   revision,
-  onEdited,
+  onOpenProperties,
   onError,
 }: {
   revision: number;
-  onEdited: () => Promise<void>;
+  onOpenProperties: (id: string) => void;
   onError: (e: unknown) => void;
 }) {
   const { display } = useView();
   const [info, setInfo] = useState<BlockInfo | null>(null);
-  const [bus, setBus] = useState<I2cTree | null>(null);
-  const [busOpen, setBusOpen] = useState(false);
 
   useEffect(() => {
     if (!display) {
       setInfo(null);
-      setBus(null);
       return;
     }
     let cancelled = false;
@@ -50,18 +43,6 @@ export function DisplaySettings({
     };
   }, [display, revision, onError]);
 
-  useEffect(() => {
-    if (!display) return;
-    let cancelled = false;
-    api
-      .projectTree()
-      .then((tree) => !cancelled && setBus(tree.i2c))
-      .catch((e: unknown) => !cancelled && onError(e));
-    return () => {
-      cancelled = true;
-    };
-  }, [display, revision, onError]);
-
   if (!display || !info) {
     return (
       <div className="px-2 py-0.5 text-xs text-muted-foreground">
@@ -69,64 +50,23 @@ export function DisplaySettings({
       </div>
     );
   }
-  const commit = async (name: string, value: unknown) => {
-    try {
-      await api.runCommand("set_params", { id: info.id, params: { [name]: value } });
-    } catch (e) {
-      onError(e);
-    }
-    await onEdited();
-  };
   return (
-    <SubGroup card title={`Дисплей ${info.id}`}>
-      {bus && (
-        <Card className="mb-1 shadow-none">
-          <CardContent className="flex items-center justify-between gap-2 p-1.5 text-xs">
-            <span className="min-w-0 truncate">
-              {bus.set
-                ? `Шина I²C: SDA GPIO${bus.sda} · SCL GPIO${bus.scl}`
-                : bus.sda >= 0
-                  ? `Шина I²C платы по умолчанию: SDA GPIO${bus.sda} · SCL GPIO${bus.scl}`
-                  : "Шина I²C не задана"}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-6 shrink-0"
-              onClick={() => setBusOpen(true)}
-              title="Редактировать шину I²C"
-              aria-label="Редактировать шину I²C"
-            >
-              <svg
-                className="size-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12.5 3H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6.5" />
-                <path d="m15 5 4 4" />
-                <path d="m14 19 5-5 2 2-5 5-3 1z" />
-              </svg>
-            </Button>
-          </CardContent>
-        </Card>
-      )}
-      <div className="space-y-0.5">
-        {info.params.filter((p) => p.name !== "sda" && p.name !== "scl").map((p) => (
-          <ParamField
-            key={`${p.name}:${revision}`}
-            param={p}
-            blockKind={info.kind}
-            stacked
-            onCommit={(v) => void commit(p.name, v)}
-          />
-        ))}
-      </div>
-      {busOpen && bus && <I2cDialog bus={bus} onClose={() => setBusOpen(false)} onSaved={onEdited} />}
+    <SubGroup
+      card
+      title={`Дисплей ${info.id}`}
+      action={
+        <button
+          type="button"
+          title="Настройки дисплея"
+          aria-label="Настройки дисплея"
+          onClick={() => onOpenProperties(info.id)}
+          className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <SettingsIcon className="size-3.5" />
+        </button>
+      }
+    >
+      <Empty text="Виджеты — из палитры справа." />
     </SubGroup>
   );
 }

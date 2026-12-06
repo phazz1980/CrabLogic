@@ -1,4 +1,5 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { SettingsIcon } from "@/components/SettingsIcon";
 import * as api from "@crab/shared/api";
 import type { BlockInfo, I2cTree, ParamInfo } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
@@ -419,13 +420,7 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
               onClick={() => setBusOpen(true)}
               title="Настроить шину…"
             >
-              <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12.5 3H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6.5" />
-                <path d="M15 7v3" />
-                <path d="M15 14v3" />
-                <path d="M20 7v3" />
-                <path d="M20 14v3" />
-              </svg>
+              <SettingsIcon className="size-4" />
             </Button>
           </CardContent>
         </Card>

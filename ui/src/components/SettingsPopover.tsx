@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Moon, Settings, Sun } from "lucide-react";
+import { SettingsIcon } from "@/components/SettingsIcon";
+import { Check, Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -38,7 +39,7 @@ export function SettingsPopover({ theme }: { theme: ThemeControls }) {
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
         >
-          <Settings />
+          <SettingsIcon />
         </Button>
       </Tooltip>
 

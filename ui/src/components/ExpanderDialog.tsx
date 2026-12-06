@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { SettingsIcon } from "@/components/SettingsIcon";
 import * as api from "@crab/shared/api";
 import type { ExpanderItem, I2cTree } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
@@ -134,19 +135,7 @@ export function ExpanderDialog({ expander, bus, onClose, onSaved }: ExpanderDial
                 title="Редактировать шину I²C"
                 aria-label="Редактировать шину I²C"
               >
-                <svg
-                  className="size-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M12.5 3H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6.5" />
-                  <path d="m15 5 4 4" />
-                  <path d="m14 19 5-5 2 2-5 5-3 1z" />
-                </svg>
+                <SettingsIcon className="size-4" />
               </Button>
             </div>
             <label className="flex flex-col gap-1">
