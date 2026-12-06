@@ -194,11 +194,14 @@ function TextField({ param, onCommit }: { param: ParamInfo; onCommit: (v: string
 export function ParamField({
   param,
   blockKind,
+  busPin,
   onCommit,
   stacked = false,
 }: {
   param: ParamInfo;
   blockKind?: string;
+  /** The pin the shared I²C bus gives this parameter (SDA / SCL of a display); shown when the block holds none. */
+  busPin?: number;
   onCommit: (v: unknown) => void;
   stacked?: boolean;
 }) {
@@ -228,7 +231,9 @@ export function ParamField({
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-xs text-foreground">
             {param.value === -1 || param.value === undefined
-              ? "не используется"
+              ? busPin !== undefined && busPin >= 0
+                ? `GPIO${busPin} (шина I²C)`
+                : "не используется"
               : `GPIO${String(param.value)}`}
           </span>
         </div>
@@ -468,6 +473,7 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
                 key={`${p.name}:${revision}`}
                 param={p}
                 blockKind={info.kind}
+                busPin={onBus && bus ? (p.name === "sda" ? bus.sda : p.name === "scl" ? bus.scl : undefined) : undefined}
                 onCommit={(v) => void setParam(p.name, v)}
               />
             ))
