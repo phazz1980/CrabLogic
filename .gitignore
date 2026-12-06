@@ -31,3 +31,7 @@ node_modules/
 
 # Plan execution ledgers (superpowers)
 .superpowers/
+
+# Telegram bot secrets and data
+/scripts/telegram-bot/.env
+/scripts/telegram-bot/messages.db
