@@ -16,7 +16,7 @@ interface UpdateInfo {
   notes: string[];
 }
 
-type Shown = { kind: "newer"; info: UpdateInfo } | { kind: "same"; version: string } | { kind: "error"; text: string };
+type Shown = { kind: "checking" } | { kind: "newer"; info: UpdateInfo } | { kind: "same"; version: string } | { kind: "error"; text: string };
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -29,12 +29,13 @@ export function UpdateNotice() {
 
   const check = useCallback(async (manual: boolean) => {
     if (!isTauri()) return;
+    if (manual) setShown({ kind: "checking" });
     try {
       const info = await invoke<UpdateInfo>("check_update");
       if (info.newer) setShown({ kind: "newer", info });
-      else if (manual) setShown({ kind: "same", version: info.current });
+      else setShown(manual ? { kind: "same", version: info.current } : null);
     } catch (e) {
-      if (manual) setShown({ kind: "error", text: String(e) });
+      setShown(manual ? { kind: "error", text: String(e) } : null);
     }
   }, []);
 
@@ -55,6 +56,7 @@ export function UpdateNotice() {
       role="status"
       className="selectable fixed right-3 bottom-9 z-40 w-96 max-w-[calc(100vw-1.5rem)] rounded-md border bg-card p-3 text-sm text-card-foreground shadow-lg"
     >
+      {shown.kind === "checking" && <div className="font-medium">Проверяю обновления…</div>}
       {shown.kind === "newer" && (
         <>
           <div className="font-medium">Вышла версия {shown.info.latest}</div>
