@@ -258,7 +258,9 @@ def run_bot() -> None:
     model = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
     allowed_chats = {int(x) for x in os.environ.get("ALLOWED_CHAT_IDS", "").split(",") if x.strip()}
     admins = {int(x) for x in os.environ.get("ADMIN_USER_IDS", "").split(",") if x.strip()}
-    claude = AsyncAnthropic()  # reads ANTHROPIC_API_KEY
+    # The key is optional: without it only /analyze and /extract are unavailable.
+    claude = AsyncAnthropic() if os.environ.get("ANTHROPIC_API_KEY") else None
+    no_key = "Не задан ANTHROPIC_API_KEY в .env: эта команда недоступна (сбор сообщений, /bug, /wish работают)."
     db().close()  # create schema
 
     def chat_ok(chat_id: int) -> bool:
@@ -297,6 +299,9 @@ def run_bot() -> None:
             return
         if admins and user.id not in admins:
             await m.reply_text("Команда доступна только администраторам бота.")
+            return
+        if claude is None:
+            await m.reply_text(no_key)
             return
         hours, question = parse_hours(ctx.args or [])
         rows = fetch(chat.id, int(time.time() - hours * 3600))
@@ -380,6 +385,9 @@ def run_bot() -> None:
             return
         if admins and user.id not in admins:
             await m.reply_text("Команда доступна только администраторам бота.")
+            return
+        if claude is None:
+            await m.reply_text(no_key)
             return
         hours, _ = parse_hours(ctx.args or [])
         rows = fetch(chat.id, int(time.time() - hours * 3600))

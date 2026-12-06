@@ -5,7 +5,7 @@
 ## Установка
 1. @BotFather → `/newbot` → токен. Затем `/setprivacy` → **Disable** (иначе бот не видит обычные сообщения в группе).
 2. Добавьте бота в группу.
-3. `pip install -r requirements.txt`, скопируйте `.env.example` в `.env`, впишите токен и `ANTHROPIC_API_KEY`.
+3. `pip install -r requirements.txt`, скопируйте `.env.example` в `.env`, впишите токен. `ANTHROPIC_API_KEY` необязателен: он нужен только для `/analyze` и `/extract`; без него остальное (сбор, `/bug`, `/wish`, `/list`, `/work`, `/done`) работает, а эти две команды отвечают, что ключ не задан.
 4. `python bot.py`
 
 ## Команды в группе
