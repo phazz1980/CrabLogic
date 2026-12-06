@@ -61,6 +61,8 @@ TARGETS = {
     "wish": (Path(os.environ.get("WISHES_FILE", ROOT / "wishes.md")), "# Пожелания\n"),
 }
 SECTION = "## Из Telegram"
+# The list files live in a public repository: author names are not written there unless asked.
+WRITE_AUTHORS = os.environ.get("WRITE_AUTHORS", "") == "1"
 
 # Last status announced to Telegram per item id. Kept in git (not in the SQLite cache) so that a fresh
 # machine / CI run can tell "file is ahead of what was announced" from "nothing changed".
@@ -91,7 +93,8 @@ def sync_item_file(kind: str, id_: int, text: str, author: str, ts: int, chat_id
     d = datetime.fromtimestamp(ts, timezone.utc).strftime("%d.%m.%Y")
     first, *rest = text.strip().splitlines() or [""]
     tag = f"tg#{id_}" + (f"@{chat_id}" if chat_id is not None else "") + (f":{src}" if src else "")
-    entry = [f"- [ ] **{first}** (Telegram {tag}, {author}, {d})"] + [f"  {r}" for r in rest]
+    who = f"{author}, " if WRITE_AUTHORS else ""
+    entry = [f"- [ ] **{first}** (Telegram {tag}, {who}{d})"] + [f"  {r}" for r in rest]
     if SECTION not in lines:
         lines += ["", SECTION, ""]
     start = lines.index(SECTION)
@@ -130,7 +133,7 @@ MARK = {"open": " ", "work": "~", "done": "x"}
 FROM_MARK = {v: k for k, v in MARK.items()}
 LINE_RE = re.compile(r"- \[([ ~x])\] .*tg#(\d+)(?:@-?\d+(?::\d+)?)?,")
 ENTRY_RE = re.compile(
-    r"- \[([ ~x])\] \*\*(.*)\*\* \(Telegram tg#(\d+)(?:@(-?\d+)(?::(\d+))?)?, (.*), (\d\d\.\d\d\.\d{4})\)\s*$")
+    r"- \[([ ~x])\] \*\*(.*)\*\* \(Telegram tg#(\d+)(?:@(-?\d+)(?::(\d+))?)?(?:, (.*))?, (\d\d\.\d\d\.\d{4})\)\s*$")
 REPORT = "  Отчёт:"
 
 
@@ -237,7 +240,7 @@ def restore_from_files() -> int:
             cur = con.execute(
                 "INSERT OR IGNORE INTO items (id, kind, text, author, chat_id, src_message_id, ts, status, source) "
                 "VALUES (?,?,?,?,?,?,?,?,'restored')",
-                (int(id_), kind, "\n".join(text), author, int(chat) if chat else None,
+                (int(id_), kind, "\n".join(text), author or "", int(chat) if chat else None,
                  int(src) if src else None, ts, state.get(id_, FROM_MARK[mark])),
             )
             restored += cur.rowcount
@@ -257,7 +260,7 @@ def items_markdown(include_done: bool = False) -> str:
         out.append(f"## {title}\n")
         for id_, text, author, ts, status in rows:
             d = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
-            out.append(f"- [{MARK[status]}] #{id_} {text} ({author}, {d})")
+            out.append(f"- [{MARK[status]}] #{id_} {text} ({author + ', ' if author else ''}{d})")
         if not rows:
             out.append("- (пусто)")
         out.append("")
@@ -563,6 +566,7 @@ def run_bot(once: bool = False) -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # request URLs contain the bot token; CI logs are public
     load_env()
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd")
