@@ -62,9 +62,14 @@ fn fetch() -> Result<UpdateInfo, String> {
         .timeout(Duration::from_secs(15))
         .build();
     let release: ApiRelease = agent
-        .get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .get(&format!(
+            "https://api.github.com/repos/{REPO}/releases/latest"
+        ))
         .set("Accept", "application/vnd.github+json")
-        .set("User-Agent", concat!("CrabLogic/", env!("CARGO_PKG_VERSION")))
+        .set(
+            "User-Agent",
+            concat!("CrabLogic/", env!("CARGO_PKG_VERSION")),
+        )
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(404, _) => "релизов в репозитории пока нет".to_owned(),
@@ -79,7 +84,10 @@ fn fetch() -> Result<UpdateInfo, String> {
     let latest = release.tag_name.trim_start_matches('v').to_owned();
     Ok(UpdateInfo {
         newer: is_newer(&latest, &current),
-        url: format!("https://github.com/{REPO}/releases/tag/{}", release.tag_name),
+        url: format!(
+            "https://github.com/{REPO}/releases/tag/{}",
+            release.tag_name
+        ),
         notes: notes_of(release.body.as_deref().unwrap_or("")),
         current,
         latest,
@@ -99,7 +107,11 @@ pub async fn check_update() -> Result<UpdateInfo, String> {
 pub fn open_release_page(tag: Option<String>) -> Result<(), String> {
     let tag = tag.unwrap_or_default();
     // Only a plain version tag goes into the address.
-    let url = if !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+    let url = if !tag.is_empty()
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
         format!("https://github.com/{REPO}/releases/tag/{tag}")
     } else {
         format!("https://github.com/{REPO}/releases/latest")
