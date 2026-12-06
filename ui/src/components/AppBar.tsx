@@ -9,9 +9,7 @@ import {
   Menu,
   Package,
   Play,
-  Plug,
   Redo2,
-  RefreshCw,
   Save,
   Settings,
   Square,
@@ -21,6 +19,7 @@ import {
 } from "lucide-react";
 import * as api from "@crab/shared/api";
 import type { ExampleOption, PortInfo, Status } from "@crab/shared/api";
+import { PortPicker, linkOf } from "@/components/PortPicker";
 import { Button } from "@/components/ui/button";
 import { CHECK_UPDATE_EVENT } from "@/components/UpdateNotice";
 import { Separator } from "@/components/ui/separator";
@@ -476,7 +475,7 @@ export function AppBar({
   /** Check, build and upload need a loaded project, which may still have no file yet. */
   const projectLoaded = status?.name != null;
   const actionsOff = busy || !projectLoaded;
-  const selectedPort = port === "" ? null : port;
+  const selectedPort = linkOf(port);
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-2 text-card-foreground">
@@ -544,33 +543,7 @@ export function AppBar({
 
       <Separator className="mx-1 h-6 w-px" />
 
-      <div className="flex items-center gap-1 rounded-lg border border-input bg-background/60 px-2">
-        <Plug className="size-3.5 shrink-0 text-muted-foreground" />
-        <select
-          aria-label="Порт"
-          value={port}
-          onChange={(e) => onPortChange(e.target.value)}
-          className="h-7 max-w-36 bg-transparent pr-1 text-xs text-foreground outline-none"
-        >
-          <option value="">авто</option>
-          {ports.map((p) => (
-            <option key={p.name} value={p.name}>
-              {p.label}
-            </option>
-          ))}
-        </select>
-      </div>
-      <Tooltip content="Найти порты заново">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Найти порты заново"
-          disabled={scanningPorts}
-          onClick={() => void scanPorts()}
-        >
-          <RefreshCw className={cn(scanningPorts && "animate-spin")} />
-        </Button>
-      </Tooltip>
+      <PortPicker ports={ports} port={port} scanning={scanningPorts} onPortChange={onPortChange} onScan={() => void scanPorts()} />
 
       <Separator className="mx-1 h-6 w-px" />
 

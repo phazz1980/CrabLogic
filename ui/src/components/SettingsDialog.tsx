@@ -6,13 +6,11 @@ import {
   PERIODS_MS,
   type EditorSettings,
   type NewProjectOptions,
-  type PortInfo,
   type ProjectSettings,
   type Status,
 } from "@crab/shared/api";
 import { SEEDS, toHex } from "@crab/shared/theme/material";
 import { BoardEditorDialog } from "@/components/BoardEditorDialog";
-import { FindBoardPanel } from "@/components/FindBoardPanel";
 import { Switch } from "@/components/Switch";
 import { TelemetryPreview } from "@/components/TelemetryConsentDialog";
 import { Button } from "@/components/ui/button";
@@ -64,7 +62,6 @@ export function SettingsDialog({
 
   const [projectForm, setProjectForm] = useState<ProjectSettings | null>(null);
   const [options, setOptions] = useState<NewProjectOptions | null>(null);
-  const [ports, setPorts] = useState<PortInfo[]>([]);
   const [projectBusy, setProjectBusy] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [boardEditor, setBoardEditor] = useState<{ id: string | null } | null>(null);
@@ -95,12 +92,11 @@ export function SettingsDialog({
       return;
     }
     let alive = true;
-    Promise.all([api.projectSettings(), api.newProjectOptions(), api.listPorts().catch(() => [])])
-      .then(([proj, opts, portList]) => {
+    Promise.all([api.projectSettings(), api.newProjectOptions()])
+      .then(([proj, opts]) => {
         if (!alive) return;
         setProjectForm(proj);
         setOptions(opts);
-        setPorts(portList);
         setProjectError(null);
       })
       .catch((e: unknown) => {
@@ -446,47 +442,6 @@ export function SettingsDialog({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      <label
-                        className="flex flex-col gap-1 text-sm"
-                        title="COM-порт для заливки и отладки по USB; «авто» выбирает единственный подключённый порт"
-                      >
-                        <span className="text-muted-foreground">Порт</span>
-                        <select
-                          value={projectForm.port ?? ""}
-                          onChange={(e) => setProjectForm({ ...projectForm, port: e.target.value || null })}
-                          className={FIELD_CLASS}
-                        >
-                          <option value="">авто</option>
-                          {ports.map((p) => (
-                            <option key={p.name} value={p.name}>
-                              {p.label}
-                            </option>
-                          ))}
-                          {projectForm.port && !ports.some((p) => p.name === projectForm.port) && (
-                            <option value={projectForm.port}>{projectForm.port}</option>
-                          )}
-                        </select>
-                      </label>
-
-                      <label
-                        className="flex flex-col gap-1 text-sm"
-                        title="IP-адрес или имя платы для заливки и отладки по Wi-Fi / Ethernet, когда USB не подключён"
-                      >
-                        <span className="text-muted-foreground">Сетевой адрес (host)</span>
-                        <input
-                          value={projectForm.host ?? ""}
-                          onChange={(e) => setProjectForm({ ...projectForm, host: e.target.value || null })}
-                          placeholder="192.168.1.50"
-                          className={FIELD_CLASS}
-                        />
-                      </label>
-                    </div>
-                    <FindBoardPanel
-                      host={projectForm.host ?? ""}
-                      port={projectForm.port}
-                      onPick={(host) => setProjectForm({ ...projectForm, host })}
-                    />
                   </div>
 
                   {projectError && <p className="text-sm text-destructive">{projectError}</p>}
