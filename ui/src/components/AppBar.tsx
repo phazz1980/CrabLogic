@@ -246,7 +246,7 @@ function BurgerMenu({
             />
             <MenuAction
               label="Залить мастер-прошивку"
-              disabled={!hasProject || !idle}
+              disabled={!hasProject || !idle || selectedPort?.startsWith("tcp:")}
               onClick={() => pick(() => onFlash(selectedPort))}
             />
             <MenuAction
@@ -476,6 +476,8 @@ export function AppBar({
   const projectLoaded = status?.name != null;
   const actionsOff = busy || !projectLoaded;
   const selectedPort = linkOf(port);
+  /** The master firmware goes over USB only. */
+  const netLink = selectedPort?.startsWith("tcp:") ?? false;
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-2 text-card-foreground">
@@ -552,13 +554,13 @@ export function AppBar({
           <Check />
         </Button>
       </Tooltip>
-      <Tooltip content="Залить мастер-прошивку на плату">
+      <Tooltip content={netLink ? "Мастер-прошивка заливается только по USB" : "Залить мастер-прошивку на плату"}>
         <Button
           variant="ghost"
           size="icon"
           aria-label="Залить мастер-прошивку"
           onClick={() => onFlash(selectedPort)}
-          disabled={actionsOff}
+          disabled={actionsOff || netLink}
         >
           <Upload />
         </Button>
