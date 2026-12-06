@@ -343,7 +343,7 @@ def run_bot() -> None:
             return
         author = user.full_name + (f" (@{user.username})" if user.username else "")
         id_ = add_item(kind, text, author, chat.id, src)
-        await m.reply_text("Такая запись уже есть." if id_ is None else f"Записано: {KINDS[kind][:-1].lower()} #{id_}")
+        await m.reply_text("Такая запись уже есть." if id_ is None else f"Записано: {'баг' if kind == 'bug' else 'пожелание'} #{id_}")
 
     async def bug_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await add_cmd(update, ctx, "bug")
