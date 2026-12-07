@@ -182,6 +182,9 @@ async function announce(env, item, newStatus, note) {
         : `✨ Пожелание #${item.id} реализовано: ${head}`;
   if (note) msg += `\nОтчёт: ${note}`;
   const payload = { chat_id: item.chat_id, text: msg };
+  if (newStatus === "work") {
+    payload.disable_notification = true;
+  }
   if (item.src_message_id) {
     payload.reply_parameters = { message_id: item.src_message_id, allow_sending_without_reply: true };
   }
