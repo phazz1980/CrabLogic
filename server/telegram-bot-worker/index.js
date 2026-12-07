@@ -56,6 +56,48 @@ async function replyText(env, chatId, text, replyToId = null) {
   }
 }
 
+function messageLink(chatId, messageId) {
+  const s = chatId != null ? String(chatId) : "";
+  if (s.startsWith("-100") && messageId) {
+    return `https://t.me/c/${s.slice(4)}/${messageId}`;
+  }
+  return null;
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+async function replyHtml(env, chatId, lines, replyToId = null) {
+  const chunks = [];
+  let cur = "";
+  for (const line of lines) {
+    const add = cur ? `\n${line}` : line;
+    if (cur && cur.length + add.length > TG_LIMIT) {
+      chunks.push(cur);
+      cur = line;
+    } else {
+      cur += add;
+    }
+  }
+  if (cur) chunks.push(cur);
+  for (let i = 0; i < chunks.length; i++) {
+    const payload = {
+      chat_id: chatId,
+      text: chunks[i],
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    };
+    if (replyToId && i === 0) {
+      payload.reply_parameters = { message_id: replyToId, allow_sending_without_reply: true };
+    }
+    await tgCall(env, "sendMessage", payload);
+  }
+}
+
 async function announce(env, item, newStatus, note) {
   if (item.chat_id == null) return;
   const head = (item.text || "").trim().split(/\r?\n/)[0].slice(0, 200);
@@ -144,7 +186,7 @@ async function handleUpdate(env, update) {
     if (cmd === "bug" || cmd === "wish") {
       if (!chatOk) return;
       let text = argStr;
-      let src = null;
+      let src = m.message_id;
       if (m.reply_to_message) {
         src = m.reply_to_message.message_id;
         const quoted =
@@ -195,18 +237,20 @@ async function handleUpdate(env, update) {
       const out = [];
       for (const [kind, title] of Object.entries(KINDS)) {
         const q = includeDone
-          ? "SELECT id, text, author, ts, status FROM items WHERE kind=? ORDER BY id"
-          : "SELECT id, text, author, ts, status FROM items WHERE kind=? AND status!='done' ORDER BY id";
+          ? "SELECT id, text, author, chat_id, src_message_id, ts, status FROM items WHERE kind=? ORDER BY id"
+          : "SELECT id, text, author, chat_id, src_message_id, ts, status FROM items WHERE kind=? AND status!='done' ORDER BY id";
         const { results } = await env.DB.prepare(q).bind(kind).all();
-        out.push(`## ${title}\n`);
+        out.push(`<b>${escapeHtml(title)}</b>`);
         for (const r of results || []) {
-          const who = r.author ? `${r.author}, ` : "";
-          out.push(`- [${MARK[r.status] || " "}] #${r.id} ${r.text} (${who}${fmtDate(r.ts)})`);
+          const who = r.author ? `${escapeHtml(r.author)}, ` : "";
+          const link = messageLink(r.chat_id, r.src_message_id);
+          const idTag = link ? `<a href="${link}">#${r.id}</a>` : `#${r.id}`;
+          out.push(`- [${MARK[r.status] || " "}] ${idTag} ${escapeHtml(r.text)} (${who}${fmtDate(r.ts)})`);
         }
         if (!results || results.length === 0) out.push("- (пусто)");
         out.push("");
       }
-      await replyText(env, chatId, out.join("\n"), m.message_id);
+      await replyHtml(env, chatId, out, m.message_id);
       return;
     }
 
@@ -307,7 +351,11 @@ export default {
       }
       q += " ORDER BY id";
       const { results } = await env.DB.prepare(q).bind(...binds).all();
-      return jsonResp({ items: results || [] });
+      const items = (results || []).map((r) => ({
+        ...r,
+        link: messageLink(r.chat_id, r.src_message_id),
+      }));
+      return jsonResp({ items });
     }
 
     if (request.method === "GET" && url.pathname === "/export") {
