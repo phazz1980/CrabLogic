@@ -1,0 +1,31 @@
+id = "розетка_3ф"
+name = "Розетка 3Ф"
+prefix = "A"
+power_phases = 3
+
+[[terminal_group]]
+caption = "Питание"
+kind = "power"
+side = "top"
+terminals = [
+    "L1",
+    "L2",
+    "L3",
+]
+
+[[terminal_group]]
+kind = "power"
+side = "bottom"
+terminals = ["N"]
+
+[grid]
+cols = 4
+rows = 4
+cells = [
+    [
+    0,
+    1,
+    2,
+],
+    [1],
+]
