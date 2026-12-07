@@ -399,6 +399,27 @@ fn check_reports_overlap_and_bad_kind() {
 }
 
 #[test]
+fn check_reports_tag_beyond_register_limit() {
+    let src = format!(
+        "{}{}{}{}{}{}{}",
+        device("d", "m", 1),
+        tag("ok", "d", "holding", "int", 4095),
+        tag("fl", "d", "holding", "float", 4095),
+        tag("far", "d", "holding", "int", 5000),
+        link("src.out", "ok.in"),
+        link("src.out", "fl.in"),
+        link("src.out", "far.in"),
+    );
+    let msgs = modbus_messages("reg_limit", &src);
+    assert!(!has(&msgs, "тег «ok»: регистр"), "{msgs:#?}");
+    assert!(has(&msgs, "тег «fl»: регистр 4095 вне 0…4095"), "{msgs:#?}");
+    assert!(
+        has(&msgs, "тег «far»: регистр 5000 вне 0…4095"),
+        "{msgs:#?}"
+    );
+}
+
+#[test]
 fn check_reports_tag_without_owner() {
     let src = format!(
         "{}{}",

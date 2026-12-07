@@ -88,6 +88,7 @@ impl Hal for BusHal {
         Some(unsafe { gpio_read(self.aux) } > 0)
     }
 
+    // uart_write never waits: 0 (nothing sent) while the TX buffer is full; the frame counts as refused.
     fn write(&mut self, data: &[u8]) -> bool {
         unsafe { uart_write(self.port, data.as_ptr(), data.len() as i32) == data.len() as i32 }
     }

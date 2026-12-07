@@ -258,6 +258,7 @@ pub struct WebState {
     widgets: Vec<Widget>,
     layout: Vec<u8>,
     password: String,
+    limiter: crate::netauth::Limiter,
     mask: i32,
     system: bool,
     complete: bool,
@@ -280,6 +281,7 @@ impl WebState {
             widgets: Vec::new(),
             layout: Vec::new(),
             password: String::new(),
+            limiter: Default::default(),
             mask: 1,
             system: false,
             complete: false,
@@ -648,8 +650,11 @@ impl WebState {
         }
     }
 
-    fn allowed(&self, req: &Request) -> bool {
-        self.password.is_empty() || req.arg("k") == Some(self.password.as_str())
+    fn password_ok(&self, req: &Request) -> bool {
+        crate::netauth::same(
+            req.arg("k").unwrap_or("").as_bytes(),
+            self.password.as_bytes(),
+        )
     }
 
     /// Answers a request of the page. The page itself is public; everything it reads or writes
@@ -670,8 +675,17 @@ impl WebState {
         if !req.own_page {
             return Response::new(403, PLAIN, "foreign");
         }
-        if !self.allowed(req) {
-            return Response::new(403, PLAIN, "auth");
+        if !self.password.is_empty() {
+            // Uptime in whole seconds is enough for a lock of a minute.
+            let now = u64::from(sys.uptime_s) * 1000;
+            if !self.limiter.allows(now) {
+                return Response::new(429, PLAIN, "locked");
+            }
+            if !self.password_ok(req) {
+                self.limiter.failed(now);
+                return Response::new(403, PLAIN, "auth");
+            }
+            self.limiter.succeeded();
         }
         match req.path.as_str() {
             "/ui/layout" => {
@@ -904,6 +918,34 @@ mod tests {
         assert_eq!(r.text(), "[2.5,\"\",\"\",\"\",0.0,\"\"]");
         assert_eq!(get(&mut w, "/nope", &[]).status, 404);
         assert_eq!(get(&mut w, "/ui/net", &[("k", "pw")]).status, 404);
+    }
+
+    #[test]
+    fn wrong_passwords_lock_the_page() {
+        use crate::netauth::{LOCK_MS, MAX_FAILURES};
+        let mut w = board("pw", false);
+        let at = |s: u32| SystemInfo {
+            uptime_s: s,
+            ..Default::default()
+        };
+        let req = Request::get("/ui/state", &[("k", "pw")]);
+        let bad = Request::get("/ui/state", &[("k", "bad")]);
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(w.handle(&bad, &at(0)).status, 403);
+        }
+        let r = w.handle(&req, &at(1));
+        assert_eq!((r.status, r.text().as_str()), (429, "locked"));
+        assert_eq!(w.handle(&req, &at((LOCK_MS / 1000) as u32 - 1)).status, 429);
+        assert_eq!(w.handle(&req, &at((LOCK_MS / 1000) as u32)).status, 200);
+    }
+
+    #[test]
+    fn no_password_never_locks() {
+        let mut w = board("", false);
+        let bad = Request::get("/ui/state", &[("k", "bad")]);
+        for _ in 0..20 {
+            assert_eq!(w.handle(&bad, &SystemInfo::default()).status, 200);
+        }
     }
 
     #[test]

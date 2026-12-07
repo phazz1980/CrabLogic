@@ -5,6 +5,10 @@
 
 use crate::{Block, Logic, ParamValue};
 
+/// Cells per table the board's Modbus master polls; must match `MAX_TABLE` in
+/// `firmware/master-rs/src/modbus.rs` (crab-core does not depend on firmware).
+pub const MODBUS_MAX_REGISTERS: usize = 4096;
+
 /// Cells one tag takes in its table. Coil and discrete tables are bits: one cell each. Holding
 /// and input registers take one register for `int` and `bool`, two for `float`.
 pub fn slot_size(table: &str, kind: &str) -> usize {

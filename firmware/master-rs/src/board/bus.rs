@@ -219,13 +219,19 @@ impl Bus {
                 if !self.owns_uart(port) {
                     return ERR_NOT_CLAIMED;
                 }
-                // SAFETY: the driver of the port is installed; `data` outlives the call.
+                // Never wait for the TX ring buffer: all or nothing, so a frame is never torn; 0 means
+                // "no room now, try again".
+                let mut free = 0usize;
+                // SAFETY: the driver of the port is installed; plain out-parameter.
+                unsafe { sys::uart_get_tx_buffer_free_size(port as sys::uart_port_t, &mut free) };
+                if free < data.len() {
+                    return 0;
+                }
+                let want = data.len();
+                // SAFETY: the driver of the port is installed; `data` outlives the call;
+                // `want` <= free space, so the call copies and returns without blocking.
                 let n = unsafe {
-                    sys::uart_write_bytes(
-                        port as sys::uart_port_t,
-                        data.as_ptr().cast(),
-                        data.len(),
-                    )
+                    sys::uart_write_bytes(port as sys::uart_port_t, data.as_ptr().cast(), want)
                 };
                 if n < 0 {
                     ERR_BUS

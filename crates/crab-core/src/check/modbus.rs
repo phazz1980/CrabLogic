@@ -1,7 +1,9 @@
 //! Modbus tags and devices (`modbus_map`): owners of tags, tag directions, overlaps and value
 //! types in the register tables, the slave count and unit ids of each master.
 use super::*;
-use crate::modbus_map::{int_param, ipv4_octets, text_param, ModbusConflict, TagDirection};
+use crate::modbus_map::{
+    int_param, ipv4_octets, text_param, ModbusConflict, TagDirection, MODBUS_MAX_REGISTERS,
+};
 use crate::Block;
 
 /// Master blocks: the Modbus master on this board.
@@ -185,6 +187,23 @@ fn check_tags(logic: &Logic, report: &mut Report) {
                 format!("Modbus: тег «{}» не подключён к схеме", tag.id),
             ),
             TagDirection::Read | TagDirection::Write => {}
+        }
+    }
+
+    for slot in logic.modbus_slots() {
+        if usize::from(slot.address) + slot.size > MODBUS_MAX_REGISTERS {
+            report.push(
+                DiagKind::ParamValue,
+                Severity::Error,
+                Some(&slot.id),
+                None,
+                format!(
+                    "Modbus: тег «{}»: регистр {} вне 0…{} — мастер опрашивает только первые {MODBUS_MAX_REGISTERS} регистров каждой таблицы",
+                    slot.id,
+                    slot.address,
+                    MODBUS_MAX_REGISTERS - 1
+                ),
+            );
         }
     }
 

@@ -235,9 +235,11 @@ pub fn call(op: i32, port: i32, a: i32, b: i32, mem: &mut Mem<'_>) -> i32 {
             let Some(text) = mem.read(a, b, 4096) else {
                 return 0;
             };
-            if tx_free(id) < text.len().min(64) {
+            // The write must never wait for the ring buffer: it all fits or nothing is sent.
+            if tx_free(id) < text.len() {
                 return 0;
             }
+            // SAFETY: free space >= len, so the call copies and returns without blocking.
             unsafe { sys::uart_write_bytes(id, text.as_ptr().cast(), text.len()) };
             1
         }
