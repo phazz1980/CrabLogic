@@ -72,6 +72,75 @@ function escapeHtml(s) {
     .replace(/>/g, "&gt;");
 }
 
+function formatItemBlock(r, showKind = false) {
+  const icon = STATUS_ICON[r.status] || "⬜️";
+  const prefix = showKind && KIND_ICON[r.kind] ? `${icon}${KIND_ICON[r.kind]}` : icon;
+  const link = messageLink(r.chat_id, r.src_message_id);
+  const meta = [`${prefix} <b><code>#${r.id}</code></b>`, `<i>${fmtDateRu(r.ts)}</i>`];
+  if (r.author && r.author !== "Group (@GroupAnonymousBot)") {
+    meta.push(`<i>${escapeHtml(r.author)}</i>`);
+  }
+  if (link) {
+    meta.push(`<a href="${link}">сообщение ↗</a>`);
+  }
+  const rawBody = (r.text || "").trim();
+  const clipped = rawBody.length > 1200 ? `${rawBody.slice(0, 1199)}…` : rawBody;
+  const inner = r.status === "done" ? `<s>${escapeHtml(clipped)}</s>` : escapeHtml(clipped);
+  const expandable = clipped.length > 160 || clipped.split(/\r?\n/).length > 2;
+  const quoteTag = expandable ? "<blockquote expandable>" : "<blockquote>";
+  let itemBlock = `${meta.join(" · ")}\n${quoteTag}${inner}</blockquote>`;
+  if (r.note) {
+    itemBlock += `\n💬 <i>Отчёт: ${escapeHtml(r.note)}</i>`;
+  }
+  return itemBlock;
+}
+
+async function sendList(env, chatId, replyToId, mode = "open") {
+  const blocks = [];
+  const pushOpenKind = async (kind) => {
+    const { results } = await env.DB.prepare(
+      "SELECT id, kind, text, author, chat_id, src_message_id, ts, status, note FROM items WHERE kind=? AND status!='done' ORDER BY id"
+    )
+      .bind(kind)
+      .all();
+    const rows = results || [];
+    blocks.push(`${KIND_ICON[kind]} <b><u>${escapeHtml(KINDS[kind])} (${rows.length})</u></b>`);
+    if (rows.length === 0) {
+      blocks.push("<i>(пусто)</i>");
+      return;
+    }
+    for (const r of rows) blocks.push(formatItemBlock(r, false));
+  };
+  const pushDone = async () => {
+    const { results } = await env.DB.prepare(
+      "SELECT id, kind, text, author, chat_id, src_message_id, ts, status, note FROM items WHERE status='done' ORDER BY id DESC LIMIT 10"
+    ).all();
+    const rows = results || [];
+    blocks.push(`✅ <b><u>Выполненные (последние 10)</u></b>`);
+    if (rows.length === 0) {
+      blocks.push("<i>(пусто)</i>");
+      return;
+    }
+    for (const r of rows) blocks.push(formatItemBlock(r, true));
+  };
+
+  if (mode === "bugs") {
+    await pushOpenKind("bug");
+  } else if (mode === "wishes") {
+    await pushOpenKind("wish");
+  } else if (mode === "done") {
+    await pushDone();
+  } else if (mode === "all") {
+    await pushOpenKind("bug");
+    await pushOpenKind("wish");
+    await pushDone();
+  } else {
+    await pushOpenKind("bug");
+    await pushOpenKind("wish");
+  }
+  await replyHtml(env, chatId, blocks, replyToId);
+}
+
 async function replyHtml(env, chatId, blocks, replyToId = null) {
   const chunks = [];
   let cur = "";
@@ -235,44 +304,24 @@ async function handleUpdate(env, update) {
       return;
     }
 
+    if (cmd === "bugs" || cmd === "wishes" || cmd === "completed") {
+      if (!staffOk) return;
+      const mode = cmd === "completed" ? "done" : cmd;
+      await sendList(env, chatId, m.message_id, mode);
+      return;
+    }
+
     if (cmd === "list") {
       if (!staffOk) return;
-      const includeDone = argStr.split(/\s+/)[0] === "all";
-      const blocks = [];
-      for (const [kind, title] of Object.entries(KINDS)) {
-        const q = includeDone
-          ? "SELECT id, text, author, chat_id, src_message_id, ts, status, note FROM items WHERE kind=? ORDER BY id"
-          : "SELECT id, text, author, chat_id, src_message_id, ts, status, note FROM items WHERE kind=? AND status!='done' ORDER BY id";
-        const { results } = await env.DB.prepare(q).bind(kind).all();
-        const rows = results || [];
-        blocks.push(`${KIND_ICON[kind]} <b><u>${escapeHtml(title)} (${rows.length})</u></b>`);
-        if (rows.length === 0) {
-          blocks.push("<i>(пусто)</i>");
-          continue;
-        }
-        for (const r of rows) {
-          const icon = STATUS_ICON[r.status] || "⬜️";
-          const link = messageLink(r.chat_id, r.src_message_id);
-          const meta = [`${icon} <b><code>#${r.id}</code></b>`, `<i>${fmtDateRu(r.ts)}</i>`];
-          if (r.author && r.author !== "Group (@GroupAnonymousBot)") {
-            meta.push(`<i>${escapeHtml(r.author)}</i>`);
-          }
-          if (link) {
-            meta.push(`<a href="${link}">сообщение ↗</a>`);
-          }
-          const rawBody = (r.text || "").trim();
-          const clipped = rawBody.length > 1200 ? `${rawBody.slice(0, 1199)}…` : rawBody;
-          const inner = r.status === "done" ? `<s>${escapeHtml(clipped)}</s>` : escapeHtml(clipped);
-          const expandable = clipped.length > 160 || clipped.split(/\r?\n/).length > 2;
-          const quoteTag = expandable ? "<blockquote expandable>" : "<blockquote>";
-          let itemBlock = `${meta.join(" · ")}\n${quoteTag}${inner}</blockquote>`;
-          if (r.note) {
-            itemBlock += `\n💬 <i>Отчёт: ${escapeHtml(r.note)}</i>`;
-          }
-          blocks.push(itemBlock);
-        }
-      }
-      await replyHtml(env, chatId, blocks, m.message_id);
+      const arg = (argStr.split(/\s+/)[0] || "").toLowerCase();
+      const modeMap = { bugs: "bugs", wishes: "wishes", done: "done", completed: "done", all: "all" };
+      await sendList(env, chatId, m.message_id, modeMap[arg] || "open");
+      return;
+    }
+
+    if (cmd === "done" && !argStr) {
+      if (!staffOk) return;
+      await sendList(env, chatId, m.message_id, "done");
       return;
     }
 
