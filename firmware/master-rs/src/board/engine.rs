@@ -62,6 +62,10 @@ extern "C" {
     ) -> Inst;
     fn wasm_runtime_lookup_function(inst: Inst, name: *const c_char) -> Func;
     fn wasm_runtime_call_wasm(env: Env, func: Func, argc: u32, argv: *mut u32) -> bool;
+    fn wasm_func_get_param_count(func: Func, inst: Inst) -> u32;
+    fn wasm_func_get_result_count(func: Func, inst: Inst) -> u32;
+    fn wasm_func_get_param_types(func: Func, inst: Inst, types: *mut u8);
+    fn wasm_func_get_result_types(func: Func, inst: Inst, types: *mut u8);
     fn wasm_runtime_get_exception(inst: Inst) -> *const c_char;
     fn wasm_runtime_set_exception(inst: Inst, exception: *const c_char);
     fn wasm_runtime_clear_exception(inst: Inst);
@@ -207,6 +211,56 @@ impl Wamr {
         }
         // The context is boxed, so its address stays the same when the instance moves.
         unsafe { wasm_runtime_set_user_data(m.env, (&mut *m.ctx as *mut Ctx<H>).cast()) };
+
+        // WAMR writes results by the function type without checking the buffer: refuse a module
+        // whose exports would not fit the 4-cell `argv` before any call.
+        for name in [
+            c"abi_version",
+            c"step",
+            c"period_ms",
+            c"faults",
+            c"outputs",
+            c"init",
+            c"alloc",
+            c"on_message",
+        ] {
+            if let Some(f) = m.lookup(name) {
+                // SAFETY: `f` was just found in the live instance; the buffers hold up to 4
+                // kinds (every value takes at least one cell, so more already overflows).
+                let (mut p, mut r) = ([0u8; 4], [0u8; 4]);
+                let (pn, rn) = unsafe {
+                    (
+                        wasm_func_get_param_count(f, m.inst),
+                        wasm_func_get_result_count(f, m.inst),
+                    )
+                };
+                let cells = if pn > 4 || rn > 4 {
+                    u32::MAX
+                } else {
+                    unsafe {
+                        wasm_func_get_param_types(f, m.inst, p.as_mut_ptr());
+                        wasm_func_get_result_types(f, m.inst, r.as_mut_ptr());
+                    }
+                    // i32 (0) and f32 (2) take 1 cell, i64 (1) and f64 (3) 2, v128 and the rest 4.
+                    let sum = |k: &[u8]| -> u32 {
+                        k.iter()
+                            .map(|&k| match k {
+                                0 | 2 => 1,
+                                1 | 3 => 2,
+                                _ => 4,
+                            })
+                            .sum()
+                    };
+                    sum(&p[..pn as usize]).max(sum(&r[..rn as usize]))
+                };
+                if cells > 4 {
+                    return Err(format!(
+                        "export `{}` needs more than 4 argument cells",
+                        name.to_string_lossy()
+                    ));
+                }
+            }
+        }
 
         let abi_version = m.lookup(c"abi_version").ok_or_else(|| {
             format!(

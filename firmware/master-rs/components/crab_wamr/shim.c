@@ -194,6 +194,16 @@ wasm_module_t crab_wamr_load(uint8_t *buf, uint32_t len, uint32_t memory, char *
         return NULL;
     if (((WASMModuleCommon *)m)->module_type == Wasm_Module_AoT) {
         AOTModule *a = (AOTModule *)m;
+#if CONFIG_IDF_TARGET_ESP32
+        uint32_t used = 0, i;
+        for (i = 0; i < MAX_AOT; i++)
+            used += s_ibus[i].module != NULL;
+        if (used == MAX_AOT) {
+            snprintf(err, err_len, "too many AOT modules (at most %d)", MAX_AOT);
+            crab_wamr_unload(m);
+            return NULL;
+        }
+#endif
         if (!a->is_indirect_mode || aot_to_ibus(a) < 0) {
             snprintf(err, err_len, "AOT image is not an XIP image in flash");
             crab_wamr_unload(m);

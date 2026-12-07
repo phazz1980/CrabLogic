@@ -449,6 +449,13 @@ impl Master {
                 Err(e) => return Err(e),
             },
         };
+        // From now on this version beats an older one at boot (see `Storage::open`).
+        if !self.storage.mark_ran(at) {
+            self.log(
+                &area.meta.name,
+                "не удалось отметить модуль как запускавшийся",
+            );
+        }
         let mut slot = Slot::new(area.meta.name, at, Some(handle), heap);
         slot.queue = queue;
         let now = devices::uptime_ms();
@@ -695,6 +702,8 @@ impl Master {
                 println!("err {e}");
                 return;
             }
+            // Never started, but must beat the old copy if power goes before it is removed.
+            self.storage.mark_ran(u.at);
             self.publish_project();
             if let Some(old) = old.filter(|&old| old != u.at) {
                 self.storage.remove(old);
@@ -1003,8 +1012,14 @@ impl Master {
             Ok(Command::Reset { name }) => self.reset(&name),
             Ok(Command::Pins) => self.pins(),
             Ok(Command::SpDump { ts_ms }) => sparkplug::dump(ts_ms),
+            #[cfg(feature = "selftest")]
             Ok(Command::PulseTest { pin }) => pulse::self_test(pin),
+            #[cfg(feature = "selftest")]
             Ok(Command::PulseBench { pin, runs }) => pulse::bench(pin, runs),
+            #[cfg(not(feature = "selftest"))]
+            Ok(Command::PulseTest { .. } | Command::PulseBench { .. }) => {
+                println!("err selftest is not in this build")
+            }
             Ok(Command::Topic {
                 name,
                 state,

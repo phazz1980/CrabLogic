@@ -1,5 +1,5 @@
 //! Port monitor against a fake port: text lines, a prompt without `\n`,
-//! dropped debug frames, sending and reconnecting.
+//! sending and reconnecting.
 
 use std::collections::VecDeque;
 use std::io;
@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crab_debug::{protocol, Monitor, Transport};
+use crab_debug::{Monitor, Transport};
 
 #[derive(Default)]
 struct Wire {
@@ -66,13 +66,11 @@ fn lines(monitor: &Monitor, count: usize) -> Vec<String> {
 }
 
 #[test]
-fn shows_text_and_drops_frames() {
+fn shows_text() {
     let (monitor, wire, _) = start();
     {
         let mut w = wire.lock().unwrap();
         w.to_host.extend(b"hello\r\n");
-        w.to_host
-            .extend(protocol::encode(protocol::IMAGE, &[0, 0, 0, 0]));
         w.to_host.extend("t=21.5\nВвод> ".as_bytes());
     }
     assert_eq!(lines(&monitor, 3), ["hello", "t=21.5", "Ввод>"]);

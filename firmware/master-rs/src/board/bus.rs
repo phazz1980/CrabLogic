@@ -882,6 +882,7 @@ fn pulse_read_polled_released(pin: i32, out: &mut [u16]) -> usize {
 
 /// The busy loop alone, for the benchmark (`pulsebench`): the line is neither released nor driven.
 /// Interrupts are off for the whole measurement, as in the polled fallback.
+#[cfg(feature = "selftest")]
 pub(super) fn pulse_measure_polled(pin: i32, count: usize) -> Vec<u16> {
     let mut buf = [0u16; super::pulse::MAX_LEVELS];
     let out = &mut buf[..count.min(super::pulse::MAX_LEVELS)];

@@ -49,6 +49,17 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static TASK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
 /// Writes that found the table full since the thread last told the journal.
 static DROPPED: AtomicU32 = AtomicU32::new(0);
+/// Failed `nvs_set_*`/`nvs_commit` since the thread last told the journal, and the last code.
+static FAILED: AtomicU32 = AtomicU32::new(0);
+static LAST_ERR: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+
+/// Counts a failed NVS call (the entry is dropped from the queue all the same).
+fn note_err(err: sys::esp_err_t) {
+    if err != sys::ESP_OK {
+        LAST_ERR.store(err, Ordering::Relaxed);
+        FAILED.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone, Copy)]
 struct IntEntry {
@@ -287,9 +298,13 @@ fn flush_int(h: sys::nvs_handle_t, k: i32, value: u32) {
     if !found || stored != value {
         // SAFETY: as above.
         unsafe {
-            sys::nvs_set_u32(h, name.as_ptr().cast(), value);
+            let set = sys::nvs_set_u32(h, name.as_ptr().cast(), value);
             count_write();
-            sys::nvs_commit(h);
+            note_err(if set == sys::ESP_OK {
+                sys::nvs_commit(h)
+            } else {
+                set
+            });
         }
     }
 }
@@ -314,9 +329,13 @@ fn flush_text(h: sys::nvs_handle_t, k: i32, now: &[u8]) {
     }
     // SAFETY: a valid handle and key; the data lives through the call.
     unsafe {
-        sys::nvs_set_blob(h, name.as_ptr().cast(), now.as_ptr().cast(), now.len());
+        let set = sys::nvs_set_blob(h, name.as_ptr().cast(), now.as_ptr().cast(), now.len());
         count_write();
-        sys::nvs_commit(h);
+        note_err(if set == sys::ESP_OK {
+            sys::nvs_commit(h)
+        } else {
+            set
+        });
     }
 }
 
@@ -350,6 +369,16 @@ fn run() {
                     super::notes::push(
                         "retain",
                         format!("запись retain пропущена, очередь заполнена: {dropped}"),
+                    );
+                }
+                let failed = FAILED.swap(0, Ordering::Relaxed);
+                if failed > 0 {
+                    super::notes::push(
+                        "retain",
+                        format!(
+                            "запись во флеш не удалась: {failed}, код {} (NVS заполнен?)",
+                            LAST_ERR.load(Ordering::Relaxed)
+                        ),
                     );
                 }
                 // A put after `next_job` found nothing sets the bit, so this returns at once.

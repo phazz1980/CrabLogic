@@ -40,8 +40,11 @@ const AT_GEN: usize = 16;
 const AT_MEMORY: usize = 20;
 const AT_NAME: usize = 24;
 const AT_ALLOW: usize = AT_NAME + MAX_NAME + 1;
+/// 0xFF until the module first starts, then zeroed in place (no erase). The header CRC is
+/// taken with this byte as 0xFF; headers of older masters have 0 here and count as started.
+const AT_RAN: usize = HEADER - 5;
 const AT_HCRC: usize = HEADER - 4;
-const _: () = assert!(AT_ALLOW + MAX_ALLOW < AT_HCRC);
+const _: () = assert!(AT_ALLOW + MAX_ALLOW < AT_RAN);
 
 /// CRC-32 (IEEE 802.3) continued from `crc` (0 to start), as `esp_crc32_le` counts it.
 pub fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
@@ -110,6 +113,8 @@ pub struct Area {
     /// Offset of the header in the partition.
     pub at: usize,
     pub gen: u32,
+    /// Whether this version has started once; a version that never did loses to one that did.
+    pub ran: bool,
     pub meta: Meta,
 }
 
@@ -169,18 +174,25 @@ fn encode(meta: &Meta, gen: u32) -> [u8; HEADER] {
     h[AT_MEMORY..AT_MEMORY + 4].copy_from_slice(&meta.memory.to_le_bytes());
     h[AT_NAME..AT_NAME + meta.name.len()].copy_from_slice(meta.name.as_bytes());
     h[AT_ALLOW..AT_ALLOW + meta.allow.len()].copy_from_slice(meta.allow.as_bytes());
+    h[AT_RAN] = 0xFF;
     let hcrc = crc32(&h[..AT_HCRC]);
     h[AT_HCRC..].copy_from_slice(&hcrc.to_le_bytes());
     h
 }
 
-fn decode(h: &[u8; HEADER]) -> Option<(Meta, u32)> {
-    if u32_at(h, 0) != MAGIC
-        || u16::from_le_bytes([h[AT_VERSION], h[AT_VERSION + 1]]) != VERSION
-        || u32_at(h, AT_HCRC) != crc32(&h[..AT_HCRC])
-    {
+fn decode(h: &[u8; HEADER]) -> Option<(Meta, u32, bool)> {
+    if u32_at(h, 0) != MAGIC || u16::from_le_bytes([h[AT_VERSION], h[AT_VERSION + 1]]) != VERSION {
         return None;
     }
+    let mut unmarked = *h;
+    unmarked[AT_RAN] = 0xFF;
+    let ran = if u32_at(h, AT_HCRC) == crc32(&unmarked[..AT_HCRC]) {
+        h[AT_RAN] == 0
+    } else if h[AT_RAN] == 0 && u32_at(h, AT_HCRC) == crc32(&h[..AT_HCRC]) {
+        true // written by an older master
+    } else {
+        return None;
+    };
     let flags = u16::from_le_bytes([h[AT_FLAGS], h[AT_FLAGS + 1]]);
     let meta = Meta {
         name: text_at(h, AT_NAME, MAX_NAME)?,
@@ -194,7 +206,7 @@ fn decode(h: &[u8; HEADER]) -> Option<(Meta, u32)> {
         memory: u32_at(h, AT_MEMORY),
         allow: text_at(h, AT_ALLOW, MAX_ALLOW)?,
     };
-    (meta.len > 0 && !meta.name.is_empty()).then_some((meta, u32_at(h, AT_GEN)))
+    (meta.len > 0 && !meta.name.is_empty()).then_some((meta, u32_at(h, AT_GEN), ran))
 }
 
 /// The areas of a partition.
@@ -225,10 +237,10 @@ impl<F: Flash> Storage<F> {
                 .read(at, &mut h)
                 .then(|| decode(&h))
                 .flatten()
-                .filter(|(meta, _)| at + area_size(meta.len) <= s.flash.size());
+                .filter(|(meta, _, _)| at + area_size(meta.len) <= s.flash.size());
             match found {
-                Some((meta, gen)) if s.image_crc(at, meta.len) == Some(meta.crc) => {
-                    let area = Area { at, gen, meta };
+                Some((meta, gen, ran)) if s.image_crc(at, meta.len) == Some(meta.crc) => {
+                    let area = Area { at, gen, ran, meta };
                     at += area.size();
                     s.areas.push(area);
                 }
@@ -240,13 +252,15 @@ impl<F: Flash> Storage<F> {
                 None => at += SECTOR,
             }
         }
+        // Of one name the newest version that has started wins: a newer one that never did may
+        // be the one that brought the board down while starting.
         let stale: Vec<usize> = s
             .areas
             .iter()
             .filter(|a| {
                 s.areas
                     .iter()
-                    .any(|b| b.meta.name == a.meta.name && b.gen > a.gen)
+                    .any(|b| b.meta.name == a.meta.name && (b.ran, b.gen) > (a.ran, a.gen))
             })
             .map(|a| a.at)
             .collect();
@@ -396,11 +410,31 @@ impl<F: Flash> Storage<F> {
             return Err(StorageError::Flash);
         }
         self.next_gen = gen.wrapping_add(1).max(1);
-        let area = Area { at, gen, meta };
+        let area = Area {
+            at,
+            gen,
+            ran: false,
+            meta,
+        };
         self.cursor = at + area.size();
         let pos = self.areas.partition_point(|a| a.at < at);
         self.areas.insert(pos, area);
         Ok(&self.areas[pos])
+    }
+
+    /// Marks the area at `at` as started once. Returns false if the flash write failed.
+    pub fn mark_ran(&mut self, at: usize) -> bool {
+        let Some(area) = self.areas.iter_mut().find(|a| a.at == at) else {
+            return false;
+        };
+        if area.ran {
+            return true;
+        }
+        if !self.flash.write(at + AT_RAN, &[0]) {
+            return false;
+        }
+        area.ran = true;
+        true
     }
 
     /// Zero bits need no erase: the header stops being one.
@@ -673,5 +707,46 @@ mod tests {
         assert_eq!(s.free(), 3 * SECTOR);
         // Forgotten for good, not only skipped.
         assert_eq!(Storage::open(s.flash().clone()).free(), 3 * SECTOR);
+    }
+
+    #[test]
+    fn a_new_version_that_never_started_loses_to_the_old_one() {
+        let mut s = Storage::open(RamFlash::new(8 * SECTOR));
+        let old = put(&mut s, "pump", &image(1, 100)).unwrap();
+        assert!(s.mark_ran(old));
+        // The new one brought the board down in `init`: never marked.
+        let new = put(&mut s, "pump", &image(2, 100)).unwrap();
+        let s = Storage::open(s.flash().clone());
+        assert_eq!(s.find("pump").map(|a| a.at), Some(old));
+        assert!(s.area(new).is_none());
+        // Forgotten for good.
+        let s = Storage::open(s.flash().clone());
+        assert_eq!(s.areas().len(), 1);
+    }
+
+    #[test]
+    fn a_new_version_that_started_replaces_the_old_one() {
+        let mut s = Storage::open(RamFlash::new(8 * SECTOR));
+        let old = put(&mut s, "pump", &image(1, 100)).unwrap();
+        assert!(s.mark_ran(old));
+        let new = put(&mut s, "pump", &image(2, 100)).unwrap();
+        assert!(s.mark_ran(new));
+        let s = Storage::open(s.flash().clone());
+        assert_eq!(s.find("pump").map(|a| (a.at, a.ran)), Some((new, true)));
+        assert_eq!(s.areas().len(), 1);
+    }
+
+    #[test]
+    fn headers_of_an_older_master_count_as_started() {
+        let data = image(1, 100);
+        let mut h = encode(&meta("pump", &data), 7);
+        h[AT_RAN] = 0;
+        let hcrc = crc32(&h[..AT_HCRC]);
+        h[AT_HCRC..].copy_from_slice(&hcrc.to_le_bytes());
+        assert_eq!(decode(&h).map(|d| d.2), Some(true));
+        assert_eq!(
+            decode(&encode(&meta("pump", &data), 7)).map(|d| d.2),
+            Some(false)
+        );
     }
 }

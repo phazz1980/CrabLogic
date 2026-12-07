@@ -1,7 +1,5 @@
 //! Small, platform-neutral WAMR configuration shared by the board runtime.
 
-use alloc::string::String;
-
 /// Execution backend selected for one module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionMode {
@@ -16,48 +14,6 @@ impl ExecutionMode {
         match self {
             Self::AotXip => "aot",
             Self::Interpreter => "interp",
-        }
-    }
-}
-
-/// Metadata needed before creating a WAMR instance.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModuleSpec {
-    pub name: String,
-    pub mode: ExecutionMode,
-    pub max_memory: usize,
-    pub stack_size: usize,
-}
-
-impl ModuleSpec {
-    pub fn new(name: String, mode: ExecutionMode) -> Self {
-        Self {
-            name,
-            mode,
-            max_memory: 64 * 1024,
-            stack_size: 4096,
-        }
-    }
-
-    /// Validate limits before handing them to WAMR.
-    pub fn validate(&self) -> Result<(), &'static str> {
-        if self.name.is_empty() {
-            return Err("пустое имя модуля");
-        }
-        if self.max_memory == 0 || !self.max_memory.is_multiple_of(65536) {
-            return Err("память модуля должна быть кратна странице WASM");
-        }
-        if self.stack_size < 1024 {
-            return Err("стек WASM слишком мал");
-        }
-        Ok(())
-    }
-
-    /// Select the on-flash artifact expected by the selected backend.
-    pub fn artifact_suffix(&self) -> &'static str {
-        match self.mode {
-            ExecutionMode::AotXip => ".aot",
-            ExecutionMode::Interpreter => ".wasm",
         }
     }
 }
@@ -124,28 +80,5 @@ mod tests {
     fn modes_are_protocol_stable() {
         assert_eq!(ExecutionMode::AotXip.as_str(), "aot");
         assert_eq!(ExecutionMode::Interpreter.as_str(), "interp");
-    }
-
-    #[test]
-    fn default_module_limits_match_c3_stage_zero() {
-        let spec = ModuleSpec::new(String::from("blink"), ExecutionMode::AotXip);
-        assert_eq!(spec.max_memory, 64 * 1024);
-        assert_eq!(spec.stack_size, 4096);
-        assert_eq!(spec.artifact_suffix(), ".aot");
-        assert!(spec.validate().is_ok());
-    }
-
-    #[test]
-    fn invalid_limits_are_rejected_before_wamr() {
-        let mut spec = ModuleSpec::new(String::from("blink"), ExecutionMode::Interpreter);
-        spec.max_memory = 1;
-        assert_eq!(
-            spec.validate(),
-            Err("память модуля должна быть кратна странице WASM")
-        );
-        spec.max_memory = 65536;
-        spec.stack_size = 512;
-        assert_eq!(spec.validate(), Err("стек WASM слишком мал"));
-        assert_eq!(spec.artifact_suffix(), ".wasm");
     }
 }
