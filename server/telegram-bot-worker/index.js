@@ -245,7 +245,7 @@ async function handleUpdate(env, update) {
           : "SELECT id, text, author, chat_id, src_message_id, ts, status, note FROM items WHERE kind=? AND status!='done' ORDER BY id";
         const { results } = await env.DB.prepare(q).bind(kind).all();
         const rows = results || [];
-        blocks.push(`${KIND_ICON[kind]} <b>${escapeHtml(title)} (${rows.length})</b>`);
+        blocks.push(`${KIND_ICON[kind]} <b><u>${escapeHtml(title)} (${rows.length})</u></b>`);
         if (rows.length === 0) {
           blocks.push("<i>(пусто)</i>");
           continue;
@@ -253,7 +253,7 @@ async function handleUpdate(env, update) {
         for (const r of rows) {
           const icon = STATUS_ICON[r.status] || "⬜️";
           const link = messageLink(r.chat_id, r.src_message_id);
-          const meta = [`${icon} <b>#${r.id}</b>`, `<i>${fmtDateRu(r.ts)}</i>`];
+          const meta = [`${icon} <b><code>#${r.id}</code></b>`, `<i>${fmtDateRu(r.ts)}</i>`];
           if (r.author && r.author !== "Group (@GroupAnonymousBot)") {
             meta.push(`<i>${escapeHtml(r.author)}</i>`);
           }
@@ -261,10 +261,13 @@ async function handleUpdate(env, update) {
             meta.push(`<a href="${link}">сообщение ↗</a>`);
           }
           const rawBody = (r.text || "").trim();
-          const clipped = rawBody.length > 400 ? `${rawBody.slice(0, 399)}…` : rawBody;
-          let itemBlock = `${meta.join(" · ")}\n${escapeHtml(clipped)}`;
+          const clipped = rawBody.length > 1200 ? `${rawBody.slice(0, 1199)}…` : rawBody;
+          const inner = r.status === "done" ? `<s>${escapeHtml(clipped)}</s>` : escapeHtml(clipped);
+          const expandable = clipped.length > 160 || clipped.split(/\r?\n/).length > 2;
+          const quoteTag = expandable ? "<blockquote expandable>" : "<blockquote>";
+          let itemBlock = `${meta.join(" · ")}\n${quoteTag}${inner}</blockquote>`;
           if (r.note) {
-            itemBlock += `\n<i>Отчёт: ${escapeHtml(r.note)}</i>`;
+            itemBlock += `\n💬 <i>Отчёт: ${escapeHtml(r.note)}</i>`;
           }
           blocks.push(itemBlock);
         }
