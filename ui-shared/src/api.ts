@@ -451,7 +451,7 @@ export interface BlockInfo {
   params: ParamInfo[];
   /** The block's help `docs.md` (Markdown), or null. */
   docs?: string | null;
-  /** For a widget card on a sheet: the widgets it can show; empty otherwise. */
+  /** For a widget card on a sheet: the widgets it can show (itself included); empty otherwise. */
   widgets?: WidgetChoice[];
   /** For a widget card: the id of the widget it shows. */
   shown?: string | null;
@@ -465,7 +465,7 @@ export interface WidgetChoice {
   title: string;
 }
 
-/** The widgets of the web page or of the screens a card can show. */
+/** The widgets not on a sheet yet, of the web page or of the screens. */
 export function widgetChoices(screen: boolean): Promise<WidgetChoice[]> {
   if (!isTauri()) return mockCall([]);
   return invoke<WidgetChoice[]>("widget_choices", { screen });
@@ -1458,6 +1458,42 @@ export interface DebugPort {
   forced: boolean;
 }
 
+/** One line of the diagnostics table; `warn` is drawn in the warning colour. */
+export interface DiagRow {
+  label: string;
+  value: string;
+  hint: string | null;
+  warn: boolean;
+}
+
+/** The cycle and memory figures of the board, ready to draw (`crab-tauri/src/diag.rs`). */
+export interface DiagInfo {
+  rows: DiagRow[];
+  sheets: { sheet: number; last: string; max: string }[];
+  modules: { name: string; mem: string; code: string; wasm: string; mode: string | null }[];
+  stacks: { task: string; left: number; warn: boolean }[];
+}
+
+/** One row of the values window: an input, a variable or an array element of the project. */
+export interface DebugValue {
+  /** Entry of the debug table; what `debugSetValue` addresses. */
+  index: number;
+  /** `inputs`, `vars` or `array:<name>`. */
+  group: string;
+  label: string;
+  ty: "bool" | "int" | "float" | "other";
+  value: unknown;
+  forced: boolean;
+  /** A variable: its value may be written once, not only forced. */
+  can_set: boolean;
+}
+
+/** A string variable of the project with its value (null until the board tells). */
+export interface DebugText {
+  label: string;
+  value: string | null;
+}
+
 /** The state of the debug link, sent after every command and about ten times a second. */
 export interface DebugFrame {
   connected: boolean;
@@ -1466,6 +1502,11 @@ export interface DebugFrame {
   needs_password: boolean;
   /** Connected, but the modules on the board differ from the schema: upload them. */
   stale: boolean;
+  /** Cycle and memory figures; null while the board has not told. */
+  diag: DiagInfo | null;
+  /** Inputs, variables and array elements with live values. */
+  values: DebugValue[];
+  texts: DebugText[];
   /** How many ports are forced now. */
   forced: number;
   /** Network address of the board, once it has one; null while it has none. */
@@ -1484,6 +1525,9 @@ export function debugConnect(link: string | null): Promise<DebugFrame> {
       status: "Демо: плата не подключена",
       needs_password: false,
       stale: false,
+      diag: null,
+      values: [],
+      texts: [],
       forced: 0,
       address: null,
       ports: {},
@@ -1501,6 +1545,18 @@ export function debugDisconnect(): Promise<void> {
 export function debugSet(port: string, value: unknown): Promise<void> {
   if (!isTauri()) return mockCall(undefined);
   return invoke<void>("debug_set", { port, value });
+}
+
+/** Writes a variable once (`set`), forces a row (`force`) or releases it (`release`). */
+export function debugSetValue(index: number, mode: "set" | "force" | "release", value?: boolean | number): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("debug_set_value", { index, mode, value: value ?? null });
+}
+
+/** Starts the maxima of the cycle time counting anew on the board. */
+export function debugResetStats(): Promise<void> {
+  if (!isTauri()) return mockCall(undefined);
+  return invoke<void>("debug_reset_stats");
 }
 
 /** Releases the force of one port, or of all ports when `port` is null. */

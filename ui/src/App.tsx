@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@crab/shared/api";
-import type { DebugFrame, JobEvent, Status, Tree } from "@crab/shared/api";
+import type { DebugFrame, DebugText, DebugValue, DiagInfo, JobEvent, Status, Tree } from "@crab/shared/api";
 import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@crab/shared/checkreport";
 import { AppBar } from "@/components/AppBar";
 import { BoardEditorDialog } from "@/components/BoardEditorDialog";
 import { BottomPanel, type LogEntry } from "@/components/BottomPanel";
+import { DiagnosticsWindow } from "@/components/DiagnosticsWindow";
+import { ValuesWindow } from "@/components/ValuesWindow";
 import { usePanelPins } from "@/components/panelPins";
 import { NavRail, type Mode } from "@/components/NavRail";
 import { HelpDialog } from "@/components/HelpDialog";
@@ -16,9 +18,9 @@ import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import { SidePanel } from "@/components/SidePanel";
 import { StatusBar, type StatusMessage } from "@/components/StatusBar";
 import { TelemetryConsentDialog } from "@/components/TelemetryConsentDialog";
+import { UpdateNotice } from "@/components/UpdateNotice";
 import { Toast } from "@/components/Toast";
 import { WebFrame } from "@/components/WebFrame";
-import { UpdateNotice } from "@/components/UpdateNotice";
 import type { SimSetFn } from "@/logic/simContext";
 import { setSimFrame } from "@/logic/simStore";
 import { debugToSimFrame } from "@crab/shared/debugFrame";
@@ -43,7 +45,7 @@ const DEBUG_LOCK_NOTICE = "Правка схемы заблокирована, �
 const SIM_LOCK_NOTICE = "Правка схемы заблокирована, пока идёт симуляция.";
 
 /** A debug frame without its ports: the part the buttons and the status show. */
-type DebugInfo = Omit<DebugFrame, "ports">;
+type DebugInfo = Omit<DebugFrame, "ports" | "diag" | "values" | "texts">;
 
 export interface CentreAreaProps {
   mode: Mode;
@@ -228,6 +230,12 @@ export default function App() {
   const debugOnRef = useRef(false);
   /** Set while the link is being opened. */
   const [debugConnecting, setDebugConnecting] = useState(false);
+  /** The diagnostics window of the debug link: open flag and the latest figures of the board. */
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [debugDiag, setDebugDiag] = useState<DiagInfo | null>(null);
+  /** The values window: open flag and the rows of the board. */
+  const [valuesOpen, setValuesOpen] = useState(false);
+  const [debugValues, setDebugValues] = useState<{ values: DebugValue[]; texts: DebugText[] }>({ values: [], texts: [] });
 
   /** A debug frame: values go to the canvas store, the state changes only when the summary does. */
   const applyDebugFrame = useCallback((frame: DebugFrame) => {
@@ -244,6 +252,16 @@ export default function App() {
     else if (debugOnRef.current) setSimFrame(null);
     // Once, on connect: the backend refuses schema edits until the link is closed.
     if (frame.connected && !debugOnRef.current) showInfo(DEBUG_LOCK_NOTICE);
+    setDebugDiag((prev) => (JSON.stringify(prev) === JSON.stringify(frame.diag) ? prev : frame.diag));
+    setDebugValues((prev) =>
+      JSON.stringify(prev.values) === JSON.stringify(frame.values) && JSON.stringify(prev.texts) === JSON.stringify(frame.texts)
+        ? prev
+        : { values: frame.values, texts: frame.texts },
+    );
+    if (!frame.connected) {
+      setDiagOpen(false);
+      setValuesOpen(false);
+    }
     debugOnRef.current = frame.connected;
     setDebugInfo((prev) => (prev && JSON.stringify(prev) === JSON.stringify(info) ? prev : info));
   }, [showInfo]);
@@ -701,6 +719,10 @@ export default function App() {
         boardName={tree?.board_name ?? null}
         port={selectedPort}
         onPortChange={setSelectedPort}
+        valuesOpen={valuesOpen}
+        onToggleValues={() => setValuesOpen((v) => !v)}
+        diagOpen={diagOpen}
+        onToggleDiag={() => setDiagOpen((v) => !v)}
         theme={theme}
         onNew={requestNewProject}
         onOpen={requestOpen}
@@ -797,7 +819,22 @@ export default function App() {
         onClearLog={clearLog}
         selectedPort={selectedPort === "" ? null : selectedPort}
         busy={busy}
+        debugOn={debugOn}
       />
+
+      {debugOn && valuesOpen && (
+        <ValuesWindow
+          values={debugValues.values}
+          texts={debugValues.texts}
+          online={debugInfo?.online ?? false}
+          onClose={() => setValuesOpen(false)}
+          onError={showError}
+        />
+      )}
+
+      {debugOn && diagOpen && (
+        <DiagnosticsWindow diag={debugDiag} onClose={() => setDiagOpen(false)} onError={showError} />
+      )}
 
       <StatusBar status={status} message={message} job={job} boardAddress={debugInfo?.address ?? null} onBoardAddress={(ip) => api.openBoardPage(ip).catch(showError)} />
 
@@ -830,6 +867,7 @@ export default function App() {
       )}
       {helpPage !== null && <HelpDialog page={helpPage} onClose={() => setHelpPage(null)} />}
       <TelemetryConsentDialog />
+      <UpdateNotice />
 
       {settingsTab && (
         <SettingsDialog
@@ -863,4 +901,3 @@ export default function App() {
     </div>
   );
 }
-      <UpdateNotice />

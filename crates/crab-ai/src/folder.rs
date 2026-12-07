@@ -180,6 +180,17 @@ fn network_address(port: &str) -> Option<&str> {
     (port.contains('.') && !port.contains(['/', '\\'])).then_some(port)
 }
 
+/// Keeps a console window from flashing up when the editor (a window program) starts the
+/// command line.
+fn quiet(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
 /// The command line of the program, found next to this executable.
 fn cli_program() -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
@@ -222,6 +233,7 @@ pub fn upload_project(
         "рядом с программой нет crablogic: залейте модули командой crablogic gen-wasm --upload",
     )?;
     let mut command = std::process::Command::new(cli);
+    quiet(&mut command);
     command.arg("gen-wasm").arg(&project.path).arg("--upload");
     if debug {
         command.arg("--watch");
@@ -269,7 +281,7 @@ pub fn pull_project(output: &Path, link: Option<String>, password: &str) -> Resu
         cli_program().ok_or("рядом с программой нет crablogic: проект с платы не прочитать")?;
     let args = pull_args(output, link, password);
     cli_result(
-        std::process::Command::new(cli)
+        quiet(&mut std::process::Command::new(cli))
             .args(args)
             .output()
             .map_err(|e| e.to_string())?,

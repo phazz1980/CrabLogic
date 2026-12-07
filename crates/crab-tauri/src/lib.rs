@@ -4,6 +4,7 @@
 mod boards;
 mod buses;
 mod debug;
+mod diag;
 mod jobs;
 mod libview;
 mod monitor;
@@ -20,6 +21,7 @@ mod state;
 mod stats;
 mod update;
 mod view;
+mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -198,7 +200,7 @@ fn logic_view(state: Shared<'_>) -> Result<LogicView, String> {
     lock(&state)?.logic_view()
 }
 
-/// The widgets that a «Виджет веб» / «Виджет экран» card can show.
+/// The widgets that a «Виджет веб» / «Виджет экран» card can show: those not on a sheet yet.
 #[tauri::command]
 fn widget_choices(state: Shared<'_>, screen: bool) -> Result<Vec<view::WidgetChoice>, String> {
     lock(&state)?.widget_choices(screen)
@@ -736,8 +738,19 @@ fn monitor_start(
     baud: u32,
 ) -> Result<monitor::MonitorEvent, String> {
     let project_port = lock(&state)?.project_settings().ok().and_then(|s| s.port);
+    // The debug session owns the port: the monitor shows its console and the session goes on.
+    if debug::is_active(&app) {
+        mon.release(&app);
+        debug::attach_console(true);
+        return Ok(monitor::MonitorEvent {
+            connected: true,
+            status: debug::CONSOLE_STATUS.to_owned(),
+            lines: Vec::new(),
+            note: Some("монитор показывает консоль отладки; отладка не прерывается".to_owned()),
+        });
+    }
     let target = monitor::resolve_port(port, project_port)?;
-    debug::stop_session(&app);
+    debug::attach_console(false);
     Ok(mon.start(app, target, baud))
 }
 
@@ -766,6 +779,22 @@ async fn debug_disconnect(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn debug_reset_stats(app: AppHandle) -> Result<(), String> {
+    debug::reset_stats(&app)
+}
+
+/// Writes, forces or releases a row of the values window (`set`, `force`, `release`).
+#[tauri::command]
+fn debug_set_value(
+    app: AppHandle,
+    index: u32,
+    mode: String,
+    value: Option<Value>,
+) -> Result<(), String> {
+    debug::set_value(&app, index, &mode, value.as_ref())
+}
+
 /// Forces the output `port` (`"block.port"`) to `value`.
 #[tauri::command]
 fn debug_set(app: AppHandle, port: String, value: Value) -> Result<(), String> {
@@ -780,12 +809,20 @@ fn debug_release(app: AppHandle, port: Option<String>) -> Result<(), String> {
 
 #[tauri::command]
 fn monitor_stop(app: AppHandle, mon: State<'_, monitor::MonitorSlot>) -> Result<(), String> {
+    debug::attach_console(false);
     mon.stop(&app);
     Ok(())
 }
 
 #[tauri::command]
-fn monitor_send(mon: State<'_, monitor::MonitorSlot>, data: String) -> Result<(), String> {
+fn monitor_send(
+    app: AppHandle,
+    mon: State<'_, monitor::MonitorSlot>,
+    data: String,
+) -> Result<(), String> {
+    if debug::console_attached() {
+        return debug::console_input(&app, data.into_bytes());
+    }
     mon.send(data.into_bytes())
 }
 
@@ -797,6 +834,7 @@ pub fn run() {
         let _ = state.open(&path);
     }
     stats::startup();
+    update::clean_old_files();
     let edit_lock = state.edit_lock();
     tauri::Builder::default()
         .manage(Mutex::new(state))
@@ -807,6 +845,9 @@ pub fn run() {
         .manage(debug::DebugSlot::default())
         .register_uri_scheme_protocol(scheme::SCHEME, scheme::handle)
         .invoke_handler(tauri::generate_handler![
+            update::check_update,
+            update::open_release_page,
+            update::install_update,
             netfind::find_boards,
             netfind::board_ip_usb,
             stats::telemetry_consent,
@@ -843,8 +884,6 @@ pub fn run() {
             panel_paste,
             panel_layout_edit,
             panel_sheet_edit,
-            update::check_update,
-            update::open_release_page,
             panel_delete_wire,
             panel_connect,
             build_modules,
@@ -879,6 +918,8 @@ pub fn run() {
             board_save,
             board_delete,
             monitor_start,
+            debug_reset_stats,
+            debug_set_value,
             monitor_stop,
             monitor_send,
             debug_connect,

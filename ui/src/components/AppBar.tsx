@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { SettingsIcon } from "@/components/SettingsIcon";
 import {
   Bug,
   Check,
@@ -11,17 +12,18 @@ import {
   Play,
   Redo2,
   Save,
-  Settings,
   Square,
+  Table2,
+  Timer,
   Undo2,
   Unlink,
   Upload,
 } from "lucide-react";
 import * as api from "@crab/shared/api";
+import { CHECK_UPDATE_EVENT } from "@/components/UpdateNotice";
 import type { ExampleOption, PortInfo, Status } from "@crab/shared/api";
 import { PortPicker, linkOf } from "@/components/PortPicker";
 import { Button } from "@/components/ui/button";
-import { CHECK_UPDATE_EVENT } from "@/components/UpdateNotice";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -360,7 +362,7 @@ function BurgerMenu({
               className={ITEM_CLASS}
             >
               <span>Настройки…</span>
-              <Settings className="size-3.5 text-muted-foreground" />
+              <SettingsIcon className="size-3.5 text-muted-foreground" />
             </button>
           </div>
 
@@ -415,6 +417,12 @@ export interface AppBarProps {
   /** Connects on the selected port (null for the default), or disconnects when connected. */
   onToggleDebug: (port: string | null) => void;
   onReleaseDebug: () => void;
+  /** The diagnostics window of the debug link is open. */
+  diagOpen: boolean;
+  onToggleDiag: () => void;
+  /** The values window of the debug link is open. */
+  valuesOpen: boolean;
+  onToggleValues: () => void;
 }
 
 /** Top app bar matching the egui editor toolbar buttons and burger menu. */
@@ -449,6 +457,10 @@ export function AppBar({
   debugForced,
   onToggleDebug,
   onReleaseDebug,
+  diagOpen,
+  onToggleDiag,
+  valuesOpen,
+  onToggleValues,
 }: AppBarProps) {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [scanningPorts, setScanningPorts] = useState(false);
@@ -636,6 +648,34 @@ export function AppBar({
           {debugConnecting ? <LoaderCircle className="animate-spin" /> : debugOn ? <Unlink /> : <Link2 />}
         </Button>
       </Tooltip>
+      {debugOn && (
+        <Tooltip content="Значения: входы и переменные, смотреть, записывать и форсировать">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Значения"
+            aria-pressed={valuesOpen}
+            onClick={onToggleValues}
+            className={cn(valuesOpen && "bg-accent text-accent-foreground")}
+          >
+            <Table2 />
+          </Button>
+        </Tooltip>
+      )}
+      {debugOn && (
+        <Tooltip content="Диагностика: время цикла программы и листов, максимум с начала работы">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Диагностика"
+            aria-pressed={diagOpen}
+            onClick={onToggleDiag}
+            className={cn(diagOpen && "bg-accent text-accent-foreground")}
+          >
+            <Timer />
+          </Button>
+        </Tooltip>
+      )}
       {debugOn && debugForced > 0 && (
         <Tooltip content="Снять все форсировки">
           <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" aria-label="Снять все" onClick={onReleaseDebug}>

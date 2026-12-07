@@ -15,6 +15,8 @@ export interface BottomPanelProps {
   onClearLog: () => void;
   selectedPort: string | null;
   busy: boolean;
+  /** The debug link is on: it owns the port, the monitor shows its console. */
+  debugOn: boolean;
 }
 
 const BAUDS = [9600, 19200, 38400, 57600, 74880, 115200, 230400, 460800, 921600] as const;
@@ -55,7 +57,7 @@ function logColor(level: LogEntry["level"]): string {
 }
 
 /** Bottom collapsible panel matching egui: «Сообщения» + «Монитор порта». */
-export function BottomPanel({ log, onClearLog, selectedPort, busy }: BottomPanelProps) {
+export function BottomPanel({ log, onClearLog, selectedPort, busy, debugOn }: BottomPanelProps) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"log" | "monitor">("log");
   const [height, setHeight] = useState(180);
@@ -171,6 +173,15 @@ export function BottomPanel({ log, onClearLog, selectedPort, busy }: BottomPanel
     },
     [pushLines, selectedPort],
   );
+
+  // The debug link takes the port or lets it go: an open monitor attaches to the console of the
+  // session, or opens the port again.
+  const debugSeen = useRef(debugOn);
+  useEffect(() => {
+    if (debugSeen.current === debugOn) return;
+    debugSeen.current = debugOn;
+    if (wantRef.current) void startMonitor(baud);
+  }, [debugOn, baud, startMonitor]);
 
   const toggleConnect = useCallback(() => {
     if (want) {

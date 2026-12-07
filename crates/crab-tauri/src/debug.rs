@@ -24,6 +24,47 @@ use crate::state::EditLock;
 pub const DEBUG_EVENT: &str = "debug";
 /// How often the relay looks at the session: frames go out only when they changed.
 const FRAME_EVERY: Duration = Duration::from_millis(100);
+
+/// The port monitor shows the console of the debug session instead of opening the port (a COM port
+/// has one owner): set while the monitor tab is attached to a running session.
+static CONSOLE_ATTACHED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a debug session is running.
+pub fn is_active(app: &AppHandle) -> bool {
+    app.state::<DebugSlot>()
+        .0
+        .lock()
+        .expect("debug slot")
+        .is_some()
+}
+
+/// Attaches the monitor to the console of the running session, or detaches it.
+pub fn attach_console(on: bool) {
+    CONSOLE_ATTACHED.store(on, Ordering::Release);
+}
+
+/// Whether the monitor shows the console of the session.
+pub fn console_attached() -> bool {
+    CONSOLE_ATTACHED.load(Ordering::Acquire)
+}
+
+/// Starts counting the maxima on the board anew (`ResetStats`).
+pub fn reset_stats(app: &AppHandle) -> Result<(), String> {
+    let slot = app.state::<DebugSlot>();
+    let guard = slot.0.lock().expect("debug slot");
+    let running = guard.as_ref().ok_or("отладка не подключена")?;
+    running.session.send(Command::ResetStats);
+    Ok(())
+}
+
+/// Sends typed bytes (line ending included) to the console of the running session.
+pub fn console_input(app: &AppHandle, bytes: Vec<u8>) -> Result<(), String> {
+    let slot = app.state::<DebugSlot>();
+    let guard = slot.0.lock().expect("debug slot");
+    let running = guard.as_ref().ok_or("отладка не подключена")?;
+    running.session.send(Command::TextIn(bytes));
+    Ok(())
+}
 /// How many `FRAME_EVERY` steps `connect` waits for the board to say whether its modules match.
 const VERDICT_TRIES: u32 = 50;
 
@@ -37,6 +78,8 @@ pub struct Output {
     ty: SignalType,
     /// Entry of the variable a variable block reads: a hand-set value goes there, not onto the output.
     var: Option<usize>,
+    /// Entry of `table.texts` / `live.texts` when the value is a string (not in `entries`).
+    text: Option<usize>,
 }
 
 /// Value of an output and whether it is forced by hand.
@@ -56,6 +99,12 @@ pub struct DebugFrame {
     pub needs_password: bool,
     /// Connected, but the modules on the board differ from the schema: the editor uploads them.
     pub stale: bool,
+    /// The cycle and memory figures of the board (the diagnostics window); none while it has not told.
+    pub diag: Option<crate::diag::DiagInfo>,
+    /// Inputs, variables and array elements with live values (the «Значения» window).
+    pub values: Vec<crate::watch::DebugValue>,
+    /// String variables.
+    pub texts: Vec<crate::watch::DebugText>,
     /// Forced entries of the debug table (outputs, variables and array elements).
     pub forced: u32,
     /// Network address of the board once it has one (the status bar shows it as a link).
@@ -68,6 +117,7 @@ pub struct DebugFrame {
 struct Running {
     session: Arc<MasterSession>,
     outputs: Vec<Output>,
+    watch: crate::watch::Watch,
     stop: Arc<AtomicBool>,
     relay: Option<JoinHandle<()>>,
 }
@@ -88,9 +138,26 @@ fn watched_outputs(table: &DebugTable) -> Vec<Output> {
                 key: port.to_string(),
                 ty: e.ty,
                 var: None,
+                text: None,
             }),
             _ => None,
         })
+        .chain(
+            table
+                .texts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| match &t.source {
+                    Source::Output(port) => Some(Output {
+                        index: usize::MAX,
+                        key: port.to_string(),
+                        ty: SignalType::Int,
+                        var: None,
+                        text: Some(i),
+                    }),
+                    _ => None,
+                }),
+        )
         .collect()
 }
 
@@ -105,6 +172,22 @@ fn bind_vars(outputs: &mut [Output], project: &Project, table: &DebugTable) {
             .find(|b| b.id == block)
             .and_then(|b| b.var_name())
             .and_then(|name| table.var_index(name));
+        // A string variable has no entry of numbers: its block shows the text of the variable.
+        if o.var.is_none() {
+            o.text = project
+                .logic
+                .blocks
+                .iter()
+                .find(|b| b.id == block)
+                .and_then(|b| b.var_name())
+                .and_then(|name| {
+                    table
+                        .texts
+                        .iter()
+                        .position(|t| matches!(&t.source, Source::Var(v) if v == name))
+                })
+                .or(o.text);
+        }
     }
 }
 
@@ -116,11 +199,33 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
         status: live.status.clone(),
         needs_password: live.needs_password,
         stale: live.connected && live.schema_matches == Some(false),
+        diag: live
+            .stats
+            .as_ref()
+            .filter(|_| live.connected && live.schema_matches == Some(true))
+            .map(crate::diag::diag_of),
+        values: Vec::new(),
+        texts: Vec::new(),
         forced: live.forced.iter().flatten().count() as u32,
         address: live.address.clone().filter(|_| live.connected),
         ports: outputs
             .iter()
             .map(|o| {
+                if let Some(text) = o.text {
+                    let value = live
+                        .texts
+                        .get(text)
+                        .cloned()
+                        .flatten()
+                        .map_or(Json::Null, Json::String);
+                    return (
+                        o.key.clone(),
+                        DebugPort {
+                            value,
+                            forced: false,
+                        },
+                    );
+                }
                 let port = DebugPort {
                     value: live
                         .values
@@ -128,7 +233,10 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
                         .copied()
                         .flatten()
                         .map_or(Json::Null, json_of),
-                    forced: live.forced.get(o.index).is_some_and(Option::is_some),
+                    forced: live
+                        .forced
+                        .get(o.var.unwrap_or(o.index))
+                        .is_some_and(Option::is_some),
                 };
                 (o.key.clone(), port)
             })
@@ -144,11 +252,17 @@ fn off_frame() -> DebugFrame {
         status: "Отключено".to_owned(),
         needs_password: false,
         stale: false,
+        diag: None,
+        values: Vec::new(),
+        texts: Vec::new(),
         forced: 0,
         address: None,
         ports: BTreeMap::new(),
     }
 }
+
+/// Status line of the monitor attached to the console of the debug session.
+pub const CONSOLE_STATUS: &str = "Консоль отладки (порт занят отладкой)";
 
 /// A board value as JSON; NaN and infinity have no JSON form and become `null`.
 fn json_of(v: Value) -> Json {
@@ -187,9 +301,11 @@ fn relay_frames(
     app: AppHandle,
     session: Weak<MasterSession>,
     outputs: Vec<Output>,
+    watch: crate::watch::Watch,
     stop: Arc<AtomicBool>,
 ) {
     let mut prev: Option<DebugFrame> = None;
+    let mut seen = 0;
     while !stop.load(Ordering::Acquire) {
         thread::sleep(FRAME_EVERY);
         if stop.load(Ordering::Acquire) {
@@ -198,8 +314,24 @@ fn relay_frames(
         let Some(session) = session.upgrade() else {
             break;
         };
-        let next = frame_of(&session.snapshot(), &outputs);
+        let live = session.snapshot();
         drop(session);
+        let mut next = frame_of(&live, &outputs);
+        (next.values, next.texts) = crate::watch::values_of(&live, &watch);
+        // Lines are counted always, so the monitor attached later starts from the present.
+        let fresh: Vec<String> = live.console_after(seen).to_vec();
+        seen = live.console_total;
+        if !fresh.is_empty() && console_attached() {
+            let _ = app.emit(
+                crate::monitor::MONITOR_EVENT,
+                crate::monitor::MonitorEvent {
+                    connected: true,
+                    status: CONSOLE_STATUS.to_owned(),
+                    lines: fresh,
+                    note: None,
+                },
+            );
+        }
         if prev.as_ref() != Some(&next) {
             let _ = app.emit(DEBUG_EVENT, &next);
             prev = Some(next);
@@ -219,6 +351,17 @@ fn shutdown(app: &AppHandle, mut running: Running) {
         Err(session) => session.send(Command::Stop),
     }
     let _ = app.emit(DEBUG_EVENT, &off_frame());
+    if CONSOLE_ATTACHED.swap(false, Ordering::AcqRel) {
+        let _ = app.emit(
+            crate::monitor::MONITOR_EVENT,
+            crate::monitor::MonitorEvent {
+                connected: false,
+                status: "Отладка отключена".to_owned(),
+                lines: Vec::new(),
+                note: Some("консоль отладки закрыта: отладка отключена".to_owned()),
+            },
+        );
+    }
 }
 
 /// Drops the debug session, if any. Called before anything else takes the board (upload, flash,
@@ -301,6 +444,8 @@ fn connect_session(
 
     let mut outputs = watched_outputs(&table);
     bind_vars(&mut outputs, &project, &table);
+    let watch =
+        crate::watch::watch_of(&table, &crate::watch::input_indexes(&project, &lib, &table));
     let session = Arc::new(MasterSession::start(table, modules, connector, || {}));
     // The board names its modules in the first moments: wait for the verdict (match or not), so
     // the editor can upload at once instead of showing a board that runs another schema.
@@ -325,22 +470,25 @@ fn connect_session(
         drop(session);
         return Err(message);
     }
-    let first = frame_of(&live, &outputs);
+    let mut first = frame_of(&live, &outputs);
+    (first.values, first.texts) = crate::watch::values_of(&live, &watch);
 
     let stop = Arc::new(AtomicBool::new(false));
     let relay = {
-        let (app, weak, outputs, stop) = (
+        let (app, weak, outputs, watch, stop) = (
             app.clone(),
             Arc::downgrade(&session),
             outputs.clone(),
+            watch.clone(),
             stop.clone(),
         );
-        thread::spawn(move || relay_frames(app, weak, outputs, stop))
+        thread::spawn(move || relay_frames(app, weak, outputs, watch, stop))
     };
     let slot = app.state::<DebugSlot>();
     *slot.0.lock().expect("debug slot") = Some(Running {
         session,
         outputs,
+        watch,
         stop,
         relay: Some(relay),
     });
@@ -371,15 +519,54 @@ pub fn force(app: &AppHandle, port: &str, value: Option<&Json>) -> Result<(), St
             .iter()
             .find(|o| o.key == port)
             .ok_or_else(|| format!("выхода {port} нет в отладке"))?;
-        let value = value.map(|v| value_of(out.ty, v)).transpose()?;
-        match (out.var, value) {
-            // A variable block: write the variable itself (a forced output would not change it).
-            (Some(index), Some(value)) => running.session.send(Command::Set { index, value }),
-            _ => running.session.send(Command::Force {
-                index: out.index,
-                value,
-            }),
+        if out.text.is_some() {
+            return Err("строку в отладке можно только смотреть".to_owned());
         }
+        let value = value.map(|v| value_of(out.ty, v)).transpose()?;
+        // A variable block forces the variable itself (a forced output would not change it); a
+        // write would be overwritten by the logic on the next scan.
+        running.session.send(Command::Force {
+            index: out.var.unwrap_or(out.index),
+            value,
+        });
+        Ok(())
+    })
+}
+
+/// Writes (`set`, a variable once), forces (`force`) or releases (`release`) the row `index` of the
+/// values window.
+pub fn set_value(
+    app: &AppHandle,
+    index: u32,
+    mode: &str,
+    value: Option<&Json>,
+) -> Result<(), String> {
+    with_running(app, |running| {
+        let row = running
+            .watch
+            .rows
+            .iter()
+            .find(|r| r.index == index as usize)
+            .ok_or_else(|| format!("строки {index} нет в отладке"))?;
+        let index = row.index;
+        let typed = |value: Option<&Json>| {
+            let v = value.ok_or_else(|| "нужно значение".to_owned())?;
+            value_of(row.ty, v)
+        };
+        let command = match mode {
+            "set" if row.can_set => Command::Set {
+                index,
+                value: typed(value)?,
+            },
+            "set" => return Err("записать можно только переменную".to_owned()),
+            "force" => Command::Force {
+                index,
+                value: Some(typed(value)?),
+            },
+            "release" => Command::Force { index, value: None },
+            other => return Err(format!("неизвестное действие: {other}")),
+        };
+        running.session.send(command);
         Ok(())
     })
 }
@@ -408,6 +595,29 @@ mod tests {
             storage: "s".to_owned(),
             cpp_type: "",
         }
+    }
+
+    #[test]
+    fn string_output_shows_its_text() {
+        use crab_debug::table::TextEntry;
+        let table = DebugTable {
+            entries: Vec::new(),
+            texts: vec![TextEntry {
+                source: Source::Output(PortRef::new("name", "out")),
+                storage: "s".to_owned(),
+            }],
+        };
+        let outputs = watched_outputs(&table);
+        assert_eq!(outputs.len(), 1);
+        let live = Live {
+            connected: true,
+            texts: vec![Some("abc".to_owned())],
+            ..Default::default()
+        };
+        assert_eq!(
+            frame_of(&live, &outputs).ports["name.out"].value,
+            json!("abc")
+        );
     }
 
     #[test]
