@@ -299,6 +299,12 @@ impl Behavior for TimerOn {
                 self.running = true;
                 self.start = ctx.now_ms as u32;
             }
+            // The elapsed time stops at 2^31 ms so the u32 clock cannot wrap it back to 0
+            // (49.7 days); a delay changed on the fly still counts as before.
+            const CAP: u32 = i32::MAX as u32;
+            if num::elapsed(ctx.now_ms, self.start) > CAP {
+                self.start = (ctx.now_ms as u32).wrapping_sub(CAP);
+            }
             out[0] = b(num::elapsed(ctx.now_ms, self.start) >= num::ms(ctx.param(0)));
         } else {
             self.running = false;

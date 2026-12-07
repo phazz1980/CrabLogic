@@ -126,7 +126,7 @@ impl Emitter<'_, '_> {
                 self.op(I::GlobalSet(prev));
             }
             1 => {
-                let deadband = self.named_param_f(inst, "deadband");
+                let deadband = self.named_param_f(inst, "deadband")?;
                 self.op(I::GlobalGet(started));
                 self.op(I::I32Eqz);
                 if let Some(keep) = last_str {

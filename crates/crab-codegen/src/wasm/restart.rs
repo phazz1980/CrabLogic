@@ -24,6 +24,7 @@ impl Emitter<'_, '_> {
             return Ok(false);
         }
         let (prev, pending, done) = (self.state_i(), self.state_i(), self.state_i());
+        let armed = self.state_i();
         let blocked = self.tmp_i();
         let go = self.tmp_i();
         let cancel = self.tmp_i();
@@ -40,10 +41,16 @@ impl Emitter<'_, '_> {
             self.op(I::End);
         }
 
-        // blocked = time since the module started < guard
+        // armed once the module has lived `guard` ms, never cleared (the u32 clock wraps after 49.7 days)
         self.op(I::GlobalGet(GLOBAL_NOW));
         self.param_ms(inst, 1);
-        self.op(I::I32LtU);
+        self.op(I::I32GeU);
+        self.op(I::If(BlockType::Empty));
+        self.c_i(1);
+        self.op(I::GlobalSet(armed));
+        self.op(I::End);
+        self.op(I::GlobalGet(armed));
+        self.op(I::I32Eqz);
         self.op(I::LocalSet(blocked));
 
         self.flag(inst, 0);

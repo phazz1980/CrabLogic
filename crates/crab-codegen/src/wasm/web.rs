@@ -45,7 +45,7 @@ impl Emitter<'_, '_> {
     /// A numeric parameter of a block that has it, 0 otherwise.
     fn web_num(&self, inst: &Instance, name: &str) -> f64 {
         if inst.lib.def.params.iter().any(|p| p.name == name) {
-            self.named_param_f(inst, name)
+            self.named_param_f(inst, name).unwrap_or(0.0)
         } else {
             0.0
         }

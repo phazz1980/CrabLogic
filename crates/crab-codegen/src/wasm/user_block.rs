@@ -34,6 +34,8 @@ const OP_LOCK: i32 = 1;
 const CLAIM_PIN: i32 = 1;
 const CLAIM_I2C: i32 = 2;
 const CLAIM_UART: i32 = 3;
+/// `crab_kernel::abi::bus_op::ERR_NOT_CLAIMED`.
+const ERR_NOT_CLAIMED: i32 = -1;
 use crab_core::library::{BUS_I2C_ADDRESS, BUS_UART_PORT};
 
 /// One argument of `crab.bus` made from the arguments of a driver import.
@@ -217,6 +219,22 @@ pub(super) struct DriverUse {
     pub(super) text_in: Vec<(u32, Str)>,
     pub(super) text_param: Vec<(u32, Str)>,
     pub(super) text_out: Vec<(u32, Buf)>,
+    /// Per value import (`GUARDED` order): bit `i` set when port `i` has the other number type
+    /// and the block computes the port index in some call: that call reads 0 / writes nothing.
+    pub(super) guard: [u64; 6],
+}
+
+/// The value imports a computed port index is checked for, in the order of `DriverUse::guard`.
+fn guard_slot(s: Shim) -> Option<usize> {
+    Some(match s {
+        Shim::InputI => 0,
+        Shim::InputF => 1,
+        Shim::ParamI => 2,
+        Shim::ParamF => 3,
+        Shim::OutputI => 4,
+        Shim::OutputF => 5,
+        _ => return None,
+    })
 }
 
 impl Emitter<'_, '_> {
@@ -275,7 +293,7 @@ impl Emitter<'_, '_> {
             shims.push(shim);
         }
         let v2 = shims.iter().any(|s| s.is_v2());
-        self.check_v2_types(inst, &d, &shims)?;
+        let guard = self.check_v2_types(inst, &d, &shims)?;
         // The text parameters reach a block through `param_text`; a display takes its model
         // from `crab.config` as well.
         let is_display = takes_text_params(&inst.block.kind);
@@ -334,7 +352,8 @@ impl Emitter<'_, '_> {
             self.data.push((at, bytes));
         }
 
-        let base = self.alloc_aligned(d.window.max(16), 16);
+        // Addresses are clamped to the window (`Driver::bodies`): `SLACK` bytes after it.
+        let base = self.alloc_aligned(d.window + driver::SLACK, 16);
         // Offsets past 4 GB cannot be encoded: refuse now rather than in `encode`.
         let probe = driver::Place {
             type_base: 0,
@@ -356,6 +375,12 @@ impl Emitter<'_, '_> {
         let n_in = def.inputs.len() as u32 + extra_in;
         let n_param = def.params.len() as u32;
         let n_out = def.outputs.len() as u32 + extra_out;
+        // The guard is one 64-bit mask: a computed index must stay below 64.
+        let sides = [n_in, n_in, n_param, n_param, n_out, n_out];
+        if guard.iter().zip(sides).any(|(g, n)| *g != 0 && n > 64) {
+            let why = "block.wasm вычисляет номер порта, а портов больше 64: задайте номер числом";
+            return Err(self.unsupported(inst, why));
+        }
         let cell = CELL;
         let cells_in = self.alloc_aligned(cell * n_in.max(1), cell);
         let cells_param = self.alloc_aligned(cell * n_param.max(1), cell);
@@ -451,6 +476,11 @@ impl Emitter<'_, '_> {
                 Ty::F
             } else {
                 self.op(I::I32Load(Self::mem_arg(0, 2)));
+                // `output_i(k, 5)` on a bool port is true: 1.
+                if port.ty == SignalType::Bool {
+                    self.c_i(0);
+                    self.op(I::I32Ne);
+                }
                 Ty::I
             };
             self.set_out(inst, i, ty);
@@ -476,6 +506,7 @@ impl Emitter<'_, '_> {
             n_out,
             claims,
             config,
+            guard,
         });
         Ok(true)
     }
@@ -511,7 +542,13 @@ impl Emitter<'_, '_> {
     /// An import reads a cell of its own type. With a constant port index in the call the type
     /// of that very port is checked; otherwise (an index computed by the block) the block must
     /// have some port of the type of the import.
-    fn check_v2_types(&self, inst: &Instance, d: &Driver, shims: &[Shim]) -> Result<(), WasmError> {
+    /// Returns the guards of the imports with a computed index (`DriverUse::guard`).
+    fn check_v2_types(
+        &self,
+        inst: &Instance,
+        d: &Driver,
+        shims: &[Shim],
+    ) -> Result<[u64; 6], WasmError> {
         /// What a port is for the import: a number (`Some(Ty)`) or a string (`None`).
         type PortTy = Option<Ty>;
         let def = &inst.lib.def;
@@ -572,8 +609,29 @@ impl Emitter<'_, '_> {
                 }
             }
         }
-        for (imp, index) in d.const_first_args() {
+        let mut guard = [0u64; 6];
+        for (imp, index) in d.first_args() {
             let Some((name, tys, want, what)) = rule(shims[imp]) else {
+                continue;
+            };
+            let Some(index) = index else {
+                // A computed index: ports of the other number type are fenced off at run time.
+                let Some(slot) = guard_slot(shims[imp]) else {
+                    continue;
+                };
+                let mut bad = 0u64;
+                for (i, have) in tys.iter().enumerate() {
+                    if have.is_some() && *have != want {
+                        if i >= 64 {
+                            return Err(self.unsupported(
+                                inst,
+                                &format!("block.wasm вычисляет номер порта в crab.{name}, а портов больше 64: задайте номер числом"),
+                            ));
+                        }
+                        bad |= 1 << i;
+                    }
+                }
+                guard[slot] |= bad;
                 continue;
             };
             // An index past the ports: a display's extra slot, or a cell that reads 0.
@@ -594,7 +652,7 @@ impl Emitter<'_, '_> {
                 ));
             }
         }
-        Ok(())
+        Ok(guard)
     }
 }
 
@@ -791,15 +849,14 @@ impl<'a, 'p> Emitter<'a, 'p> {
 /// master's imports (or their AOT wrappers).
 pub(super) fn shim_body(shim: Shim, u: &DriverUse, bus: u32, log: u32) -> Function {
     let mut f = Function::new([]);
+    let guard = guard_slot(shim).map_or(0, |k| u.guard[k]);
     match shim {
-        Shim::InputI => read_cell(&mut f, u.cells_in, u.n_in, ValType::I32),
-        Shim::InputF => read_cell(&mut f, u.cells_in, u.n_in, ValType::F32),
-        Shim::ParamI => read_cell(&mut f, u.cells_param, u.n_param, ValType::I32),
-        Shim::ParamF => read_cell(&mut f, u.cells_param, u.n_param, ValType::F32),
+        Shim::InputI => read_cell(&mut f, u.cells_in, u.n_in, guard, ValType::I32),
+        Shim::InputF => read_cell(&mut f, u.cells_in, u.n_in, guard, ValType::F32),
+        Shim::ParamI => read_cell(&mut f, u.cells_param, u.n_param, guard, ValType::I32),
+        Shim::ParamF => read_cell(&mut f, u.cells_param, u.n_param, guard, ValType::F32),
         Shim::OutputI | Shim::OutputF => {
-            f.instruction(&I::LocalGet(0));
-            f.instruction(&I::I32Const(u.n_out as i32));
-            f.instruction(&I::I32LtU);
+            index_ok(&mut f, u.n_out, guard);
             f.instruction(&I::If(BlockType::Empty));
             f.instruction(&I::LocalGet(0));
             f.instruction(&I::I32Const(4));
@@ -820,6 +877,20 @@ pub(super) fn shim_body(shim: Shim, u: &DriverUse, bus: u32, log: u32) -> Functi
         Shim::ParamText => return text_in_shim(u, &u.text_param),
         Shim::OutputText => return text_out_shim(u),
         Shim::Log => {
+            // Nothing for a text outside the window (checked without wrapping).
+            let window = u.driver.window as i32;
+            f.instruction(&I::LocalGet(0));
+            f.instruction(&I::I32Const(window));
+            f.instruction(&I::I32GtU);
+            f.instruction(&I::LocalGet(1));
+            f.instruction(&I::I32Const(window));
+            f.instruction(&I::LocalGet(0));
+            f.instruction(&I::I32Sub);
+            f.instruction(&I::I32GtU);
+            f.instruction(&I::I32Or);
+            f.instruction(&I::If(BlockType::Empty));
+            f.instruction(&I::Return);
+            f.instruction(&I::End);
             f.instruction(&I::LocalGet(0));
             f.instruction(&I::I32Const(u.base as i32));
             f.instruction(&I::I32Add);
@@ -828,14 +899,16 @@ pub(super) fn shim_body(shim: Shim, u: &DriverUse, bus: u32, log: u32) -> Functi
         }
         Shim::Config => return config_shim(u),
         Shim::Bus(op, args) => {
+            claim_check(&mut f, op, &u.claims);
             f.instruction(&I::I32Const(op));
             for a in args {
                 match *a {
                     P(n) => {
                         f.instruction(&I::LocalGet(n));
                     }
+                    // Clamped to the window; the master moves at most `SLACK` bytes past it.
                     Ptr(n) => {
-                        f.instruction(&I::LocalGet(n));
+                        driver::clamp(&mut f, n, u.driver.window, false);
                         f.instruction(&I::I32Const(u.base as i32));
                         f.instruction(&I::I32Add);
                     }
@@ -858,11 +931,80 @@ pub(super) fn shim_body(shim: Shim, u: &DriverUse, bus: u32, log: u32) -> Functi
     f
 }
 
-/// `index < n ? cell(index) : 0` for a cell of 4 bytes of type `ty`.
-fn read_cell(f: &mut Function, cells: u32, n: u32, ty: ValType) {
+/// Arguments of a bus call that name a claimed resource: (argument, claim kind, -1 allowed).
+fn claimed_args(op: i32) -> &'static [(u32, i32, bool)] {
+    match op {
+        10..=12 | 60..=65 => &[(0, CLAIM_PIN, false)],
+        20 => &[(0, CLAIM_PIN, false), (1, CLAIM_PIN, false)],
+        21..=24 => &[(0, CLAIM_I2C, false)],
+        30 => &[
+            (0, CLAIM_UART, false),
+            (1, CLAIM_PIN, false),
+            (2, CLAIM_PIN, false),
+        ],
+        31..=33 => &[(0, CLAIM_UART, false)],
+        50 => &[
+            (0, CLAIM_PIN, false),
+            (1, CLAIM_PIN, true),
+            (2, CLAIM_PIN, true),
+        ],
+        51 => &[(0, CLAIM_PIN, true)],
+        70 => &[(0, CLAIM_PIN, false), (1, CLAIM_PIN, true)],
+        _ => &[],
+    }
+}
+
+/// The master checks the claims of the whole sheet module; this checks those of the block
+/// instance itself, so a block cannot drive a pin, address or port of its neighbour: such a
+/// call returns `ERR_NOT_CLAIMED` (-1) without reaching the master.
+fn claim_check(f: &mut Function, op: i32, claims: &[(i32, i32)]) {
+    for &(arg, kind, optional) in claimed_args(op) {
+        let values = claims.iter().filter(|c| c.0 == kind).map(|c| c.1);
+        // ok = arg == v1 | arg == v2 ... (| arg == -1)
+        let mut terms = 0;
+        for v in values.chain(optional.then_some(-1)) {
+            f.instruction(&I::LocalGet(arg));
+            f.instruction(&I::I32Const(v));
+            f.instruction(&I::I32Eq);
+            if terms > 0 {
+                f.instruction(&I::I32Or);
+            }
+            terms += 1;
+        }
+        if terms == 0 {
+            f.instruction(&I::I32Const(ERR_NOT_CLAIMED));
+            f.instruction(&I::Return);
+            return;
+        }
+        f.instruction(&I::I32Eqz);
+        f.instruction(&I::If(BlockType::Empty));
+        f.instruction(&I::I32Const(ERR_NOT_CLAIMED));
+        f.instruction(&I::Return);
+        f.instruction(&I::End);
+    }
+}
+
+/// `index < n`, and the port is not fenced off by `guard` (`DriverUse::guard`).
+fn index_ok(f: &mut Function, n: u32, guard: u64) {
     f.instruction(&I::LocalGet(0));
     f.instruction(&I::I32Const(n as i32));
     f.instruction(&I::I32LtU);
+    if guard != 0 {
+        f.instruction(&I::I64Const(guard as i64));
+        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::I64ExtendI32U);
+        f.instruction(&I::I64ShrU);
+        f.instruction(&I::I32WrapI64);
+        f.instruction(&I::I32Const(1));
+        f.instruction(&I::I32And);
+        f.instruction(&I::I32Eqz);
+        f.instruction(&I::I32And);
+    }
+}
+
+/// `index < n ? cell(index) : 0` for a cell of 4 bytes of type `ty`.
+fn read_cell(f: &mut Function, cells: u32, n: u32, guard: u64, ty: ValType) {
+    index_ok(f, n, guard);
     f.instruction(&I::If(BlockType::Result(ty)));
     f.instruction(&I::LocalGet(0));
     f.instruction(&I::I32Const(4));

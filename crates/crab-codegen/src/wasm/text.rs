@@ -88,7 +88,8 @@ impl Emitter<'_, '_> {
     pub(super) fn alloc(&mut self, n: u32) -> u32 {
         let at = (self.mem_top + 3) & !3;
         self.mem_top = at + n;
-        if self.mem_top > MEM_PAGE {
+        // The same size the module declares (`mem_need` in mod.rs).
+        if ((self.mem_top + 15) & !15) + super::MEM_SPARE > MEM_PAGE {
             self.mem_overflow = true;
         }
         at
@@ -139,12 +140,6 @@ impl Emitter<'_, '_> {
         };
         self.bufs.insert(signal, buf);
         self.signals.insert(signal, buf.len);
-    }
-
-    /// Text outputs need no check: they are published and copied to variables after the block
-    /// (`publish_outputs`).
-    pub(super) fn string_outputs_ok(&mut self, _: &Instance) -> Result<(), WasmError> {
-        Ok(())
     }
 
     pub(super) fn out_buf(&self, inst: &Instance, name: &str) -> Option<Buf> {
@@ -407,7 +402,6 @@ impl Emitter<'_, '_> {
         if !has_string {
             return Ok(false);
         }
-        self.string_outputs_ok(inst)?;
         let port = |i: usize| inst.lib.def.inputs[i].name.clone();
         match inst.block.kind.as_str() {
             "switch" => {
@@ -525,7 +519,6 @@ impl Emitter<'_, '_> {
         if !TEXT_KINDS.contains(&kind) {
             return Ok(false);
         }
-        self.string_outputs_ok(inst)?;
         match kind {
             "text_const" => {}
             "string_change" => {
@@ -837,7 +830,6 @@ impl Emitter<'_, '_> {
 
     /// `uart_read` in line mode: the module collects bytes until the separator, as the C++ block does.
     pub(super) fn uart_read_line(&mut self, inst: &Instance, port: i32) -> Result<(), WasmError> {
-        self.string_outputs_ok(inst)?;
         let line = self.out_buf(inst, "line");
         let end_mode = self.named_param(inst, "end")?;
         let max_len = self.named_param(inst, "max_len")?.clamp(1, 1024);

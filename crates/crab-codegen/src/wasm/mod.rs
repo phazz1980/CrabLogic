@@ -856,7 +856,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
 
     /// Constant value of parameter `i`, for blocks that cannot take it from a variable.
     fn const_param(&self, inst: &Instance, i: usize) -> Result<f64, WasmError> {
-        let p = &inst.lib.def.params[i];
+        let Some(p) = inst.lib.def.params.get(i) else {
+            return Err(self.unsupported(inst, &format!("нет параметра №{}", i + 1)));
+        };
         if inst.param_vars.contains_key(p.name.as_str()) || Self::param_is_input(inst, &p.name) {
             return Err(self.unsupported(
                 inst,
@@ -1049,20 +1051,20 @@ impl<'a, 'p> Emitter<'a, 'p> {
             .params
             .iter()
             .position(|p| p.name == name)
-            .unwrap_or(0);
+            .ok_or_else(|| self.unsupported(inst, &format!("нет параметра {name}")))?;
         Ok(self.const_param(inst, i)? as i32)
     }
 
     /// Number of a parameter by name as it is (a variable feeding it counts as 0).
-    fn named_param_f(&self, inst: &Instance, name: &str) -> f64 {
+    fn named_param_f(&self, inst: &Instance, name: &str) -> Result<f64, WasmError> {
         let i = inst
             .lib
             .def
             .params
             .iter()
             .position(|p| p.name == name)
-            .unwrap_or(0);
-        self.const_param(inst, i).unwrap_or(0.0)
+            .ok_or_else(|| self.unsupported(inst, &format!("нет параметра {name}")))?;
+        Ok(self.const_param(inst, i).unwrap_or(0.0))
     }
 
     fn finish(self) -> WasmModule {
