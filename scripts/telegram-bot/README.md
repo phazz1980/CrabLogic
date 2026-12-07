@@ -49,3 +49,42 @@
 4. Остановите локального бота (`Stop-ScheduledTask -TaskName TgBot`): два потребителя одного токена забирают друг у друга сообщения.
 Ограничения: нет истории переписки (`COLLECT_ALL`, `/analyze`, `/extract` недоступны: база на раннере каждый раз пустая; записи восстанавливаются из файлов). Лимит приватного репозитория — 2000 минут в месяц на тарифе Free, бот расходует около 1440 (проверьте в Settings → Billing). GitHub может задерживать или пропускать запуски по расписанию.
 `state.json` — последний объявленный статус каждой записи; руками не правьте, коммитьте вместе с файлами.
+
+## Запуск на VPS (systemd + HTTP API, без GitHub)
+На VPS бот работает 24/7 (polling): хранит все сообщения, `bugs.md`, `wishes.md` и `state.json` в `/opt/crablogic-bot/data` и поднимает встроенный HTTP API (порт `8765` по умолчанию) для чтения тикетов/переписки и смены статуса с мгновенной публикацией в Telegram-группе.
+
+1. На Ubuntu/Debian VPS запустите скрипт установки:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/phazz1980/CrabLogic/main/scripts/telegram-bot/install-vps.sh | bash
+   ```
+   Скрипт создаст `/opt/crablogic-bot/data`, `.venv`, `.env` со сгенерированным `API_TOKEN` и systemd-сервис.
+2. (Опционально) Если переносите существующие записи из `CrabLogic-inbox`, скопируйте `bugs.md`, `wishes.md` и `state.json` в `/opt/crablogic-bot/data/` до первого запуска (с владельцем `crabbot`).
+3. Заполните `/opt/crablogic-bot/CrabLogic/scripts/telegram-bot/.env`:
+   - `TELEGRAM_BOT_TOKEN` (обязательно; в `@BotFather` должно быть `/setprivacy` → **Disable**)
+   - `ALLOWED_CHAT_IDS`, `ADMIN_USER_IDS`
+   - `DATA_DIR=/opt/crablogic-bot/data`, `COLLECT_ALL=1`, `WRITE_AUTHORS=1`, `API_TOKEN=...`, `API_HOST=0.0.0.0`, `API_PORT=8765` скрипт пропишет сам.
+4. Если раньше был включён GitHub Actions (`Telegram inbox` в `CrabLogic-inbox`), **отключите** его (**Actions → Disable workflow**), чтобы два экземпляра не забирали обновления с одного токена.
+5. Запустите сервис:
+   ```bash
+   sudo systemctl enable --now crablogic-tg-bot
+   journalctl -u crablogic-tg-bot -f
+   ```
+
+### HTTP API бота
+Все запросы (кроме `GET /health`) требуют заголовок `Authorization: Bearer <API_TOKEN>`:
+- `GET /health` — проверка доступности (`{"ok": true}`).
+- `GET /items` (`?all=1`, `?kind=bug|wish`) — список тикетов в JSON.
+- `GET /export?hours=24` (`&chat=ID`, `&format=text|json`) — выгрузка переписки из `messages.db`.
+- `POST /items/<id>/status` — сменить статус и сразу опубликовать отчёт в Telegram-группе:
+  ```bash
+  curl -X POST https://your-vps.example/items/1/status \
+    -H "Authorization: Bearer $API_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"status":"done","note":"Исправлено в 2.7.4 (коммит abc123)"}'
+  ```
+
+Рекомендация по безопасности: не оставляйте HTTP-порт `8765` открытым в интернет без шифрования — поставьте перед ним HTTPS reverse proxy (например, Caddy: `reverse_proxy 127.0.0.1:8765` и `API_HOST=127.0.0.1` в `.env`) или ограничьте порт в файрволе.
+
+Полезные команды на VPS:
+- Статус / перезапуск: `sudo systemctl status crablogic-tg-bot`, `sudo systemctl restart crablogic-tg-bot`
+- Обновить код бота: `sudo -u crabbot git -C /opt/crablogic-bot/CrabLogic pull --ff-only && sudo systemctl restart crablogic-tg-bot`
