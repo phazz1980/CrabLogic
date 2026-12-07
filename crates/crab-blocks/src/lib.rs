@@ -299,7 +299,13 @@ impl Behavior for TimerOn {
                 self.running = true;
                 self.start = ctx.now_ms as u32;
             }
-            out[0] = b(num::elapsed(ctx.now_ms, self.start) >= num::ms(ctx.param(0)));
+            let preset = num::ms(ctx.param(0));
+            let done = num::elapsed(ctx.now_ms, self.start) >= preset;
+            if done {
+                // Keep elapsed at the preset so the u32 difference never wraps (~49 days).
+                self.start = (ctx.now_ms as u32).wrapping_sub(preset);
+            }
+            out[0] = b(done);
         } else {
             self.running = false;
             out[0] = 0.0;
@@ -439,5 +445,45 @@ impl Behavior for Counter {
         }
         self.up = ctx.flag(0);
         self.down = ctx.flag(1);
+    }
+}
+
+#[cfg(test)]
+mod timer_on_tests {
+    use super::*;
+
+    #[test]
+    fn timer_on_holds_across_the_u32_wrap() {
+        let mut t = behavior("timer_on").unwrap();
+        let mut step = |now_ms: u64| {
+            let (inputs, params) = ([1.0], [1000.0]);
+            let ctx = Ctx {
+                now_ms,
+                inputs: &inputs,
+                active: &[true],
+                params: &params,
+                texts: &[],
+                param_texts: &[],
+                bench: &NO_BENCH,
+            };
+            let mut out = [0.0];
+            t.step(&ctx, &mut out);
+            out[0]
+        };
+        assert_eq!(step(0), 0.0);
+        assert_eq!(step(999), 0.0);
+        assert_eq!(step(1000), 1.0);
+        let wrap = 1u64 << 32;
+        for now in [
+            wrap / 2,
+            wrap - 1,
+            wrap,
+            wrap + 10,
+            wrap + 999,
+            wrap + 1000,
+            wrap + 5000,
+        ] {
+            assert_eq!(step(now), 1.0, "now = {now}");
+        }
     }
 }

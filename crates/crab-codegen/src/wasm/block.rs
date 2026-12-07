@@ -342,9 +342,21 @@ impl<'a, 'p> Emitter<'a, 'p> {
                         e.op(I::GlobalGet(GLOBAL_NOW));
                         e.op(I::GlobalSet(start));
                         e.op(I::End);
-                        e.since(start);
+                        let (preset, done) = (e.tmp_i(), e.tmp_i());
                         e.param_ms(inst, 0);
+                        e.op(I::LocalSet(preset));
+                        e.since(start);
+                        e.op(I::LocalGet(preset));
                         e.op(I::I32GeU);
+                        e.op(I::LocalTee(done));
+                        e.op(I::If(BlockType::Empty));
+                        // Keep elapsed at the preset so the u32 difference never wraps (~49 days).
+                        e.op(I::GlobalGet(GLOBAL_NOW));
+                        e.op(I::LocalGet(preset));
+                        e.op(I::I32Sub);
+                        e.op(I::GlobalSet(start));
+                        e.op(I::End);
+                        e.op(I::LocalGet(done));
                     },
                     |e| {
                         e.c_i(0);
