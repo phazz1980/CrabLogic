@@ -12,6 +12,7 @@
 
 use super::spin::Spin;
 use crab_kernel::host::Mem;
+use crab_master_rs::bus_cfg::pin_ok;
 use crab_master_rs::console_in::ConsoleIn;
 use esp_idf_svc::sys;
 use std::io::Write;
@@ -81,9 +82,13 @@ fn stop_bits(n: i32) -> sys::uart_stop_bits_t {
 }
 
 /// Starts port `n` with its codes; `false` if the driver could not be installed (another module
-/// took the port through `crab.bus`).
+/// took the port through `crab.bus`) or a pin the module gave cannot be used (flash, console...).
 fn start(n: usize, c: &[i32; 16]) -> bool {
     let port = n as sys::uart_port_t;
+    let usable = |v: i32, output: bool| v < 0 || pin_ok(super::bus::CHIP, v, output);
+    if !usable(c[5], false) || !usable(c[6], true) || !usable(c[7], true) {
+        return false;
+    }
     let pin = |v: i32, default: i32| if v >= 0 { v } else { default };
     let (rx, tx) = (pin(c[5], DEFAULT_PINS[n].0), pin(c[6], DEFAULT_PINS[n].1));
     let rx_buffer = if c[8] > 0 { c[8] } else { 256 }.max(256);
@@ -131,11 +136,14 @@ fn console(bytes: &[u8]) {
     let _ = out.flush();
 }
 
-fn tx_free(port: sys::uart_port_t) -> usize {
+/// Bytes a write may take now without `uart_write_bytes` waiting for the port: the free TX space
+/// less what the driver's ring buffer spends beyond the data (item headers, the unused tail at a
+/// wrap), which the free size does not count. shortcut: an estimate, not read from the ring buffer.
+pub(super) fn tx_room(port: sys::uart_port_t) -> usize {
     let mut free = 0usize;
     // SAFETY: an installed port; plain out-parameter.
     unsafe { sys::uart_get_tx_buffer_free_size(port, &mut free) };
-    free
+    free.saturating_sub(free / 4 + 64)
 }
 
 /// Parses "8N1", "7e2"...: spaces around are skipped, the letter may be of either case.
@@ -163,9 +171,9 @@ pub fn call(op: i32, port: i32, a: i32, b: i32, mem: &mut Mem<'_>) -> i32 {
                 console(&a.to_le_bytes()[..n]);
                 1
             }
-            6 => match mem.read(a, b, 4096) {
+            6 => match mem.slice(a, b.clamp(0, 4096) as usize) {
                 Some(text) => {
-                    console(&text);
+                    console(text);
                     1
                 }
                 None => 0,
@@ -213,7 +221,7 @@ pub fn call(op: i32, port: i32, a: i32, b: i32, mem: &mut Mem<'_>) -> i32 {
         }
         3 => {
             let size = 1usize << b.clamp(0, 2);
-            if tx_free(id) < size {
+            if tx_room(id) < size {
                 return 0;
             }
             let bytes = a.to_le_bytes();
@@ -232,10 +240,11 @@ pub fn call(op: i32, port: i32, a: i32, b: i32, mem: &mut Mem<'_>) -> i32 {
             0
         }
         6 => {
-            let Some(text) = mem.read(a, b, 4096) else {
+            // Borrowed, not copied; a text that does not fit now is not sent (the step never waits).
+            let Some(text) = mem.slice(a, b.max(0) as usize) else {
                 return 0;
             };
-            if tx_free(id) < text.len().min(64) {
+            if text.len() > tx_room(id) {
                 return 0;
             }
             unsafe { sys::uart_write_bytes(id, text.as_ptr().cast(), text.len()) };

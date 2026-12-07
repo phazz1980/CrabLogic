@@ -189,6 +189,9 @@ impl Devices for BoardDevices {
             _ => self.call_rest(import, args, mem),
         }
     }
+    fn fault(&mut self) {
+        self.bus.release_outputs();
+    }
 }
 
 impl BoardDevices {

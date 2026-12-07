@@ -62,10 +62,17 @@ pub struct Request {
     pub path: String,
     /// Query arguments, percent-decoded.
     pub query: Vec<(String, String)>,
-    pub body: Vec<u8>,
     /// The request carries `X-Crab: 1`, which only the board's own page sends: another site
     /// cannot add the header without a CORS preflight, which the server does not answer.
     pub own_page: bool,
+    /// The `Host` header (DNS rebinding: a foreign name that points at the board is refused).
+    pub host: String,
+}
+
+/// The `Host` is an IPv4 address or a `.local` name (port ignored).
+fn host_ok(host: &str) -> bool {
+    let name = host.rsplit_once(':').map_or(host, |(n, _)| n);
+    name.parse::<core::net::Ipv4Addr>().is_ok() || name.to_ascii_lowercase().ends_with(".local")
 }
 
 impl Request {
@@ -79,12 +86,12 @@ impl Request {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
-            body: Vec::new(),
+            host: "192.168.0.5".to_string(),
         }
     }
 
-    /// A request from the method, the URI as the server gives it (`/ui/set?i=1&v=a%20b`) and the body.
-    pub fn from_uri(method: &str, uri: &str, body: Vec<u8>) -> Self {
+    /// A request from the method and the URI as the server gives it (`/ui/set?i=1&v=a%20b`).
+    pub fn from_uri(method: &str, uri: &str) -> Self {
         let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
         Self {
             method: method.to_string(),
@@ -97,8 +104,8 @@ impl Request {
                     (percent_decode(k), percent_decode(v))
                 })
                 .collect(),
-            body,
             own_page: false,
+            host: String::new(),
         }
     }
 
@@ -270,6 +277,8 @@ pub struct WebState {
     net_changed: bool,
     net_dirty: bool,
     scan_wanted: bool,
+    /// Wrong passwords in a row (the page is on the network: no guessing without limit).
+    limiter: crate::netauth::Limiter,
 }
 
 impl WebState {
@@ -291,6 +300,7 @@ impl WebState {
             net_changed: false,
             net_dirty: false,
             scan_wanted: false,
+            limiter: Default::default(),
         }
     }
 
@@ -648,8 +658,22 @@ impl WebState {
         }
     }
 
-    fn allowed(&self, req: &Request) -> bool {
-        self.password.is_empty() || req.arg("k") == Some(self.password.as_str())
+    /// Without a password the page only reads: writes (`/ui/set`, `/ui/net`) need one.
+    fn allowed(&mut self, req: &Request, now_ms: u64) -> bool {
+        if self.password.is_empty() {
+            return !matches!(req.path.as_str(), "/ui/set" | "/ui/net");
+        }
+        if !self.limiter.allows(now_ms) {
+            return false;
+        }
+        let Some(k) = req.arg("k") else { return false };
+        if crate::netauth::same(k.as_bytes(), self.password.as_bytes()) {
+            self.limiter.succeeded();
+            true
+        } else {
+            self.limiter.failed(now_ms);
+            false
+        }
     }
 
     /// Answers a request of the page. The page itself is public; everything it reads or writes
@@ -670,7 +694,10 @@ impl WebState {
         if !req.own_page {
             return Response::new(403, PLAIN, "foreign");
         }
-        if !self.allowed(req) {
+        if !host_ok(&req.host) {
+            return Response::new(403, PLAIN, "host");
+        }
+        if !self.allowed(req, u64::from(sys.uptime_s) * 1000) {
             return Response::new(403, PLAIN, "auth");
         }
         match req.path.as_str() {
@@ -867,21 +894,26 @@ mod tests {
         w
     }
 
+    /// A request of the page; a board with the password "tw" gets it added.
     fn get(w: &mut WebState, path: &str, q: &[(&str, &str)]) -> Response {
-        w.handle(&Request::get(path, q), &SystemInfo::default())
+        let mut q = q.to_vec();
+        if w.password == "tw" && !q.iter().any(|(k, _)| *k == "k") {
+            q.push(("k", "tw"));
+        }
+        w.handle(&Request::get(path, &q), &SystemInfo::default())
     }
 
     #[test]
     fn requests_from_another_site_are_refused() {
-        let mut w = board("", false);
-        let set = Request::from_uri("GET", "/ui/set?i=0&v=1", Vec::new());
+        let mut w = board("tw", false);
+        let set = Request::from_uri("GET", "/ui/set?i=0&v=1");
         let r = w.handle(&set, &SystemInfo::default());
         assert_eq!((r.status, r.text().as_str()), (403, "foreign"));
         assert_eq!(
             get(&mut w, "/ui/set", &[("i", "0"), ("v", "1")]).status,
             200
         );
-        let page = Request::from_uri("GET", "/", Vec::new());
+        let page = Request::from_uri("GET", "/");
         assert_eq!(w.handle(&page, &SystemInfo::default()).status, 200);
     }
 
@@ -907,6 +939,51 @@ mod tests {
     }
 
     #[test]
+    fn empty_password_reads_but_does_not_write() {
+        let mut w = board("", true);
+        assert_eq!(get(&mut w, "/ui/state", &[]).status, 200);
+        assert_eq!(get(&mut w, "/ui/layout", &[]).status, 200);
+        assert_eq!(get(&mut w, "/ui/info", &[]).status, 200);
+        let r = get(&mut w, "/ui/set", &[("i", "0"), ("v", "1")]);
+        assert_eq!((r.status, r.text().as_str()), (403, "auth"));
+        assert_eq!(get(&mut w, "/ui/net", &[("n", "0")]).status, 403);
+    }
+
+    #[test]
+    fn foreign_host_is_refused() {
+        let mut w = board("pw", false);
+        for (host, status) in [
+            ("192.168.4.1:80", 200),
+            ("crab.local", 200),
+            ("Crab.LOCAL:80", 200),
+            ("evil.example.com", 403),
+            ("evil.example.com:80", 403),
+            ("", 403),
+        ] {
+            let mut req = Request::get("/ui/state", &[("k", "pw")]);
+            req.host = host.to_string();
+            let r = w.handle(&req, &SystemInfo::default());
+            assert_eq!(r.status, status, "{host}");
+        }
+    }
+
+    #[test]
+    fn wrong_passwords_lock_the_page() {
+        let mut w = board("pw", false);
+        for _ in 0..crate::netauth::MAX_FAILURES {
+            assert_eq!(get(&mut w, "/ui/state", &[("k", "bad")]).status, 403);
+        }
+        // locked: even the right password is refused, until the lock is over
+        assert_eq!(get(&mut w, "/ui/state", &[("k", "pw")]).status, 403);
+        let later = SystemInfo {
+            uptime_s: 24 * 3600,
+            ..Default::default()
+        };
+        let r = w.handle(&Request::get("/ui/state", &[("k", "pw")]), &later);
+        assert_eq!(r.status, 200);
+    }
+
+    #[test]
     fn no_password_and_missing_layout() {
         let mut w = WebState::new("PAGE");
         assert!(get(&mut w, "/", &[])
@@ -918,7 +995,7 @@ mod tests {
 
     #[test]
     fn show_and_read_values() {
-        let mut w = board("", false);
+        let mut w = board("tw", false);
         let mut ram = vec![0u8; 64];
         ram[0..5].copy_from_slice(b"hello");
         let mut mem = Mem::new(Some(&mut ram));
@@ -951,7 +1028,7 @@ mod tests {
 
     #[test]
     fn escapes_text() {
-        let mut w = board("", false);
+        let mut w = board("tw", false);
         let mut ram = *b"a\"b\\c\nd";
         let mut mem = Mem::new(Some(&mut ram));
         w.net_op(20, 1, 0, 7, 0, &mut mem, 0);
@@ -962,7 +1039,7 @@ mod tests {
 
     #[test]
     fn chart_sampling_and_history() {
-        let mut w = board("", false);
+        let mut w = board("tw", false);
         let mut ram = vec![0u8; 8];
         let mut mem = Mem::new(Some(&mut ram));
         let hist = |w: &mut WebState| get(w, "/ui/hist", &[("i", "4")]).text();
@@ -993,7 +1070,7 @@ mod tests {
 
     #[test]
     fn layout_persistence() {
-        let mut w = board("", false);
+        let mut w = board("tw", false);
         let (bytes, hash) = w.layout_for_save().unwrap();
         let (bytes, hash) = (bytes.to_vec(), hash);
         let mut fresh = WebState::new("P");
@@ -1022,7 +1099,7 @@ mod tests {
 
     #[test]
     fn network_form_round_trip() {
-        let mut w = board("", true);
+        let mut w = board("tw", true);
         assert!(w.net_form());
         // text the page sees: no passwords
         let s = get(&mut w, "/ui/state", &[]).text();
@@ -1075,7 +1152,7 @@ mod tests {
         // persistence: same defaults keep the saved values, other defaults drop them
         let saved = w.take_net_save().unwrap();
         assert!(w.take_net_save().is_none());
-        let mut again = board("", false);
+        let mut again = board("tw", false);
         let n = 25;
         again.restore_net(saved.clone());
         let mut ram = *b"home\nsecret12\n1\n\n\n\n\n\n0\n30";
@@ -1083,7 +1160,7 @@ mod tests {
         again.net_op(2, 0, 0, 0, 0, &mut mem, 0);
         again.net_op(17, 5, 0, n, 5, &mut mem, 0);
         assert_eq!(again.net_fields(), &saved.fields);
-        let mut other = board("", false);
+        let mut other = board("tw", false);
         other.restore_net(saved);
         let mut ram = *b"other\nsecret12\n1\n\n\n\n\n\n0\n30";
         let mut mem = Mem::new(Some(&mut ram));
@@ -1129,12 +1206,12 @@ mod tests {
 
     #[test]
     fn uri_query_is_decoded() {
-        let r = Request::from_uri("GET", "/ui/set?i=3&v=a%20b+c%D0%96&k=", Vec::new());
+        let r = Request::from_uri("GET", "/ui/set?i=3&v=a%20b+c%D0%96&k=");
         assert_eq!(r.path, "/ui/set");
         assert_eq!(r.arg("i"), Some("3"));
         assert_eq!(r.arg("v"), Some("a b cЖ"));
         assert_eq!(r.arg("k"), Some(""));
         assert_eq!(percent_decode("100%"), "100%");
-        assert_eq!(Request::from_uri("GET", "/", Vec::new()).query.len(), 0);
+        assert_eq!(Request::from_uri("GET", "/").query.len(), 0);
     }
 }

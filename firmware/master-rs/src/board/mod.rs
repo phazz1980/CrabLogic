@@ -493,6 +493,7 @@ impl Master {
         if let Some(m) = self.kernel.get_mut(handle) {
             m.host_mut().now_ms = devices::millis() as u32;
         }
+        pcf::stepping(handle.index());
         let result = self.kernel.step(handle, dt_ms);
         let us = begin.elapsed().as_micros() as u32;
         // Faults the module counted itself (an index outside an array): added to the failures of the
@@ -543,6 +544,8 @@ impl Master {
         slot.max_us = slot.max_us.max(us);
         slot.sum_us = slot.sum_us.wrapping_add(us);
         if let Err(e) = &result {
+            // Its expander outputs go safe with its pin outputs (the kernel ended the leases).
+            pcf::release(handle.index());
             slot.faults = slot.faults.wrapping_add(1);
             let pause = slot.restart.failed(devices::uptime_ms());
             news.push(format!(
@@ -760,6 +763,7 @@ impl Master {
         let slot = self.slots.remove(index);
         if let Some(handle) = slot.handle {
             // Its outputs go to their safe state; the instance is dropped before its image.
+            pcf::release(handle.index());
             drop(self.kernel.unload(handle));
         }
         self.storage.remove(slot.at);
