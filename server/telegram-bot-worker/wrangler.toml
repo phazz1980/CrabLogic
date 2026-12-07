@@ -1,0 +1,9 @@
+name = "crablogic-tg-bot"
+main = "index.js"
+compatibility_date = "2024-11-01"
+preview_urls = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "crablogic-tg-bot"
+database_id = "a8d663f1-6632-4b28-aa5b-fdc11facc981"

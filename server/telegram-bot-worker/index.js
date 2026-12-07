@@ -1,0 +1,375 @@
+const RANK = { open: 0, work: 1, done: 2 };
+const MARK = { open: " ", work: "~", done: "x" };
+const KINDS = { bug: "Баги", wish: "Пожелания" };
+const TG_LIMIT = 4000;
+const MAX_PROMPT_CHARS = 400_000;
+
+function timingSafeEqual(a, b) {
+  const enc = new TextEncoder();
+  const ba = enc.encode(String(a || ""));
+  const bb = enc.encode(String(b || ""));
+  if (ba.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
+  return diff === 0;
+}
+
+function jsonResp(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+function parseIdSet(raw) {
+  const set = new Set();
+  for (const part of String(raw || "").split(",")) {
+    const s = part.trim();
+    if (s) {
+      const n = Number(s);
+      if (Number.isInteger(n)) set.add(n);
+    }
+  }
+  return set;
+}
+
+async function tgCall(env, method, payload) {
+  const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    console.error(`Telegram ${method} failed: ${res.status} ${body}`);
+  }
+  return res.ok;
+}
+
+async function replyText(env, chatId, text, replyToId = null) {
+  for (let i = 0; i < text.length; i += TG_LIMIT) {
+    const payload = { chat_id: chatId, text: text.slice(i, i + TG_LIMIT) };
+    if (replyToId && i === 0) {
+      payload.reply_parameters = { message_id: replyToId, allow_sending_without_reply: true };
+    }
+    await tgCall(env, "sendMessage", payload);
+  }
+}
+
+async function announce(env, item, newStatus, note) {
+  if (item.chat_id == null) return;
+  const head = (item.text || "").trim().split(/\r?\n/)[0].slice(0, 200);
+  const isBug = item.kind === "bug";
+  let msg =
+    newStatus === "work"
+      ? isBug
+        ? `🛠 Баг #${item.id} взят в работу: ${head}`
+        : `🛠 Пожелание #${item.id} в работе: ${head}`
+      : isBug
+        ? `✅ Баг #${item.id} исправлен: ${head}`
+        : `✨ Пожелание #${item.id} реализовано: ${head}`;
+  if (note) msg += `\nОтчёт: ${note}`;
+  const payload = { chat_id: item.chat_id, text: msg };
+  if (item.src_message_id) {
+    payload.reply_parameters = { message_id: item.src_message_id, allow_sending_without_reply: true };
+  }
+  await tgCall(env, "sendMessage", payload);
+}
+
+async function setStatus(env, id, newStatus, note) {
+  const item = await env.DB.prepare(
+    "SELECT id, kind, text, chat_id, src_message_id, status FROM items WHERE id=?"
+  )
+    .bind(id)
+    .first();
+  if (!item) return { outcome: "missing" };
+  if ((RANK[item.status] ?? 0) >= (RANK[newStatus] ?? 0)) {
+    return { outcome: "conflict" };
+  }
+  await env.DB.prepare("UPDATE items SET status=?, note=? WHERE id=?")
+    .bind(newStatus, note, id)
+    .run();
+  await announce(env, item, newStatus, note);
+  const head = (item.text || "").trim().split(/\r?\n/)[0].slice(0, 200);
+  const isBug = item.kind === "bug";
+  let message =
+    newStatus === "work"
+      ? isBug
+        ? `🛠 Баг #${id} взят в работу: ${head}`
+        : `🛠 Пожелание #${id} в работе: ${head}`
+      : isBug
+        ? `✅ Баг #${id} исправлен: ${head}`
+        : `✨ Пожелание #${id} реализовано: ${head}`;
+  if (note) message += `\nОтчёт: ${note}`;
+  return { outcome: "ok", message };
+}
+
+function formatAuthor(user) {
+  if (!user) return "?";
+  const name = [user.first_name, user.last_name].filter(Boolean).join(" ") || "?";
+  return user.username ? `${name} (@${user.username})` : name;
+}
+
+function fmtDate(ts) {
+  return new Date(ts * 1000).toISOString().slice(0, 10);
+}
+
+function fmtDateTime(ts) {
+  return new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ");
+}
+
+async function handleUpdate(env, update) {
+  const m = update.message || update.edited_message;
+  if (!m || !m.chat) return;
+  const rawText = m.text || m.caption || "";
+  if (!rawText) return;
+
+  const allowedChats = parseIdSet(env.ALLOWED_CHAT_IDS);
+  const admins = parseIdSet(env.ADMIN_USER_IDS);
+  const chatId = m.chat.id;
+  const userId = m.from ? m.from.id : null;
+  const chatOk = allowedChats.size === 0 || allowedChats.has(chatId);
+  const staffOk = chatOk || (m.chat.type === "private" && userId !== null && admins.has(userId));
+
+  const cmdMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/);
+  if (cmdMatch) {
+    const cmd = cmdMatch[1].toLowerCase();
+    const argStr = (cmdMatch[2] || "").trim();
+
+    if (cmd === "id") {
+      await replyText(env, chatId, `chat_id: ${chatId}\nuser_id: ${userId ?? "?"}`, m.message_id);
+      return;
+    }
+
+    if (cmd === "bug" || cmd === "wish") {
+      if (!chatOk) return;
+      let text = argStr;
+      let src = null;
+      if (m.reply_to_message) {
+        src = m.reply_to_message.message_id;
+        const quoted =
+          (m.quote && m.quote.text) ||
+          m.reply_to_message.text ||
+          m.reply_to_message.caption ||
+          "";
+        text = text ? `${text}\n> ${quoted}`.trim() : quoted;
+      }
+      if (!text) {
+        await replyText(
+          env,
+          chatId,
+          `Напишите текст после команды или ответьте командой на сообщение: /${cmd} текст`,
+          m.message_id
+        );
+        return;
+      }
+      const dup = await env.DB.prepare(
+        "SELECT 1 FROM items WHERE kind=? AND text=? AND status!='done'"
+      )
+        .bind(cmd, text)
+        .first();
+      if (dup) {
+        await replyText(env, chatId, "Такая запись уже есть.", m.message_id);
+        return;
+      }
+      const now = Math.floor(Date.now() / 1000);
+      const author = formatAuthor(m.from);
+      const res = await env.DB.prepare(
+        "INSERT INTO items (kind, text, author, chat_id, src_message_id, ts, source) VALUES (?,?,?,?,?,?,?)"
+      )
+        .bind(cmd, text, author, chatId, src, now, "user")
+        .run();
+      const id = res.meta.last_row_id;
+      await replyText(
+        env,
+        chatId,
+        `Записано: ${cmd === "bug" ? "баг" : "пожелание"} #${id}`,
+        m.message_id
+      );
+      return;
+    }
+
+    if (cmd === "list") {
+      if (!staffOk) return;
+      const includeDone = argStr.split(/\s+/)[0] === "all";
+      const out = [];
+      for (const [kind, title] of Object.entries(KINDS)) {
+        const q = includeDone
+          ? "SELECT id, text, author, ts, status FROM items WHERE kind=? ORDER BY id"
+          : "SELECT id, text, author, ts, status FROM items WHERE kind=? AND status!='done' ORDER BY id";
+        const { results } = await env.DB.prepare(q).bind(kind).all();
+        out.push(`## ${title}\n`);
+        for (const r of results || []) {
+          const who = r.author ? `${r.author}, ` : "";
+          out.push(`- [${MARK[r.status] || " "}] #${r.id} ${r.text} (${who}${fmtDate(r.ts)})`);
+        }
+        if (!results || results.length === 0) out.push("- (пусто)");
+        out.push("");
+      }
+      await replyText(env, chatId, out.join("\n"), m.message_id);
+      return;
+    }
+
+    if (cmd === "work" || cmd === "done") {
+      if (!staffOk) return;
+      if (admins.size > 0 && (userId === null || !admins.has(userId))) {
+        await replyText(env, chatId, "Команда доступна только администраторам бота.", m.message_id);
+        return;
+      }
+      const parts = argStr.split(/\s+/);
+      const idNum = Number((parts[0] || "").replace(/^#/, ""));
+      if (!Number.isInteger(idNum) || idNum <= 0) {
+        await replyText(
+          env,
+          chatId,
+          `Использование: /${cmd} номер [отчёт: что сделано, версия]`,
+          m.message_id
+        );
+        return;
+      }
+      const note = argStr.slice(parts[0].length).trim();
+      const res = await setStatus(env, idNum, cmd, note);
+      if (res.outcome !== "ok") {
+        await replyText(
+          env,
+          chatId,
+          "Нет такой записи или она уже в этом (или более позднем) статусе.",
+          m.message_id
+        );
+      }
+      return;
+    }
+    return;
+  }
+
+  // Collect ordinary group messages
+  if (m.chat.type === "private" || (m.from && m.from.is_bot) || !chatOk) return;
+  if (update.edited_message) return;
+  const author = formatAuthor(m.from);
+  const replyTo = m.reply_to_message ? m.reply_to_message.message_id : null;
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO messages (chat_id, message_id, chat_title, user_id, user_name, ts, text, reply_to) VALUES (?,?,?,?,?,?,?,?)"
+  )
+    .bind(
+      chatId,
+      m.message_id,
+      m.chat.title || String(chatId),
+      userId,
+      author,
+      m.date || Math.floor(Date.now() / 1000),
+      rawText,
+      replyTo
+    )
+    .run();
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/health") {
+      return jsonResp({ ok: true });
+    }
+
+    if (request.method === "POST" && url.pathname === "/webhook") {
+      const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+      if (!env.WEBHOOK_SECRET || !timingSafeEqual(secret, env.WEBHOOK_SECRET)) {
+        return jsonResp({ error: "unauthorized" }, 401);
+      }
+      let update;
+      try {
+        update = await request.json();
+      } catch {
+        return jsonResp({ error: "bad json" }, 400);
+      }
+      ctx.waitUntil(
+        handleUpdate(env, update).catch((err) => console.error("handleUpdate error:", err))
+      );
+      return jsonResp({ ok: true });
+    }
+
+    const auth = request.headers.get("Authorization") || "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (!env.API_TOKEN || !timingSafeEqual(token, env.API_TOKEN)) {
+      return jsonResp({ error: "unauthorized" }, 401);
+    }
+
+    if (request.method === "GET" && url.pathname === "/items") {
+      const includeDone = ["1", "true", "yes"].includes(url.searchParams.get("all") || "");
+      const kind = url.searchParams.get("kind");
+      let q =
+        "SELECT id, kind, text, author, chat_id, src_message_id, ts, status, note, source FROM items WHERE 1=1";
+      const binds = [];
+      if (!includeDone) q += " AND status!='done'";
+      if (kind && KINDS[kind]) {
+        q += " AND kind=?";
+        binds.push(kind);
+      }
+      q += " ORDER BY id";
+      const { results } = await env.DB.prepare(q).bind(...binds).all();
+      return jsonResp({ items: results || [] });
+    }
+
+    if (request.method === "GET" && url.pathname === "/export") {
+      const hours = Number((url.searchParams.get("hours") || "24").replace(",", "."));
+      const chatRaw = url.searchParams.get("chat");
+      const chatId = chatRaw ? Number(chatRaw) : null;
+      if (!Number.isFinite(hours) || (chatRaw && !Number.isInteger(chatId))) {
+        return jsonResp({ error: "invalid query parameters" }, 400);
+      }
+      const sinceTs = Math.floor(Date.now() / 1000 - hours * 3600);
+      let q = "SELECT chat_title, user_name, ts, text FROM messages WHERE ts >= ?";
+      const binds = [sinceTs];
+      if (chatId !== null) {
+        q += " AND chat_id = ?";
+        binds.push(chatId);
+      }
+      q += " ORDER BY ts";
+      const { results } = await env.DB.prepare(q).bind(...binds).all();
+      const rows = results || [];
+      let text = rows
+        .map((r) => {
+          const prefix = chatId === null ? `[${r.chat_title}] ` : "";
+          return `${prefix}${fmtDateTime(r.ts)} ${r.user_name}: ${r.text}`;
+        })
+        .join("\n");
+      if (text.length > MAX_PROMPT_CHARS) {
+        text = "...(начало обрезано)...\n" + text.slice(-MAX_PROMPT_CHARS);
+      }
+      if (url.searchParams.get("format") === "text") {
+        return new Response(text, {
+          status: 200,
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+        });
+      }
+      return jsonResp({ hours, count: rows.length, text });
+    }
+
+    const statusMatch =
+      request.method === "POST" && url.pathname.match(/^\/items\/(\d+)\/status$/);
+    if (statusMatch) {
+      const id = Number(statusMatch[1]);
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResp({ error: "invalid json" }, 400);
+      }
+      if (!body || typeof body !== "object") {
+        return jsonResp({ error: "json object expected" }, 400);
+      }
+      const status = body.status;
+      const note = String(body.note || "").trim();
+      if (status !== "work" && status !== "done") {
+        return jsonResp({ error: "status must be 'work' or 'done'" }, 400);
+      }
+      const res = await setStatus(env, id, status, note);
+      if (res.outcome === "missing") return jsonResp({ error: "item not found" }, 404);
+      if (res.outcome === "conflict")
+        return jsonResp({ error: "item already at or past this status" }, 409);
+      return jsonResp({ ok: true, id, status, message: res.message });
+    }
+
+    return jsonResp({ error: "not found" }, 404);
+  },
+};
