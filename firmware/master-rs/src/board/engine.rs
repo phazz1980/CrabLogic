@@ -62,6 +62,10 @@ extern "C" {
     ) -> Inst;
     fn wasm_runtime_lookup_function(inst: Inst, name: *const c_char) -> Func;
     fn wasm_runtime_call_wasm(env: Env, func: Func, argc: u32, argv: *mut u32) -> bool;
+    fn wasm_func_get_param_count(func: Func, inst: Inst) -> u32;
+    fn wasm_func_get_result_count(func: Func, inst: Inst) -> u32;
+    fn wasm_func_get_param_types(func: Func, inst: Inst, types: *mut u8);
+    fn wasm_func_get_result_types(func: Func, inst: Inst, types: *mut u8);
     fn wasm_runtime_get_exception(inst: Inst) -> *const c_char;
     fn wasm_runtime_set_exception(inst: Inst, exception: *const c_char);
     fn wasm_runtime_clear_exception(inst: Inst);
@@ -409,7 +413,38 @@ impl<H> WamrInstance<H> {
     fn lookup(&self, name: &CStr) -> Option<Func> {
         // SAFETY: `inst` is a live instance.
         let f = unsafe { wasm_runtime_lookup_function(self.inst, name.as_ptr()) };
-        (!f.is_null()).then_some(f)
+        if f.is_null() {
+            return None;
+        }
+        // WAMR does not check the argv size: refuse exports that need more than 4 cells.
+        // SAFETY: `f` was just looked up in the live instance `inst`; the type buffers
+        // hold at least as many entries as the counts read (counts above 8 are refused first).
+        let fits = |count: u32, types: unsafe extern "C" fn(Func, Inst, *mut u8)| unsafe {
+            let mut kinds = [0u8; 8];
+            if count as usize > kinds.len() {
+                return false;
+            }
+            types(f, self.inst, kinds.as_mut_ptr());
+            let mut cells = 0;
+            for &k in &kinds[..count as usize] {
+                match k {
+                    0 | 2 => cells += 1, // i32, f32
+                    1 | 3 => cells += 2, // i64, f64
+                    _ => return false,
+                }
+            }
+            cells <= 4
+        };
+        let ok = unsafe {
+            fits(
+                wasm_func_get_param_count(f, self.inst),
+                wasm_func_get_param_types,
+            ) && fits(
+                wasm_func_get_result_count(f, self.inst),
+                wasm_func_get_result_types,
+            )
+        };
+        ok.then_some(f)
     }
 
     /// Calls a function; `argv` holds the arguments and then the result.
