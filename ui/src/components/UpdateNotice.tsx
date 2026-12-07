@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 
@@ -7,6 +7,8 @@ export const CHECK_UPDATE_EVENT = "crab-check-update";
 
 /** Delay of the check at start, so it does not compete with opening the project. */
 const START_DELAY_MS = 8000;
+/** The silent check repeats while the program stays open. */
+const PERIOD_MS = 6 * 60 * 60 * 1000;
 
 interface UpdateInfo {
   current: string;
@@ -14,9 +16,11 @@ interface UpdateInfo {
   newer: boolean;
   url: string;
   notes: string[];
+  /** Archive of the release: the button downloads and installs it. */
+  asset_url?: string | null;
 }
 
-type Shown = { kind: "checking" } | { kind: "newer"; info: UpdateInfo } | { kind: "same"; version: string } | { kind: "error"; text: string };
+type Shown = { kind: "installing" } | { kind: "checking" } | { kind: "newer"; info: UpdateInfo } | { kind: "same"; version: string } | { kind: "error"; text: string };
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -26,13 +30,17 @@ const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in 
  */
 export function UpdateNotice() {
   const [shown, setShown] = useState<Shown | null>(null);
+  // A version the user postponed is not offered again by the periodic check.
+  const postponed = useRef<string | null>(null);
 
   const check = useCallback(async (manual: boolean) => {
     if (!isTauri()) return;
     if (manual) setShown({ kind: "checking" });
     try {
       const info = await invoke<UpdateInfo>("check_update");
-      if (info.newer) setShown({ kind: "newer", info });
+      if (info.newer) {
+        if (manual || postponed.current !== info.latest) setShown({ kind: "newer", info });
+      }
       else setShown(manual ? { kind: "same", version: info.current } : null);
     } catch (e) {
       setShown(manual ? { kind: "error", text: String(e) } : null);
@@ -41,21 +49,37 @@ export function UpdateNotice() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => void check(false), START_DELAY_MS);
+    const periodic = window.setInterval(() => void check(false), PERIOD_MS);
     const onManual = () => void check(true);
     window.addEventListener(CHECK_UPDATE_EVENT, onManual);
     return () => {
       window.clearTimeout(timer);
+      window.clearInterval(periodic);
       window.removeEventListener(CHECK_UPDATE_EVENT, onManual);
     };
   }, [check]);
 
   if (!shown) return null;
   const close = () => setShown(null);
+  const install = async (url: string) => {
+    setShown({ kind: "installing" });
+    try {
+      await invoke("install_update", { url });
+    } catch (e) {
+      setShown({ kind: "error", text: String(e) });
+    }
+  };
   return (
     <div
       role="status"
       className="selectable fixed right-3 bottom-9 z-40 w-96 max-w-[calc(100vw-1.5rem)] rounded-md border bg-card p-3 text-sm text-card-foreground shadow-lg"
     >
+      {shown.kind === "installing" && (
+        <>
+          <div className="font-medium">Скачиваю и устанавливаю обновление…</div>
+          <div className="text-xs text-muted-foreground">Программа перезапустится сама. Не закрывайте её.</div>
+        </>
+      )}
       {shown.kind === "checking" && <div className="font-medium">Проверяю обновления…</div>}
       {shown.kind === "newer" && (
         <>
@@ -69,12 +93,21 @@ export function UpdateNotice() {
             </ul>
           )}
           <div className="mt-3 flex justify-end gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={close}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                postponed.current = shown.info.latest;
+                close();
+              }}
+            >
               Позже
             </Button>
             <Button
               type="button"
               size="sm"
+              variant={shown.info.asset_url ? "outline" : "default"}
               onClick={() => {
                 void invoke("open_release_page", { tag: `v${shown.info.latest}` });
                 close();
@@ -82,6 +115,11 @@ export function UpdateNotice() {
             >
               Открыть страницу
             </Button>
+            {shown.info.asset_url && (
+              <Button type="button" size="sm" onClick={() => void install(shown.info.asset_url!)}>
+                Скачать и установить
+              </Button>
+            )}
           </div>
         </>
       )}

@@ -183,7 +183,7 @@ function TagBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
 }
 
 /**
- * Value of an output while the simulation runs, just right of its handle. A bool is 1/0 in the
+ * Value of an output while the simulation runs, above its link just right of the handle. A bool is 1/0 in the
  * signal colour when true; a hand-set one (`edit`) is clickable: a bool toggles, a number or text
  * opens a small input (Enter sets, Esc or blur cancels).
  */
@@ -195,7 +195,8 @@ function SimOutputLabel({ blockId, port, sim, top }: { blockId: string; port: st
   const key = `${blockId}.${port}`;
   const editable = sim.edit !== undefined;
 
-  const position: CSSProperties = { top: top - 8, left: "calc(100% + 8px)" };
+  // Above the line that leaves the output, so the link does not cross the value.
+  const position: CSSProperties = { top: top - 21, left: "calc(100% + 4px)" };
 
   if (editing) {
     return (

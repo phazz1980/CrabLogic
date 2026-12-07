@@ -1,7 +1,8 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { SettingsIcon } from "@/components/SettingsIcon";
 import * as api from "@crab/shared/api";
-import type { BlockInfo, I2cTree, ParamInfo } from "@crab/shared/api";
+import type { BlockInfo, I2cTree, ParamInfo, VariableInfo } from "@crab/shared/api";
+import { VARIABLE_TYPES } from "@crab/shared/logic/tags";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { I2cDialog } from "@/components/I2cDialog";
@@ -312,6 +313,44 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
   const [bus, setBus] = useState<I2cTree | null>(null);
   const [busOpen, setBusOpen] = useState(false);
   const onBus = info !== null && I2C_KINDS.includes(info.kind);
+  const [variable, setVariable] = useState<VariableInfo | null>(null);
+  const varName = info && (info.kind === "var_get" || info.kind === "var_set") ? info.params.find((p) => p.name === "var")?.value : undefined;
+
+  // The variable of a read or write block: its type is changed here, on the block.
+  useEffect(() => {
+    if (typeof varName !== "string") {
+      setVariable(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .projectTree()
+      .then((t) => {
+        if (!cancelled) setVariable(t.variables.find((v) => v.name === varName) ?? null);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) onError(e);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [varName, revision, onError]);
+
+  const setVarType = async (ty: string) => {
+    if (!variable) return;
+    const args = { name: variable.name, type: ty, description: variable.description, retain: variable.retain };
+    try {
+      // The initial value stays if the new type takes it; otherwise it is dropped.
+      try {
+        await api.runCommand("set_variable", { ...args, init: variable.init });
+      } catch {
+        await api.runCommand("set_variable", { ...args, init: null });
+      }
+    } catch (e) {
+      onError(e);
+    }
+    await onEdited();
+  };
 
   useEffect(() => {
     if (!onBus) return;
@@ -456,6 +495,23 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
                         </option>
                       ))}
                   </optgroup>
+                ))}
+              </select>
+            </label>
+          )}
+          {variable && (
+            <label className="flex items-center justify-between gap-2 px-1 py-0.5 text-xs">
+              <span>Тип переменной</span>
+              <select
+                aria-label="Тип переменной"
+                className={INPUT_CLASS}
+                value={variable.ty}
+                onChange={(e) => void setVarType(e.target.value)}
+              >
+                {VARIABLE_TYPES.map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
                 ))}
               </select>
             </label>

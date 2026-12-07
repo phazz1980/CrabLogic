@@ -1,6 +1,7 @@
 //! Check for a newer release of the program on GitHub (the repository is public: no token).
 
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::time::Duration;
 
 const REPO: &str = "phazz1980/CrabLogic";
@@ -13,7 +14,24 @@ struct ApiRelease {
     tag_name: String,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    assets: Vec<ApiAsset>,
 }
+
+#[derive(Deserialize)]
+struct ApiAsset {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+}
+
+/// Downloads of the program come only from the release assets of this repository.
+fn download_url_ok(url: &str) -> bool {
+    url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
+}
+
+/// Upper bound of the archive: a corrupt answer must not fill the disk.
+const MAX_ARCHIVE: u64 = 400 * 1024 * 1024;
 
 /// What the window shows about the newest release.
 #[derive(Serialize, Debug, PartialEq)]
@@ -24,6 +42,8 @@ pub struct UpdateInfo {
     /// The release page (the download is there).
     pub url: String,
     pub notes: Vec<String>,
+    /// The archive of the release for "download and install" (none: open the page).
+    pub asset_url: Option<String>,
 }
 
 /// `v2.7.1` / `2.7.1` as numbers; anything else (a suffix, fewer parts) is not a version.
@@ -82,7 +102,18 @@ fn fetch() -> Result<UpdateInfo, String> {
         .into_json()
         .map_err(|e| format!("ответ GitHub не прочитан: {e}"))?;
     let latest = release.tag_name.trim_start_matches('v').to_owned();
+    let asset_url = release
+        .assets
+        .iter()
+        .find(|a| {
+            a.name.starts_with("CrabLogic-tauri-")
+                && a.name.ends_with(".zip")
+                && a.size <= MAX_ARCHIVE
+                && download_url_ok(&a.browser_download_url)
+        })
+        .map(|a| a.browser_download_url.clone());
     Ok(UpdateInfo {
+        asset_url,
         newer: is_newer(&latest, &current),
         url: format!(
             "https://github.com/{REPO}/releases/tag/{}",
@@ -100,6 +131,136 @@ pub async fn check_update() -> Result<UpdateInfo, String> {
     tauri::async_runtime::spawn_blocking(fetch)
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The folder of the running program, if it is an unpacked release (it carries `library/`):
+/// a development build in `target/` is never overwritten.
+fn install_dir() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("нет папки программы")?.to_path_buf();
+    if dir.join("library").is_dir() {
+        Ok(dir)
+    } else {
+        Err("обновление по кнопке работает только в распакованной сборке (рядом с программой нет папки library)".into())
+    }
+}
+
+/// Downloads the archive to `dest`.
+fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(60))
+        .build();
+    let response = agent
+        .get(url)
+        .set(
+            "User-Agent",
+            concat!("CrabLogic/", env!("CARGO_PKG_VERSION")),
+        )
+        .call()
+        .map_err(|e| format!("не удалось скачать: {e}"))?;
+    let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+    let mut reader = response.into_reader().take(MAX_ARCHIVE + 1);
+    let got =
+        std::io::copy(&mut reader, &mut file).map_err(|e| format!("загрузка прервана: {e}"))?;
+    if got > MAX_ARCHIVE {
+        return Err("архив больше допустимого размера".into());
+    }
+    Ok(())
+}
+
+/// Unpacks `archive` into `into` (names that leave the folder are refused by `enclosed_name`).
+fn unpack(archive: &std::path::Path, into: &std::path::Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("архив не открылся: {e}"))?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else {
+            return Err(format!("недопустимое имя в архиве: {}", entry.name()));
+        };
+        let out = into.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut f = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Copies `from` over `to`. A file that is in use (the running exe) is renamed to `*.old` first:
+/// Windows allows renaming a running exe, not overwriting it.
+fn overlay(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            overlay(&src, &dst)?;
+            continue;
+        }
+        if dst.exists() && std::fs::remove_file(&dst).is_err() {
+            let mut old = dst.clone().into_os_string();
+            old.push(".old");
+            let old = std::path::PathBuf::from(old);
+            let _ = std::fs::remove_file(&old);
+            std::fs::rename(&dst, &old).map_err(|e| format!("{}: {e}", dst.display()))?;
+        }
+        std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    }
+    Ok(())
+}
+
+/// Removes `*.old` files left by the previous update (best effort).
+pub fn clean_old_files() {
+    let Ok(dir) = install_dir() else { return };
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.path().extension().is_some_and(|x| x == "old") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// Downloads the release archive, lays it over the program folder and starts the new program;
+/// this one exits. Fails with a message and changes nothing if the download or the unpacking fails.
+#[tauri::command]
+pub async fn install_update(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !download_url_ok(&url) {
+        return Err("адрес загрузки не из релизов CrabLogic".into());
+    }
+    let dir = install_dir()?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_name = exe.file_name().ok_or("нет имени программы")?.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let work = std::env::temp_dir().join("crablogic-update");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        let archive = work.join("release.zip");
+        download(&url, &archive)?;
+        let unpacked = work.join("new");
+        unpack(&archive, &unpacked)?;
+        if !unpacked.join(&exe_name).is_file() {
+            return Err("в архиве нет программы".to_owned());
+        }
+        overlay(&unpacked, &dir)?;
+        let _ = std::fs::remove_dir_all(&work);
+        std::process::Command::new(dir.join(&exe_name))
+            .current_dir(&dir)
+            .spawn()
+            .map_err(|e| format!("новая версия не запустилась: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    app.exit(0);
+    Ok(())
 }
 
 /// Opens the release page of the program in the system browser.
@@ -141,6 +302,49 @@ mod tests {
         assert!(parse_version(&info.latest).is_some(), "{info:?}");
         assert!(info.url.starts_with("https://github.com/"));
         println!("{info:?}");
+    }
+
+    #[test]
+    fn only_release_assets_of_the_repository_are_downloaded() {
+        assert!(download_url_ok(
+            "https://github.com/phazz1980/CrabLogic/releases/download/v2.7.3/a.zip"
+        ));
+        assert!(!download_url_ok("https://example.com/a.zip"));
+        assert!(!download_url_ok(
+            "https://github.com/other/CrabLogic/releases/download/v1/a.zip"
+        ));
+    }
+
+    #[test]
+    fn archive_is_unpacked_and_laid_over_the_folder() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("crab-upd-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("a.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            z.start_file("app.exe", o).unwrap();
+            z.write_all(b"new").unwrap();
+            z.start_file("library/b/block.toml", o).unwrap();
+            z.write_all(b"blk").unwrap();
+            z.finish().unwrap();
+        }
+        let new = root.join("new");
+        unpack(&zip_path, &new).unwrap();
+        let dir = root.join("app");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app.exe"), b"old").unwrap();
+        std::fs::write(dir.join("keep.txt"), b"keep").unwrap();
+        overlay(&new, &dir).unwrap();
+        assert_eq!(std::fs::read(dir.join("app.exe")).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(dir.join("library/b/block.toml")).unwrap(),
+            b"blk"
+        );
+        assert_eq!(std::fs::read(dir.join("keep.txt")).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -22,6 +22,7 @@ tauri = { version = "2", features = [] }
 serde.workspace = true
 serde_json.workspace = true
 ureq = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 toml.workspace = true
 crab-core = { path = "../crab-core" }
 crab-ai = { path = "../crab-ai" }
