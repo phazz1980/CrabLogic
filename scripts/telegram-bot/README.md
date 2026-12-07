@@ -85,6 +85,8 @@
 
 Рекомендация по безопасности: не оставляйте HTTP-порт `8765` открытым в интернет без шифрования — поставьте перед ним HTTPS reverse proxy (например, Caddy: `reverse_proxy 127.0.0.1:8765` и `API_HOST=127.0.0.1` в `.env`) или ограничьте порт в файрволе.
 
+Если с VPS недоступен `api.telegram.org` напрямую, задайте в `.env` `TELEGRAM_BASE_URL=https://crablogic-tg-proxy.<ваш-поддомен>.workers.dev` (воркер в `server/tg-proxy-worker`) или `TELEGRAM_PROXY=socks5://...`.
+
 Полезные команды на VPS:
 - Статус / перезапуск: `sudo systemctl status crablogic-tg-bot`, `sudo systemctl restart crablogic-tg-bot`
 - Обновить код бота: `sudo -u crabbot git -C /opt/crablogic-bot/CrabLogic pull --ff-only && sudo systemctl restart crablogic-tg-bot`

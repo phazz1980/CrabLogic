@@ -812,6 +812,13 @@ def run_bot(once: bool = False) -> None:
             httpd.server_close()
 
     builder = Application.builder().token(token).connect_timeout(30).read_timeout(30)
+    base_url = os.environ.get("TELEGRAM_BASE_URL", "").strip().rstrip("/")
+    if base_url:
+        root_url = base_url[:-4] if base_url.endswith("/bot") else base_url
+        builder = builder.base_url(f"{root_url}/bot").base_file_url(f"{root_url}/file/bot")
+    proxy = os.environ.get("TELEGRAM_PROXY", "").strip()
+    if proxy:
+        builder = builder.proxy(proxy).get_updates_proxy(proxy)
     app = (builder if once else builder.post_init(post_init).post_shutdown(post_shutdown)).build()
     app.add_handler(CommandHandler("analyze", analyze))
     app.add_handler(CommandHandler("id", chat_id_cmd))
