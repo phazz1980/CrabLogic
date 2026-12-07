@@ -1,5 +1,6 @@
 const RANK = { open: 0, work: 1, done: 2 };
-const MARK = { open: " ", work: "~", done: "x" };
+const STATUS_ICON = { open: "⬜️", work: "🛠", done: "✅" };
+const KIND_ICON = { bug: "🐞", wish: "💡" };
 const KINDS = { bug: "Баги", wish: "Пожелания" };
 const TG_LIMIT = 4000;
 const MAX_PROMPT_CHARS = 400_000;
@@ -71,14 +72,14 @@ function escapeHtml(s) {
     .replace(/>/g, "&gt;");
 }
 
-async function replyHtml(env, chatId, lines, replyToId = null) {
+async function replyHtml(env, chatId, blocks, replyToId = null) {
   const chunks = [];
   let cur = "";
-  for (const line of lines) {
-    const add = cur ? `\n${line}` : line;
+  for (const block of blocks) {
+    const add = cur ? `\n\n${block}` : block;
     if (cur && cur.length + add.length > TG_LIMIT) {
       chunks.push(cur);
-      cur = line;
+      cur = block;
     } else {
       cur += add;
     }
@@ -152,8 +153,11 @@ function formatAuthor(user) {
   return user.username ? `${name} (@${user.username})` : name;
 }
 
-function fmtDate(ts) {
-  return new Date(ts * 1000).toISOString().slice(0, 10);
+function fmtDateRu(ts) {
+  const d = new Date(ts * 1000);
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  return `${dd}.${mm}.${d.getUTCFullYear()}`;
 }
 
 function fmtDateTime(ts) {
@@ -234,23 +238,38 @@ async function handleUpdate(env, update) {
     if (cmd === "list") {
       if (!staffOk) return;
       const includeDone = argStr.split(/\s+/)[0] === "all";
-      const out = [];
+      const blocks = [];
       for (const [kind, title] of Object.entries(KINDS)) {
         const q = includeDone
-          ? "SELECT id, text, author, chat_id, src_message_id, ts, status FROM items WHERE kind=? ORDER BY id"
-          : "SELECT id, text, author, chat_id, src_message_id, ts, status FROM items WHERE kind=? AND status!='done' ORDER BY id";
+          ? "SELECT id, text, author, chat_id, src_message_id, ts, status, note FROM items WHERE kind=? ORDER BY id"
+          : "SELECT id, text, author, chat_id, src_message_id, ts, status, note FROM items WHERE kind=? AND status!='done' ORDER BY id";
         const { results } = await env.DB.prepare(q).bind(kind).all();
-        out.push(`<b>${escapeHtml(title)}</b>`);
-        for (const r of results || []) {
-          const who = r.author ? `${escapeHtml(r.author)}, ` : "";
-          const link = messageLink(r.chat_id, r.src_message_id);
-          const idTag = link ? `<a href="${link}">#${r.id}</a>` : `#${r.id}`;
-          out.push(`- [${MARK[r.status] || " "}] ${idTag} ${escapeHtml(r.text)} (${who}${fmtDate(r.ts)})`);
+        const rows = results || [];
+        blocks.push(`${KIND_ICON[kind]} <b>${escapeHtml(title)} (${rows.length})</b>`);
+        if (rows.length === 0) {
+          blocks.push("<i>(пусто)</i>");
+          continue;
         }
-        if (!results || results.length === 0) out.push("- (пусто)");
-        out.push("");
+        for (const r of rows) {
+          const icon = STATUS_ICON[r.status] || "⬜️";
+          const link = messageLink(r.chat_id, r.src_message_id);
+          const meta = [`${icon} <b>#${r.id}</b>`, `<i>${fmtDateRu(r.ts)}</i>`];
+          if (r.author && r.author !== "Group (@GroupAnonymousBot)") {
+            meta.push(`<i>${escapeHtml(r.author)}</i>`);
+          }
+          if (link) {
+            meta.push(`<a href="${link}">сообщение ↗</a>`);
+          }
+          const rawBody = (r.text || "").trim();
+          const clipped = rawBody.length > 400 ? `${rawBody.slice(0, 399)}…` : rawBody;
+          let itemBlock = `${meta.join(" · ")}\n${escapeHtml(clipped)}`;
+          if (r.note) {
+            itemBlock += `\n<i>Отчёт: ${escapeHtml(r.note)}</i>`;
+          }
+          blocks.push(itemBlock);
+        }
       }
-      await replyHtml(env, chatId, out, m.message_id);
+      await replyHtml(env, chatId, blocks, m.message_id);
       return;
     }
 
