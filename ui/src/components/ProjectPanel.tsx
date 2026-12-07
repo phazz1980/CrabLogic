@@ -306,12 +306,15 @@ export function ProjectPanel({
 
   /** Adds a tag of the kind to the tree only; the user drags it onto the sheet. */
   const addTag = async (type: string) => {
+    let addedId: string | null = null;
     try {
-      await api.runCommand("add_block", { type, sheet, placed: false });
+      const res = (await api.runCommand("add_block", { type, sheet, placed: false })) as { id?: string } | null;
+      if (typeof res?.id === "string" && res.id) addedId = res.id;
     } catch (e) {
       onError(e);
     }
     await onReload();
+    if (addedId) onOpenProperties(addedId);
   };
 
   const openTagKinds = (kinds: readonly string[], x: number, y: number) =>
