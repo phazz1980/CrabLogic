@@ -29,8 +29,10 @@ fi
 run_as_bot() {
   if [[ "$(id -un)" == "$BOT_USER" ]]; then
     bash -c "$1"
+  elif [[ "$(id -u)" -eq 0 ]]; then
+    su -s /bin/bash "$BOT_USER" -c "$1"
   else
-    $SUDO -u "$BOT_USER" bash -c "$1"
+    sudo -u "$BOT_USER" bash -c "$1"
   fi
 }
 
