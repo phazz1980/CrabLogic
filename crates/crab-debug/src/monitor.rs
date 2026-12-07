@@ -1,17 +1,17 @@
 //! Port monitor for firmware without a debugging session: shows the text the
-//! board prints and sends lines typed by the user. Debug frames, if the firmware
-//! has the module, are dropped by the same parser.
+//! board prints and sends lines typed by the user.
 
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::protocol::{Event, Parser};
 use crate::transport::{Connector, Transport};
 
 /// Lines kept while nobody takes them.
 const PENDING: usize = 5000;
+/// Longest line kept; the rest of a longer one is dropped.
+const MAX_LINE: usize = 512;
 /// A line without `\n` is shown after the board has been quiet this long.
 const FLUSH_AFTER: Duration = Duration::from_millis(300);
 
@@ -113,7 +113,7 @@ fn serve(
     shared: &Arc<Mutex<Shared>>,
     wake: &impl Fn(),
 ) -> std::io::Result<()> {
-    let mut parser = Parser::default();
+    let mut text = Vec::new();
     let mut buf = [0u8; 1024];
     let mut last_rx = Instant::now();
     loop {
@@ -128,13 +128,15 @@ fn serve(
         let mut lines = Vec::new();
         if n > 0 {
             last_rx = Instant::now();
-            for event in parser.feed(&buf[..n]) {
-                if let Event::Text(line) = event {
-                    lines.push(line);
+            for &b in &buf[..n] {
+                match b {
+                    b'\n' => lines.push(take_line(&mut text)),
+                    _ if text.len() < MAX_LINE => text.push(b),
+                    _ => {}
                 }
             }
-        } else if last_rx.elapsed() >= FLUSH_AFTER {
-            lines.extend(parser.flush_text());
+        } else if last_rx.elapsed() >= FLUSH_AFTER && !text.is_empty() {
+            lines.push(take_line(&mut text));
         }
         if !lines.is_empty() {
             let mut s = shared.lock().expect("monitor state");
@@ -145,6 +147,12 @@ fn serve(
             wake();
         }
     }
+}
+
+fn take_line(text: &mut Vec<u8>) -> String {
+    let line = String::from_utf8_lossy(text).trim_end().to_owned();
+    text.clear();
+    line
 }
 
 fn set_status(shared: &Arc<Mutex<Shared>>, connected: bool, status: String) {

@@ -19,7 +19,9 @@
 //! channel can be made, [`measure`] returns `None` and the caller falls back to the polled loop.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+#[cfg(feature = "selftest")]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use esp_idf_svc::sys;
 
@@ -172,6 +174,7 @@ pub(super) fn prepare(pin: i32) -> bool {
 /// Measures up to `count` levels (µs, in time order) on `pin`. `start` runs after the receiver is
 /// armed and must release the line (or start the signal). `None` means no RMT channel is
 /// available (`start` was not called); an empty vector means nothing came before the timeout.
+#[cfg(feature = "selftest")]
 pub(super) fn measure(pin: i32, count: usize, start: &mut dyn FnMut()) -> Option<Vec<u16>> {
     let mut buf = [0u16; MAX_LEVELS];
     let n = measure_into(pin, &mut buf[..count.min(MAX_LEVELS)], start)?;
@@ -248,24 +251,32 @@ fn levels(symbols: &[u32], out: &mut [u16]) -> usize {
 }
 
 /// LEDC channel for the self-test: the last one, because `analog::pwm_write` takes the first free.
+#[cfg(feature = "selftest")]
 #[cfg(target_arch = "riscv32")]
 const TEST_CHANNEL: sys::ledc_channel_t = 5;
 #[cfg(not(target_arch = "riscv32"))]
 const TEST_CHANNEL: sys::ledc_channel_t = 7;
+#[cfg(feature = "selftest")]
 const TEST_MODE: sys::ledc_mode_t = sys::ledc_mode_t_LEDC_LOW_SPEED_MODE;
 /// 5 kHz, 30 % duty of 8 bits (77 of 256): 60 µs high, 140 µs low.
+#[cfg(feature = "selftest")]
 const TEST_HZ: u32 = 5000;
+#[cfg(feature = "selftest")]
 const TEST_DUTY: u32 = 77;
 /// The signal runs this long, then the line stays low and the reception ends by idle.
+#[cfg(feature = "selftest")]
 const TEST_RUN_US: u64 = 4000;
+#[cfg(feature = "selftest")]
 const TEST_LEVELS: usize = 16;
 
+#[cfg(feature = "selftest")]
 unsafe extern "C" fn stop_pwm(_arg: *mut c_void) {
     // SAFETY: the channel was configured by the self-test; stopping parks the pin low.
     unsafe { sys::ledc_stop(TEST_MODE, TEST_CHANNEL, 0) };
 }
 
 /// Why a pin cannot be used for the self-test (flash, USB, console, input only, no such pin).
+#[cfg(feature = "selftest")]
 fn pin_problem(pin: i32) -> Option<&'static str> {
     use crab_master_rs::eth_cfg::{pin_problem, Chip};
     #[cfg(target_arch = "riscv32")]
@@ -279,6 +290,7 @@ fn pin_problem(pin: i32) -> Option<&'static str> {
 }
 
 /// The pin as a released open-drain line first, as `bus.pulse_read` finds it.
+#[cfg(feature = "selftest")]
 fn claim_pin(pin: i32) {
     // SAFETY: the pin was checked against the chip; a test on a pin used by a running module is the
     // operator's choice.
@@ -295,6 +307,7 @@ fn claim_pin(pin: i32) {
 ///
 /// # Safety
 /// The pin must be claimed by the caller and not driven by anything else.
+#[cfg(feature = "selftest")]
 unsafe fn start_pwm(pin: i32) {
     let timer_cfg = sys::ledc_timer_config_t {
         speed_mode: TEST_MODE,
@@ -329,6 +342,7 @@ unsafe fn start_pwm(pin: i32) {
 
 /// `pulsetest <pin>`: LEDC makes 5 kHz / 30 % on the pin while the RMT receiver listens to the same
 /// pin through the GPIO matrix; prints the first levels (expected: 140 60 140 60 ...).
+#[cfg(feature = "selftest")]
 pub(super) fn self_test(pin: i32) {
     if let Some(why) = pin_problem(pin) {
         println!("err pin {pin}: {why}");
@@ -376,22 +390,30 @@ pub(super) fn self_test(pin: i32) {
 }
 
 /// Benchmark timer period, µs.
+#[cfg(feature = "selftest")]
 const BENCH_PERIOD_US: u64 = 100;
 /// The signal runs this long after each measurement starts, then LEDC parks the line low. Both
 /// modes use the same value: 80 levels of the 60/140 µs signal take about 8 ms, so 16 ms leaves
 /// the polled loop all its levels, and the RMT (which cannot see an idle on a running signal)
 /// ends on the stop at the latest.
+#[cfg(feature = "selftest")]
 const BENCH_STOP_US: u64 = 16_000;
 /// Levels per measurement.
+#[cfg(feature = "selftest")]
 const BENCH_LEVELS: usize = 80;
+#[cfg(feature = "selftest")]
 const BENCH_MAX_RUNS: u32 = 1000;
 /// Lateness bookkeeping of the benchmark timer. Only the timer task writes, so plain load and
 /// store are enough; times are the low 32 bits of the µs clock (wrap-safe differences).
+#[cfg(feature = "selftest")]
 static LATE_EXPECTED: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "selftest")]
 static LATE_MAX: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "selftest")]
 static LATE_CALLS: AtomicU32 = AtomicU32::new(0);
 
 /// Periodic callback: lateness = now - expected, expected advances by the period each call.
+#[cfg(feature = "selftest")]
 unsafe extern "C" fn late_tick(_arg: *mut c_void) {
     // SAFETY: a plain read of the clock.
     let now = unsafe { sys::esp_timer_get_time() } as u32;
@@ -413,6 +435,7 @@ unsafe extern "C" fn late_tick(_arg: *mut c_void) {
 }
 
 /// Runs `runs` measurements with `measure` and prints the result line; false when it failed.
+#[cfg(feature = "selftest")]
 fn bench_mode(
     mode: &str,
     runs: u32,
@@ -462,6 +485,7 @@ fn bench_mode(
 /// `pulsebench <pin> <n>`: the polled loop (interrupts off) against the RMT receiver on the 5 kHz
 /// test signal, `n` measurements of up to 80 levels each, while a 100 µs `esp_timer` records how
 /// late it runs (the polled loop blocks it; the RMT must not).
+#[cfg(feature = "selftest")]
 pub(super) fn bench(pin: i32, runs: u32) {
     if let Some(why) = pin_problem(pin) {
         println!("err pin {pin}: {why}");

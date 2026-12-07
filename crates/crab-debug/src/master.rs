@@ -1,6 +1,5 @@
 //! Debugging through the master firmware (`specs/wasm-only`): the host polls the values
-//! of every watched signal of each module with `out <module> <n>` and shows them like
-//! the binary session does. The board keeps running its modules; nothing is flashed.
+//! of every watched signal of each module with `out <module> <n>` and shows them in the editor. The board keeps running its modules; nothing is flashed.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -12,9 +11,89 @@ use std::time::{Duration, Instant};
 use crab_core::SignalType;
 
 use crate::protocol::{MasterMemory, ModuleMemory, NvsStats, SheetStats, Stats};
-use crate::session::{Command, Live};
 use crate::table::{DebugTable, Value};
 use crate::transport::{Connector, Transport};
+
+/// What the editor shows. Shared with the session thread.
+#[derive(Debug, Clone, Default)]
+pub struct Live {
+    pub connected: bool,
+    /// `Some(false)` when the board runs firmware for another schema.
+    pub schema_matches: Option<bool>,
+    /// Latest value per table entry.
+    pub values: Vec<Option<Value>>,
+    /// Latest string per [`DebugTable::texts`] entry.
+    pub texts: Vec<Option<String>>,
+    /// Forced values per table entry, as requested by the host.
+    pub forced: Vec<Option<Value>>,
+    /// History of each entry for charts: (seconds since start, value).
+    pub history: Vec<Vec<(f64, f64)>>,
+    /// Ordinary serial output of the sketch, newest last; the oldest lines are dropped.
+    pub console: Vec<String>,
+    /// Console lines received since the start, dropped ones included.
+    pub console_total: u64,
+    /// Problems to show to the user (connection lost, wrong schema).
+    pub status: String,
+    pub frames: u64,
+    /// The board sends changes of 0/1 outputs with their time: the history of those is exact,
+    /// so the editor may show them as they were a moment ago instead of the last sample.
+    pub events: bool,
+    /// Zero of the time of `history` (the start of the session); only the master session sets it.
+    pub clock: Option<std::time::Instant>,
+    /// Latest cycle time report of the board.
+    pub stats: Option<Stats>,
+    /// The firmware is locked with a password and has not let this session in.
+    pub needs_password: bool,
+    /// `Project::content_hash` of the project the firmware was built from; `None`
+    /// until the board has told it (and for a firmware that cannot).
+    pub project_hash: Option<[u8; 8]>,
+    /// Address of the board in the network, as the master firmware reports it.
+    pub address: Option<String>,
+    /// `id=` of the master firmware: its fingerprint; `None` for a master that does not tell.
+    pub master_id: Option<String>,
+    /// `modcaps=` of the master: what it offers to modules, among them its CPU (`rv32imc`,
+    /// `xtensa-esp32`); empty for a master that does not tell.
+    pub modcaps: Vec<String>,
+    /// `native=` of the master firmware: native parts of blocks built in, (type, instances).
+    pub master_natives: Vec<(String, u32)>,
+    /// `safe=` of the master: bad resets in a row after which it started no stored module;
+    /// `None` while it runs normally (or does not tell).
+    pub master_safe: Option<u32>,
+    /// Flash (NVS) write counters of the master, from the `nvs` line of its `info` answer.
+    pub nvs: Option<crate::protocol::NvsStats>,
+    /// Reason of the last restart of the master from the `reset=` line of `info`
+    /// (`panic`, `int_wdt`, `poweron`, ...); `None` until told.
+    pub master_reset: Option<String>,
+}
+
+impl Live {
+    /// Console lines that came after the first `seen` ones (counted by `console_total`).
+    pub fn console_after(&self, seen: u64) -> &[String] {
+        let fresh = self.console_total.saturating_sub(seen);
+        let fresh = usize::try_from(fresh).unwrap_or(usize::MAX);
+        &self.console[self.console.len().saturating_sub(fresh)..]
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Command {
+    Force {
+        index: usize,
+        value: Option<Value>,
+    },
+    Set {
+        index: usize,
+        value: Value,
+    },
+    ReleaseAll,
+    /// Reset the cycle time maxima on the board.
+    ResetStats,
+    /// Bytes typed in the debug console (line ending included).
+    TextIn(Vec<u8>),
+    /// A new password for a locked firmware (after "needs password" or "wrong password").
+    Password(String),
+    Stop,
+}
 
 /// Points of one chart; a fast blink makes two points per change.
 const HISTORY: usize = 6000;

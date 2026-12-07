@@ -1006,7 +1006,9 @@ impl Master {
             Ok(Command::Reset { name }) => self.reset(&name),
             Ok(Command::Pins) => self.pins(),
             Ok(Command::SpDump { ts_ms }) => sparkplug::dump(ts_ms),
+            #[cfg(feature = "selftest")]
             Ok(Command::PulseTest { pin }) => pulse::self_test(pin),
+            #[cfg(feature = "selftest")]
             Ok(Command::PulseBench { pin, runs }) => pulse::bench(pin, runs),
             Ok(Command::Topic {
                 name,
@@ -1043,7 +1045,11 @@ impl Master {
             }
             #[cfg(not(feature = "selftest"))]
             Ok(
-                Command::SelfTestHang | Command::SelfTestPwm { .. } | Command::SelfTestDac { .. },
+                Command::SelfTestHang
+                | Command::SelfTestPwm { .. }
+                | Command::SelfTestDac { .. }
+                | Command::PulseTest { .. }
+                | Command::PulseBench { .. },
             ) => {
                 println!("err selftest is not in this build")
             }
