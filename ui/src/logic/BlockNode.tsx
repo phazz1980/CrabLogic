@@ -130,6 +130,11 @@ function BoxBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
       <div className="truncate px-1 text-xs leading-5 font-bold" style={{ height: HEADER_H }} title={block.label}>
         {block.label}
       </div>
+      {block.alias && (
+        <div className="pointer-events-none absolute -top-3.5 left-0 whitespace-nowrap text-[10px] leading-none text-(--md-primary)">
+          {block.alias}
+        </div>
+      )}
       {Array.from({ length: Math.max(block.inputs.length, block.outputs.length) }, (_, i) => {
         const input = block.inputs[i];
         const output = block.outputs[i];

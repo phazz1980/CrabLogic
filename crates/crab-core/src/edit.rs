@@ -589,13 +589,15 @@ impl Project {
                 block.tag = Some(new.to_owned());
             }
         }
-        // Screen widgets, menus and LoRa partner blocks name their display, menu, parent item or modem by id.
+        // Screen widgets, menus, LoRa partners and Modbus tags and slaves name their owner by id.
         for block in &mut self.logic.blocks {
             let refs: &[&str] = match block.kind.as_str() {
                 "menu" => &["display"],
                 "menu_item" => &["menu", "parent"],
                 k if k.starts_with("disp_") => &["display"],
                 "lora_point" | "lora_centre" => &["modem"],
+                "modbus_tag" => &["device"],
+                "modbus_device" => &["master"],
                 _ => &[],
             };
             for name in refs {
@@ -1435,6 +1437,28 @@ mod tests {
         x: 0,
         y: 0,
     };
+
+    #[test]
+    fn rename_moves_modbus_references() {
+        let mut p = project();
+        p.logic = toml::from_str(
+            "[[block]]\nid = \"m\"\ntype = \"modbus_rtu_master\"\n\
+             [[block]]\nid = \"d\"\ntype = \"modbus_device\"\nmaster = \"m\"\n\
+             [[block]]\nid = \"t\"\ntype = \"modbus_tag\"\ndevice = \"d\"\n",
+        )
+        .unwrap();
+        p.rename_block("m", "мастер").unwrap();
+        p.rename_block("d", "насос").unwrap();
+        let text = |id: &str, name: &str| p.logic.block(id).unwrap().params.get(name).cloned();
+        assert_eq!(
+            text("насос", "master"),
+            Some(crate::ParamValue::Text("мастер".into()))
+        );
+        assert_eq!(
+            text("t", "device"),
+            Some(crate::ParamValue::Text("насос".into()))
+        );
+    }
 
     #[test]
     fn removing_a_widget_leaves_no_dangling_links() {

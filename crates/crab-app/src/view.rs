@@ -88,6 +88,8 @@ pub struct ViewBlock {
     pub outputs: Vec<OutputPort>,
     /// Short line under the block (`GPIO5`), or `None`.
     pub note: Option<String>,
+    /// The id when the user gave it (not `type` or `type_N`): shown above the block.
+    pub alias: Option<String>,
     /// For a widget card: the caption of its widget, shown over the block instead of the id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -602,6 +604,7 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
         inputs,
         outputs,
         note: note(block, def),
+        alias: alias(block),
         title: (block.tag.is_some() && crab_core::project::is_widget_kind(&block.kind)).then(
             || match block.params.get("caption") {
                 Some(ParamValue::Text(t)) if !t.trim().is_empty() => t.clone(),
@@ -621,6 +624,16 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
 fn size(block: &Block, def: Option<&BlockDef>) -> (f32, f32) {
     let (w, h) = crab_layout::block_size(block, def);
     (w as f32, h as f32)
+}
+
+fn alias(block: &Block) -> Option<String> {
+    let auto = block.id.strip_prefix(&block.kind).is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('_')
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+    });
+    (!auto && block.var_name().is_none()).then(|| block.id.clone())
 }
 
 /// Short line under the block: the wiring of its pin, if it has one.
@@ -808,6 +821,7 @@ mod tests {
         let view = state.logic_view().expect("logic view");
         assert_eq!(block(&view, "pump").note.as_deref(), Some("GPIO26"));
         assert_eq!(block(&view, "low").note, None);
+        assert_eq!(block(&view, "low").alias.as_deref(), Some("low"));
 
         let link = view
             .links

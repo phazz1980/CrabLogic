@@ -384,23 +384,6 @@ pub fn cascade_ids(logic: &Logic, id: &str) -> Vec<String> {
     ids
 }
 
-/// Makes the parameters that name a block follow its rename: `device` of the tags and `master`
-/// of the slave devices. Call it after `Project::rename_block`, which does not update them.
-pub fn follow_rename(logic: &mut Logic, old: &str, new: &str) {
-    for b in &mut logic.blocks {
-        let param = match b.kind.as_str() {
-            "modbus_tag" => "device",
-            "modbus_device" => "master",
-            _ => continue,
-        };
-        if let Some(ParamValue::Text(t)) = b.params.get_mut(param) {
-            if t == old {
-                *t = new.to_owned();
-            }
-        }
-    }
-}
-
 /// A conflict in the words of the check of the schema (`check::modbus`).
 pub fn conflict_message(conflict: &ModbusConflict) -> String {
     match conflict {
@@ -589,25 +572,6 @@ mod tests {
             cascade_ids(&project, "d1"),
             ["d1", "t1_copy", "t1"].map(str::to_owned)
         );
-    }
-
-    #[test]
-    fn rename_moves_the_references() {
-        let mut project = logic(vec![
-            block("m", "modbus_rtu_master", &[]),
-            device("d1", "m", 1),
-            device("d2", "n", 1),
-            tag("t1", "d1", 0),
-            tag("t2", "s", 0),
-        ]);
-        follow_rename(&mut project, "m", "master");
-        assert_eq!(project.modbus_devices("master").len(), 1);
-        assert_eq!(project.modbus_devices("n").len(), 1);
-
-        follow_rename(&mut project, "d1", "dev");
-        assert_eq!(project.modbus_tags_of("dev").len(), 1);
-        assert_eq!(project.modbus_tags_of("s").len(), 1);
-        assert_eq!(project.modbus_tags_of("d1").len(), 0);
     }
 
     #[test]

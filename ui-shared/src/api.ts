@@ -345,6 +345,8 @@ export interface ViewBlock {
   inputs: ViewPort[];
   outputs: ViewPort[];
   note: string | null;
+  /** The id when the user gave it: shown above the block. */
+  alias?: string | null;
   /** For a widget card: the caption of its widget, shown over the block instead of the id. */
   title?: string | null;
   /** Id of the tag (board input or output) this block shows, for a tag and its copies. */

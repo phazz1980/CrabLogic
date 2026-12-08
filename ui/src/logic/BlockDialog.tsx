@@ -11,6 +11,8 @@ export interface BlockDialogProps {
   onEdited: () => Promise<void>;
   onError: (e: unknown) => void;
   onClose: () => void;
+  /** The block got a new name: the window follows it. */
+  onRenamed: (id: string) => void;
 }
 
 /**
@@ -18,7 +20,7 @@ export interface BlockDialogProps {
  * the left, the block's help on the right, as in the egui editor; edits apply at once, «Отмена»
  * puts the opening values back, «Сохранить» just closes.
  */
-export function BlockDialog({ blockId, revision, onEdited, onError, onClose }: BlockDialogProps) {
+export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onRenamed }: BlockDialogProps) {
   const [docs, setDocs] = useState<string | null>(null);
   // Values at opening: «Отмена» puts them back (the edits themselves apply at once).
   const initial = useRef<Record<string, unknown> | null>(null);
@@ -41,6 +43,23 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose }: B
       cancelled = true;
     };
   }, [blockId]);
+
+  const rename = async (input: HTMLInputElement) => {
+    // Links are written `block.port`: no spaces or dots in a name.
+    const name = input.value.trim().replace(/\s+/g, "_");
+    if (!name || name === blockId) {
+      input.value = blockId;
+      return;
+    }
+    try {
+      await api.runCommand("rename_block", { id: blockId, new_id: name });
+      onRenamed(name);
+      await onEdited();
+    } catch (e) {
+      input.value = blockId;
+      onError(e);
+    }
+  };
 
   const cancel = async () => {
     try {
@@ -81,6 +100,18 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose }: B
           <CardTitle id="block-dialog-title" className="text-sm">
             Свойства блока {blockId}
           </CardTitle>
+          <label className="flex items-center gap-2 text-xs">
+            <span className="text-muted-foreground">Имя</span>
+            <input
+              key={blockId}
+              defaultValue={blockId}
+              onBlur={(e) => void rename(e.currentTarget)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+              className="h-7 w-60 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </label>
         </CardHeader>
         <CardContent className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-2 pt-0 md:flex-row">
           <div className="min-h-0 overflow-y-auto md:w-[24rem] md:shrink-0">

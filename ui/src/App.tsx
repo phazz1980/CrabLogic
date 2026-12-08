@@ -960,6 +960,7 @@ export default function App() {
           onEdited={reload}
           onError={showError}
           onClose={() => setPropertiesBlock(null)}
+          onRenamed={setPropertiesBlock}
         />
       )}
 
