@@ -342,21 +342,20 @@ impl<'a, 'p> Emitter<'a, 'p> {
                         e.op(I::GlobalGet(GLOBAL_NOW));
                         e.op(I::GlobalSet(start));
                         e.op(I::End);
-                        let (preset, done) = (e.tmp_i(), e.tmp_i());
-                        e.param_ms(inst, 0);
-                        e.op(I::LocalSet(preset));
+                        // The elapsed time stops at 2^31 ms so the u32 clock cannot wrap it back
+                        // to 0 (49.7 days); a delay changed on the fly still counts as before.
                         e.since(start);
-                        e.op(I::LocalGet(preset));
-                        e.op(I::I32GeU);
-                        e.op(I::LocalTee(done));
+                        e.c_i(i32::MAX);
+                        e.op(I::I32GtU);
                         e.op(I::If(BlockType::Empty));
-                        // Keep elapsed at the preset so the u32 difference never wraps (~49 days).
                         e.op(I::GlobalGet(GLOBAL_NOW));
-                        e.op(I::LocalGet(preset));
+                        e.c_i(i32::MAX);
                         e.op(I::I32Sub);
                         e.op(I::GlobalSet(start));
                         e.op(I::End);
-                        e.op(I::LocalGet(done));
+                        e.since(start);
+                        e.param_ms(inst, 0);
+                        e.op(I::I32GeU);
                     },
                     |e| {
                         e.c_i(0);

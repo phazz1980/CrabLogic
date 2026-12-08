@@ -243,7 +243,10 @@ where
         let result = self.step_one(h, dt_ms);
         if let Some(m) = self.modules.get_mut(h) {
             match result {
-                Err(_) => m.host_mut().leases.release(),
+                Err(_) => {
+                    m.host_mut().leases.release();
+                    m.host_mut().devices.fault();
+                }
                 // Only a step that ran to its end proves which pins the module drives.
                 Ok(Run::Done) if m.host().leases.has_inherited() => {
                     m.host_mut().leases.release_inherited();

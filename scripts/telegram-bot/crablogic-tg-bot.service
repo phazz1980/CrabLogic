@@ -1,0 +1,16 @@
+[Unit]
+Description=CrabLogic Telegram Collector Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=crabbot
+WorkingDirectory=/opt/crablogic-bot/CrabLogic/scripts/telegram-bot
+ExecStart=/opt/crablogic-bot/.venv/bin/python /opt/crablogic-bot/CrabLogic/scripts/telegram-bot/bot.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

@@ -81,6 +81,16 @@ fn setup(name: &str, up: bool, down: bool) -> (PathBuf, Library, Project) {
         wat::parse_str(DRIVER).unwrap(),
     )
     .unwrap();
+    // The echo goes out through `ok`: an int here, a bool output would make it 0 or 1.
+    let toml = lib_dir.join("oled/block.toml");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replace(
+            "name = \"ok\"\ntype = \"bool\"",
+            "name = \"ok\"\ntype = \"int\"",
+        );
+    std::fs::write(&toml, text).unwrap();
     let (lib, errors) = Library::load(&lib_dir).unwrap();
     assert!(errors.is_empty(), "{errors:?}");
     let dir = root.join("project");

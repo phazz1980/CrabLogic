@@ -34,6 +34,7 @@ node_modules/
 
 # Telegram bot secrets and data
 /scripts/telegram-bot/.env
+/scripts/telegram-bot/.worker.env
 /scripts/telegram-bot/messages.db
 
 # Local VPS publish settings

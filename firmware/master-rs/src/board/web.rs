@@ -18,8 +18,6 @@ const PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/device_page.html"));
 const TICK: Duration = Duration::from_millis(100);
 /// The server is started again this often while it cannot be (no network yet).
 const RETRY: Duration = Duration::from_secs(2);
-/// Body of a request, at most.
-const MAX_BODY: usize = 2048;
 
 struct State {
     web: WebState,
@@ -98,7 +96,7 @@ fn tick() {
         let _ = s.web.scan_wanted();
         let start = !s.server
             && s.web.complete()
-            && super::net::link_ready()
+            && (super::net::link_ready() || super::eth::ready())
             && s.last_try.is_none_or(|t| t.elapsed() >= RETRY);
         if start {
             s.last_try = Some(Instant::now());
@@ -138,23 +136,17 @@ fn start_server() -> Option<EspHttpServer<'static>> {
         }
     };
     for method in [Method::Get, Method::Post] {
-        let registered = server.fn_handler("/*", method, move |mut req| {
+        let registered = server.fn_handler("/*", method, move |req| {
             let uri = req.uri().to_owned();
-            let mut body = Vec::new();
-            let mut chunk = [0u8; 256];
-            while body.len() < MAX_BODY {
-                match req.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => body.extend_from_slice(&chunk[..n]),
-                }
-            }
+            // The body is never read: the page routes on the query only.
             let name = if method == Method::Post {
                 "POST"
             } else {
                 "GET"
             };
-            let mut request = Request::from_uri(name, &uri, body);
+            let mut request = Request::from_uri(name, &uri);
             request.own_page = req.header("X-Crab") == Some("1");
+            request.host = req.header("Host").unwrap_or_default().to_owned();
             let info = system_info();
             let response = {
                 let mut guard = lock();

@@ -225,14 +225,16 @@ fn spi_and_onewire_calls_reach_the_master() {
               (global i32 (i32.const 256))
               (export "__heap_base" (global 0))
               (func (export "step") (param i32)
-                (drop (call $so (i32.const 18) (i32.const 23) (i32.const 19) (i32.const 1000000)))
-                (drop (call $st (i32.const 5) (i32.const 32) (i32.const 4) (i32.const 3)))
-                (drop (call $or (i32.const 4)))
-                (drop (call $ow (i32.const 4) (i32.const 40) (i32.const 2)))
-                (drop (call $orr (i32.const 4) (i32.const 48) (i32.const 9)))
-                (drop (call $orb (i32.const 4)))
-                (drop (call $owb (i32.const 4) (i32.const 1)))
-                (drop (call $pr (i32.const 4) (i32.const 1100) (i32.const 64) (i32.const 84)))))"#,
+                (drop (call $so (i32.const 21) (i32.const 22) (i32.const -1) (i32.const 1000000)))
+                (drop (call $st (i32.const -1) (i32.const 32) (i32.const 4) (i32.const 3)))
+                (drop (call $or (i32.const 21)))
+                (drop (call $ow (i32.const 21) (i32.const 40) (i32.const 2)))
+                (drop (call $orr (i32.const 21) (i32.const 48) (i32.const 9)))
+                (drop (call $orb (i32.const 21)))
+                (drop (call $owb (i32.const 21) (i32.const 1)))
+                (drop (call $pr (i32.const 21) (i32.const 1100) (i32.const 64) (i32.const 84)))
+                ;; pin 4 is not claimed by this block: refused before the master
+                (drop (call $or (i32.const 4)))))"#,
         )
         .unwrap(),
     )
@@ -258,14 +260,14 @@ fn spi_and_onewire_calls_reach_the_master() {
     assert_eq!(
         calls,
         [
-            [50, 18, 23, 19, 1_000_000],
-            [51, 5, base + 32, 4, 3],
-            [60, 4, 0, 0, 0],
-            [61, 4, base + 40, 2, 0],
-            [62, 4, base + 48, 9, 0],
-            [63, 4, 0, 0, 0],
-            [64, 4, 1, 0, 0],
-            [65, 4, 1100, base + 64, 84],
+            [50, 21, 22, -1, 1_000_000],
+            [51, -1, base + 32, 4, 3],
+            [60, 21, 0, 0, 0],
+            [61, 21, base + 40, 2, 0],
+            [62, 21, base + 48, 9, 0],
+            [63, 21, 0, 0, 0],
+            [64, 21, 1, 0, 0],
+            [65, 21, 1100, base + 64, 84],
         ]
     );
     let _ = std::fs::remove_dir_all(&root);
@@ -339,5 +341,133 @@ fn crab_config_reaches_the_driver_per_instance() {
         err.contains("with") && err.contains("конфигурация"),
         "{err}"
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A block without pin parameters next to one that claims pin 26: `gpio_write(26, 1)` returns
+/// -1 (not claimed) and never reaches the master, though the module as a whole claims pin 26.
+#[test]
+fn a_block_cannot_drive_the_pin_of_its_neighbour() {
+    let root = temp_root("driver_module_claims");
+    let (_, _) = setup(&root, "");
+    let lib_dir = root.join("lib");
+    write(
+        &lib_dir.join("owner/block.toml"),
+        "[block]\ntype = \"owner\"\nname = \"Владелец\"\ngroup = \"Тест\"\n\n\
+         [[param]]\nname = \"pin\"\ntype = \"pin\"\nmode = \"out\"\ndefault = 26\n",
+    );
+    std::fs::write(
+        lib_dir.join("owner/block.wasm"),
+        wat::parse_str(
+            r#"(module (import "bus" "gpio_mode" (func $m (param i32 i32) (result i32)))
+                 (func (export "step") (param i32)))"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    write(
+        &lib_dir.join("rogue/block.toml"),
+        "[block]\ntype = \"rogue\"\nname = \"Чужой\"\ngroup = \"Тест\"\n\n\
+         [[output]]\nname = \"r\"\ntype = \"int\"\n",
+    );
+    std::fs::write(
+        lib_dir.join("rogue/block.wasm"),
+        wat::parse_str(
+            r#"(module
+                 (import "bus" "gpio_write" (func $w (param i32 i32) (result i32)))
+                 (import "crab" "output_i" (func $o (param i32 i32)))
+                 (func (export "step") (param i32)
+                   (call $o (i32.const 0) (call $w (i32.const 26) (i32.const 1)))))"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let (lib, errors) = Library::load(&lib_dir).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    write(
+        &root.join("project/logic.toml"),
+        "[[block]]\nid = \"o\"\ntype = \"owner\"\n\n[[block]]\nid = \"x\"\ntype = \"rogue\"\n",
+    );
+    let project = Project::load(root.join("project")).unwrap();
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    module.step(10).unwrap();
+    let i = built.watched.iter().position(|l| l == "x.r").unwrap();
+    assert_eq!(module.outputs()[i], Word::int(-1));
+    let calls = module.io_mut().bus_calls.clone();
+    assert!(calls.contains(&[0, 1, 26, 0, 0]), "{calls:?}");
+    assert!(!calls.iter().any(|c| c[0] == 12), "{calls:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two copies of a victim around a block that stores all over the memory (below and past its
+/// window, with a huge static offset, with `memory.fill`): the victims keep their data.
+#[test]
+fn a_block_cannot_write_into_its_neighbours_memory() {
+    let root = temp_root("driver_module_isolation");
+    let (_, _) = setup(&root, "");
+    let lib_dir = root.join("lib");
+    write(
+        &lib_dir.join("victim/block.toml"),
+        "[block]\ntype = \"victim\"\nname = \"Жертва\"\ngroup = \"Тест\"\n\n\
+         [[output]]\nname = \"v\"\ntype = \"int\"\n",
+    );
+    std::fs::write(
+        lib_dir.join("victim/block.wasm"),
+        wat::parse_str(
+            r#"(module (import "crab" "output_i" (func $o (param i32 i32)))
+                 (memory 1) (global $hb i32 (i32.const 64)) (export "__heap_base" (global $hb))
+                 (data (i32.const 0) "\2a\00\00\00")
+                 (func (export "step") (param i32) (call $o (i32.const 0) (i32.load (i32.const 0)))))"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    write(
+        &lib_dir.join("evil/block.toml"),
+        "[block]\ntype = \"evil\"\nname = \"Злой\"\ngroup = \"Тест\"\n",
+    );
+    std::fs::write(
+        lib_dir.join("evil/block.wasm"),
+        wat::parse_str(
+            r#"(module (memory 1) (global $hb i32 (i32.const 48)) (export "__heap_base" (global $hb))
+                 (func (export "step") (param i32) (local $a i32)
+                   (local.set $a (i32.const -4096))
+                   (block $done (loop $l
+                     (br_if $done (i32.ge_s (local.get $a) (i32.const 8192)))
+                     (i32.store (local.get $a) (i32.const -1))
+                     (i64.store offset=4 (local.get $a) (i64.const -1))
+                     (local.set $a (i32.add (local.get $a) (i32.const 4)))
+                     (br $l)))
+                   (i32.store offset=4294967295 (i32.const 0) (i32.const -1))
+                   (memory.fill (i32.const 40) (i32.const 255) (i32.const 4096))))"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let (lib, errors) = Library::load(&lib_dir).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    write(
+        &root.join("project/logic.toml"),
+        "[[block]]\nid = \"v1\"\ntype = \"victim\"\n\n[[block]]\nid = \"e\"\ntype = \"evil\"\n\n\
+         [[block]]\nid = \"v2\"\ntype = \"victim\"\n",
+    );
+    let project = Project::load(root.join("project")).unwrap();
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    wasmparser::Validator::new()
+        .validate_all(&built.wasm)
+        .unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    for _ in 0..3 {
+        module.step(10).unwrap();
+    }
+    for label in ["v1.v", "v2.v"] {
+        let i = built.watched.iter().position(|l| l == label).unwrap();
+        assert_eq!(module.outputs()[i], Word::int(42), "{label}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

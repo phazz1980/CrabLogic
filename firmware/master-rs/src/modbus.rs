@@ -22,8 +22,6 @@ pub const MAX_FRAME: usize = 250;
 pub const MAX_REGS: usize = 25;
 /// Largest table the host creates, to keep the heap safe from a bad setting.
 pub const MAX_TABLE: usize = 4096;
-/// Idle time after which a partly received RTU frame is dropped.
-const RX_IDLE_MS: u64 = 50;
 
 /// Error code: the remote slave did not answer in time (`getLastError` of the library).
 pub const ERR_TIMEOUT: u8 = 244;
@@ -138,6 +136,15 @@ impl DataTable {
             self.cells[i] = value;
         }
     }
+
+    /// A read reply: a cell the program changed and the slave has not taken yet keeps its value.
+    fn refresh(&mut self, addr: i32, value: i16) {
+        if let Some(i) = self.get(addr) {
+            if !self.dirty[i] {
+                self.cells[i] = value;
+            }
+        }
+    }
 }
 
 /// The four tables of a slave (own or remote) with the typed access of `ModbusMainData`.
@@ -249,10 +256,11 @@ impl Tables {
             .is_some_and(|t| t.dirty.get(addr).copied().unwrap_or(false))
     }
 
-    fn clear_dirty(&mut self, table: Table, addr: usize) {
+    /// A good write reply: the cell is clean unless the program changed it while the write was out.
+    fn sent(&mut self, table: Table, addr: usize, value: i16) {
         if let Some(t) = self.slot_mut(table) {
-            if let Some(d) = t.dirty.get_mut(addr) {
-                *d = false;
+            if t.cells.get(addr) == Some(&value) {
+                t.dirty[addr] = false;
             }
         }
     }
@@ -401,8 +409,8 @@ pub fn crc_ok(frame: &[u8]) -> bool {
     }
 }
 
-/// Size of an RTU request that starts with `buf`, or 0 while it is not known (or the function is
-/// not supported). The library frames by length, not by silence.
+/// Size of an RTU request that starts with `buf`, or 0 while it is not known. An unsupported
+/// function is taken as 8 bytes, so a good frame of it gets exception 1 instead of piling up.
 pub fn request_frame_size(buf: &[u8]) -> usize {
     if buf.len() < 2 {
         return 0;
@@ -411,10 +419,7 @@ pub fn request_frame_size(buf: &[u8]) -> usize {
     if f & 0x80 != 0 {
         return 5;
     }
-    if (7..15).contains(&f) || f > 16 {
-        return 0;
-    }
-    if f < 15 {
+    if f != 15 && f != 16 {
         return 8;
     }
     if buf.len() < 7 {
@@ -451,6 +456,18 @@ pub fn t35_us(speed: u32) -> u32 {
     } else {
         38_500_000 / speed.max(1)
     }
+}
+
+/// Silence, in characters, that ends an RTU frame: above t3.5 because the UART driver hands bytes
+/// over every 16 or after 3 idle characters (`board/modbus.rs`); CRC resync covers the rest.
+pub const FRAME_GAP_CHARS: u64 = 24;
+
+/// [`FRAME_GAP_CHARS`] in ms (11 bits per character), plus 1 ms for the ms clock, at least 2 ms.
+fn rtu_gap_ms(speed: u32) -> u64 {
+    (FRAME_GAP_CHARS * 11_000)
+        .div_ceil(u64::from(speed.max(1)))
+        .max(1)
+        + 1
 }
 
 /// Time to send `len` bytes (11 bits per character, rounded up), in milliseconds.
@@ -772,6 +789,8 @@ pub struct RtuSlave {
     speed: u32,
     rx: Vec<u8>,
     last_rx: u64,
+    /// Bytes are being dropped one by one after a bad CRC: no new CRC error is noted meanwhile.
+    resync: bool,
     state: SlaveState,
     pause_ms: u64,
 }
@@ -784,6 +803,7 @@ impl RtuSlave {
             speed,
             rx: Vec::new(),
             last_rx: 0,
+            resync: false,
             state: SlaveState::Idle,
             // The library waits 10 ms before it answers; never less than the 3.5-character silence.
             pause_ms: 10u64.max(u64::from(t35_us(speed)).div_ceil(1000)),
@@ -806,37 +826,67 @@ impl RtuSlave {
             }
             _ => {}
         }
-        let mut chunk = Vec::new();
-        t.receive(&mut chunk);
-        for byte in chunk {
-            if self.rx.len() >= MAX_FRAME + 2 {
+        let before = self.rx.len();
+        t.receive(&mut self.rx);
+        if self.rx.len() == before {
+            // Silence ends a frame: what is buffered will not grow, so search it to the end. Only
+            // checked when nothing came, so a late poll is not taken for silence on the line.
+            if !self.rx.is_empty() && now_ms.saturating_sub(self.last_rx) >= rtu_gap_ms(self.speed)
+            {
+                let frame = self.next_frame(true);
                 self.rx.clear();
+                self.resync = false;
+                if let Some(frame) = frame {
+                    self.state = SlaveState::Pause {
+                        frame,
+                        at: now_ms + self.pause_ms,
+                    };
+                }
             }
-            self.rx.push(byte);
-            self.last_rx = now_ms;
-            let size = request_frame_size(&self.rx);
-            if size != 0 && self.rx.len() == size {
-                let frame = core::mem::take(&mut self.rx);
-                self.state = SlaveState::Pause {
-                    frame,
-                    at: now_ms + self.pause_ms,
-                };
-                return;
-            }
+            return;
         }
-        if !self.rx.is_empty() && now_ms.saturating_sub(self.last_rx) >= RX_IDLE_MS {
-            self.rx.clear();
+        self.last_rx = now_ms;
+        if self.rx.len() > MAX_FRAME + 2 {
+            let extra = self.rx.len() - (MAX_FRAME + 2);
+            self.rx.drain(..extra);
+            self.resync = true;
+        }
+        if let Some(frame) = self.next_frame(false) {
+            self.state = SlaveState::Pause {
+                frame,
+                at: now_ms + self.pause_ms,
+            };
         }
     }
 
+    /// Takes the first whole frame with a good CRC addressed to us; bytes that do not start one
+    /// are dropped one at a time (resync), as are good frames for other slaves on the line.
+    /// `flush`: no more bytes will come, so a frame that cannot complete is dropped too.
+    fn next_frame(&mut self, flush: bool) -> Option<Vec<u8>> {
+        while !self.rx.is_empty() {
+            let size = request_frame_size(&self.rx);
+            if size != 0 && self.rx.len() >= size {
+                if crc_ok(&self.rx[..size]) {
+                    self.resync = false;
+                    let frame: Vec<u8> = self.rx.drain(..size).collect();
+                    if self.unit.accepts(frame[0]) {
+                        return Some(frame);
+                    }
+                    continue;
+                }
+                if !self.resync && self.unit.accepts(self.rx[0]) {
+                    self.unit.set_last_error(ERR_CRC);
+                }
+                self.resync = true;
+            } else if !flush {
+                return None;
+            }
+            self.rx.remove(0);
+        }
+        None
+    }
+
     fn execute<T: Transport>(&mut self, now_ms: u64, frame: &[u8], t: &mut T) {
-        if !self.unit.accepts(frame[0]) {
-            return;
-        }
-        if !crc_ok(frame) {
-            self.unit.set_last_error(ERR_CRC);
-            return;
-        }
         if let Some(reply) = self.unit.handle(&frame[..frame.len() - 2]) {
             let bytes = with_crc(&reply);
             drain(t);
@@ -923,7 +973,7 @@ struct Remote {
     last_error: u8,
     /// No requests to this slave before this time (after a timeout).
     pause_until: u64,
-    /// Timeouts in a row; each doubles the pause, so a dead slave steals ever less time.
+    /// Failed requests in a row; each doubles the pause, so a dead slave steals ever less time.
     fails: u8,
 }
 
@@ -947,8 +997,8 @@ impl Remote {
             tables,
             last_request: 0,
             init: false,
-            // Flprog: a slave counts as active until it fails.
-            online: true,
+            // Not online until the first good reply: `ok` means the device answers.
+            online: false,
             last_error: 0,
             pause_until: 0,
             fails: 0,
@@ -970,6 +1020,21 @@ impl Remote {
         !self.paused(now)
             && self.first_table().is_some()
             && (!self.init || now.saturating_sub(self.last_request) >= self.period_ms)
+    }
+
+    /// A request failed: offline. After no answer or a broken reply (not an exception: the slave
+    /// is alive) the next request waits its own period and timeout, doubled per failure in a row
+    /// and capped, so a dead slave does not hold up the live ones (one request per timeout) long.
+    fn fail(&mut self, now: u64, code: u8) {
+        self.last_error = code;
+        self.online = false;
+        if !matches!(code, ERR_TIMEOUT | ERR_CRC | ERR_FRAME) {
+            return;
+        }
+        self.fails = self.fails.saturating_add(1);
+        let base = self.period_ms + self.timeout_ms;
+        let shift = u32::from(self.fails - 1).min(4);
+        self.pause_until = now + (base << shift).clamp(base, OFFLINE_PAUSE_MAX_MS.max(base));
     }
 
     fn has_write(&self, now: u64) -> bool {
@@ -1044,6 +1109,9 @@ pub struct Master {
     last_rx: u64,
     txn: u16,
     pause_ms: u64,
+    /// The last request was a write: the next one is a read if one is due, so a value the
+    /// program changes every scan does not starve the polling.
+    wrote_last: bool,
 }
 
 impl Master {
@@ -1064,6 +1132,7 @@ impl Master {
             last_rx: 0,
             txn: 1,
             pause_ms: 10u64.max(u64::from(t35_us(speed)).div_ceil(1000)),
+            wrote_last: false,
         }
     }
 
@@ -1166,14 +1235,17 @@ impl Master {
     // ----- choosing the next request -----
 
     fn next_query<T: Transport>(&mut self, now: u64, t: &mut T) {
-        let made = if self.remotes.iter().any(|r| r.has_write(now)) {
+        let write_due = self.remotes.iter().any(|r| r.has_write(now));
+        let write = if write_due && !self.wrote_last {
+            self.create_write(now)
+        } else if self.next_step(now) && self.create_read() {
+            false
+        } else if write_due {
             self.create_write(now)
         } else {
-            self.next_step(now) && self.create_read()
-        };
-        if !made {
             return;
-        }
+        };
+        self.wrote_last = write;
         if let Some(tele) = &self.tele {
             t.select(tele.remote);
         }
@@ -1232,9 +1304,7 @@ impl Master {
                 }
             }
         };
-        for i in 0..count {
-            tables.clear_dirty(table, start + i);
-        }
+        // Dirty flags stay until the slave confirms the write (see `apply`): a lost write is resent.
         self.tele = Some(Telegram {
             remote: r,
             request,
@@ -1392,7 +1462,9 @@ impl Master {
                         return;
                     }
                 }
-                if !self.rx.is_empty() && now.saturating_sub(self.last_rx) >= RX_IDLE_MS {
+                // Silence ends a frame: a broken one is dropped (last_rx is now if bytes came).
+                if !self.rx.is_empty() && now.saturating_sub(self.last_rx) >= rtu_gap_ms(self.speed)
+                {
                     self.rx.clear();
                 }
             }
@@ -1437,8 +1509,7 @@ impl Master {
             if body[1] & 0x7F != function || body.len() < 3 {
                 return Some(ERR_FRAME);
             }
-            remote.online = true;
-            remote.fails = 0;
+            // An exception is an answer, but the request failed: counted like a timeout.
             return Some(body[2]);
         }
         if body[1] != function {
@@ -1454,7 +1525,7 @@ impl Master {
                 if let Some(t) = remote.tables.slot_mut(table) {
                     for i in 0..tele.count {
                         let on = body[3 + i / 8] >> (i % 8) & 1 != 0;
-                        t.put((tele.start + i) as i32, i16::from(on));
+                        t.refresh((tele.start + i) as i32, i16::from(on));
                     }
                 }
             }
@@ -1466,11 +1537,28 @@ impl Master {
                 if let Some(t) = remote.tables.slot_mut(table) {
                     for i in 0..tele.count {
                         let v = i16::from_be_bytes([body[3 + i * 2], body[4 + i * 2]]);
-                        t.put((tele.start + i) as i32, v);
+                        t.refresh((tele.start + i) as i32, v);
                     }
                 }
             }
-            _ => {}
+            Request::WriteCoil { addr, on } => {
+                remote.tables.sent(table, *addr as usize, i16::from(*on))
+            }
+            Request::WriteRegister { addr, value } => {
+                remote.tables.sent(table, *addr as usize, *value)
+            }
+            Request::WriteCoils { start, values } => {
+                for (i, on) in values.iter().enumerate() {
+                    remote
+                        .tables
+                        .sent(table, *start as usize + i, i16::from(*on));
+                }
+            }
+            Request::WriteRegisters { start, values } => {
+                for (i, v) in values.iter().enumerate() {
+                    remote.tables.sent(table, *start as usize + i, *v);
+                }
+            }
         }
         remote.online = true;
         remote.fails = 0;
@@ -1479,7 +1567,11 @@ impl Master {
 
     fn finish(&mut self, now: u64, error: Option<u8>) {
         if let Some(tele) = &self.tele {
-            self.remotes[tele.remote].last_error = error.unwrap_or(0);
+            let r = &mut self.remotes[tele.remote];
+            match error {
+                Some(code) => r.fail(now, code),
+                None => r.last_error = 0,
+            }
         }
         self.state = match self.framing {
             Framing::Rtu => MasterState::Pause {
@@ -1491,15 +1583,7 @@ impl Master {
 
     fn on_timeout<T: Transport>(&mut self, now: u64, t: &mut T) {
         if let Some(tele) = &self.tele {
-            let r = &mut self.remotes[tele.remote];
-            r.last_error = ERR_TIMEOUT;
-            r.online = false;
-            r.fails = r.fails.saturating_add(1);
-            // Own period and timeout, doubled per failure in a row, capped: a dead slave must not
-            // hold up the live ones (one request per timeout) for long.
-            let base = r.period_ms + r.timeout_ms;
-            let shift = u32::from(r.fails - 1).min(4);
-            r.pause_until = now + (base << shift).clamp(base, OFFLINE_PAUSE_MAX_MS.max(base));
+            self.remotes[tele.remote].fail(now, ERR_TIMEOUT);
         }
         self.rx.clear();
         if self.framing == Framing::Tcp {
@@ -1922,7 +2006,11 @@ mod tests {
     fn frame_sizes_follow_the_library() {
         assert_eq!(request_frame_size(&[1, 3]), 8);
         assert_eq!(request_frame_size(&[1, 0x83]), 5);
-        assert_eq!(request_frame_size(&[1, 7]), 0);
+        assert_eq!(
+            request_frame_size(&[1, 7]),
+            8,
+            "unknown function: exception 1"
+        );
         assert_eq!(request_frame_size(&[1, 16, 0, 0, 0, 2]), 0);
         assert_eq!(request_frame_size(&[1, 16, 0, 0, 0, 2, 4]), 13);
         assert_eq!(response_frame_size(&[1, 3, 4]), 9);
@@ -2145,8 +2233,242 @@ mod tests {
         }
         assert_eq!(master.tables(1).unwrap().read_int(Table::Holding, 0), 11);
         assert_eq!(master.last_error(2), 2);
-        assert!(master.slave_status(2), "an exception is still an answer");
+        assert!(!master.slave_status(2), "an exception is a failed request");
         assert_eq!(master.last_error(1), 0);
+    }
+
+    /// One RS-485 line: every end hears what any other end sends, one byte per call (~9600 baud
+    /// at 1 ms per call).
+    fn bus(ends: &mut [End], line: &mut [std::collections::VecDeque<u8>]) {
+        for (i, e) in ends.iter().enumerate() {
+            let sent = std::mem::take(&mut *e.tx.borrow_mut());
+            for (j, q) in line.iter_mut().enumerate() {
+                if i != j {
+                    q.extend(&sent);
+                }
+            }
+        }
+        for (e, q) in ends.iter().zip(line.iter_mut()) {
+            if let Some(b) = q.pop_front() {
+                e.rx.borrow_mut().push(b);
+            }
+        }
+    }
+
+    fn end() -> End {
+        End {
+            tx: Default::default(),
+            rx: Default::default(),
+            connected: true,
+            connects: 0,
+            closes: 0,
+        }
+    }
+
+    #[test]
+    fn rtu_slave_ignores_other_slaves_replies() {
+        // Slave 1 hears the 9-byte replies of slave 2; it must not take them for requests.
+        let mut master = Master::new(
+            Framing::Rtu,
+            9600,
+            &[cfg(1, [2, 0, 0, 0]), cfg(2, [2, 0, 0, 0])],
+        );
+        let mut one = RtuSlave::new(1, 9600);
+        one.unit.tables.configure(Table::Holding, 2);
+        one.unit.tables.save_int(Table::Holding, 1, 11);
+        let mut two = RtuSlave::new(2, 9600);
+        two.unit.tables.configure(Table::Holding, 2);
+        two.unit.tables.save_int(Table::Holding, 1, 22);
+        let mut ends = [end(), end(), end()];
+        let mut line: [std::collections::VecDeque<u8>; 3] = Default::default();
+        for t in 0..3000 {
+            let [m, s1, s2] = &mut ends;
+            master.poll(t, m);
+            one.poll(t, s1);
+            two.poll(t, s2);
+            bus(&mut ends, &mut line);
+            assert_ne!(master.last_error(1), ERR_TIMEOUT, "at {t} ms");
+            assert_ne!(master.last_error(2), ERR_TIMEOUT, "at {t} ms");
+        }
+        assert_eq!(master.tables(1).unwrap().read_int(Table::Holding, 1), 11);
+        assert_eq!(master.tables(2).unwrap().read_int(Table::Holding, 1), 22);
+        assert_eq!(one.unit.last_error(), 0);
+    }
+
+    #[test]
+    fn rtu_slave_takes_a_long_frame_in_driver_chunks() {
+        let mut slave = RtuSlave::new(1, 9600);
+        slave.unit.tables.configure(Table::Holding, 100);
+        let (mut host, mut line) = wire();
+        // Function 16, 96 registers: 201 bytes, more than the driver's 120-byte FIFO default.
+        let mut body = vec![1, 16, 0, 0, 0, 96, 192];
+        body.extend((0..192).map(|i| i as u8));
+        let frame = with_crc(&body);
+        // The driver hands over 16 bytes at a time, 17 characters (20 ms at 9600) apart.
+        let mut t = 0;
+        for chunk in frame.chunks(16) {
+            host.send(chunk);
+            for _ in 0..20 {
+                slave.poll(t, &mut line);
+                t += 1;
+            }
+        }
+        for _ in 0..40 {
+            slave.poll(t, &mut line);
+            t += 1;
+        }
+        let mut out = Vec::new();
+        host.receive(&mut out);
+        // Whole and parsed: the reply is the library's limit of 25 registers (exception 2).
+        assert_eq!(out, with_crc(&[1, 0x90, 2]));
+        assert_eq!(slave.unit.last_error(), 2);
+    }
+
+    #[test]
+    fn rtu_slave_resyncs_without_silence() {
+        let mut slave = RtuSlave::new(1, 9600);
+        slave.unit.tables.configure(Table::Holding, 2);
+        slave.unit.tables.save_int(Table::Holding, 0, 7);
+        let (mut host, mut line) = wire();
+        // Another slave's reply and our request arrive together, no gap between them.
+        let mut bytes = with_crc(&[2, 3, 4, 0, 5, 0, 6]);
+        bytes.extend(with_crc(&[1, 3, 0, 0, 0, 1]));
+        host.send(&bytes);
+        for t in 0..40 {
+            slave.poll(t, &mut line);
+        }
+        let mut out = Vec::new();
+        host.receive(&mut out);
+        assert_eq!(out, with_crc(&[1, 3, 2, 0, 7]));
+        // A frame whose size cannot complete is searched to the end once the line is silent.
+        let mut bytes = vec![0x10, 0x10, 0, 0, 0, 0, 0xFF];
+        bytes.extend(with_crc(&[1, 3, 0, 0, 0, 1]));
+        host.send(&bytes);
+        for t in 100..140 {
+            slave.poll(t, &mut line);
+        }
+        host.receive(&mut out);
+        assert_eq!(
+            out,
+            [with_crc(&[1, 3, 2, 0, 7]), with_crc(&[1, 3, 2, 0, 7])].concat()
+        );
+        // An unknown function gets exception 1.
+        host.send(&with_crc(&[1, 7, 0, 0, 0, 0]));
+        for t in 200..240 {
+            slave.poll(t, &mut line);
+        }
+        out.clear();
+        host.receive(&mut out);
+        assert_eq!(out, with_crc(&[1, 0x87, 1]));
+    }
+
+    /// Polls `master` from `t`; answers each request with `reply` (`None`: silence). Returns the
+    /// requests sent and the time reached.
+    fn script(
+        master: &mut Master,
+        m: &mut End,
+        s: &mut End,
+        mut t: u64,
+        ms: u64,
+        mut reply: impl FnMut(&[u8]) -> Option<Vec<u8>>,
+    ) -> (Vec<Vec<u8>>, u64) {
+        let mut asked = Vec::new();
+        for _ in 0..ms {
+            master.poll(t, m);
+            let mut req = Vec::new();
+            s.receive(&mut req);
+            if !req.is_empty() {
+                if let Some(r) = reply(&req) {
+                    s.send(&r);
+                }
+                asked.push(req);
+            }
+            t += 1;
+        }
+        (asked, t)
+    }
+
+    #[test]
+    fn writes_every_scan_do_not_starve_reads() {
+        let mut master = Master::new(Framing::Rtu, 9600, &[cfg(5, [2, 0, 0, 0])]);
+        let mut slave = RtuSlave::new(5, 9600);
+        slave.unit.tables.configure(Table::Holding, 2);
+        slave.unit.tables.save_int(Table::Holding, 1, 42);
+        let (mut m, mut s) = wire();
+        for t in 0..2000 {
+            master
+                .tables_mut(5)
+                .unwrap()
+                .save_int(Table::Holding, 0, t as i16 + 1);
+            master.poll(t, &mut m);
+            slave.poll(t, &mut s);
+        }
+        assert_eq!(master.tables(5).unwrap().read_int(Table::Holding, 1), 42);
+        assert!(slave.unit.tables.read_int(Table::Holding, 0) > 1000);
+    }
+
+    #[test]
+    fn crc_errors_and_exceptions_take_the_slave_offline() {
+        let mut master = Master::new(Framing::Rtu, 9600, &[cfg(5, [1, 0, 0, 0])]);
+        let (mut m, mut s) = wire();
+        assert!(
+            !master.slave_status(5),
+            "not online before the first answer"
+        );
+        let good = with_crc(&[5, 3, 2, 0, 9]);
+        let (_, t) = script(&mut master, &mut m, &mut s, 0, 50, |_| Some(good.clone()));
+        assert!(master.slave_status(5));
+        let mut bad = good.clone();
+        bad[4] ^= 1;
+        let (_, t) = script(&mut master, &mut m, &mut s, t, 400, |_| Some(bad.clone()));
+        assert!(!master.slave_status(5));
+        assert_eq!(master.last_error(5), ERR_CRC);
+        assert!(master.remotes[0].fails >= 1);
+        let (_, t) = script(&mut master, &mut m, &mut s, t, 2000, |_| Some(good.clone()));
+        assert!(master.slave_status(5));
+        let ex = with_crc(&[5, 0x83, 2]);
+        script(&mut master, &mut m, &mut s, t, 400, |_| Some(ex.clone()));
+        assert!(!master.slave_status(5));
+        assert_eq!(master.last_error(5), 2);
+        assert_eq!(master.remotes[0].fails, 0, "the slave is alive: no backoff");
+    }
+
+    #[test]
+    fn read_keeps_unsent_value_and_lost_write_is_resent() {
+        let mut master = Master::new(Framing::Rtu, 9600, &[cfg(5, [1, 0, 0, 0])]);
+        let (mut m, mut s) = wire();
+        // The program changes the register while the read is out: the reply must not undo it.
+        master.poll(0, &mut m);
+        let mut req = Vec::new();
+        s.receive(&mut req);
+        assert_eq!(req, with_crc(&[5, 3, 0, 0, 0, 1]));
+        master
+            .tables_mut(5)
+            .unwrap()
+            .save_int(Table::Holding, 0, 99);
+        s.send(&with_crc(&[5, 3, 2, 0, 5]));
+        let write = with_crc(&[5, 6, 0, 0, 0, 99]);
+        // The write is lost (no answer): it is sent again after the pause.
+        let (asked, t) = script(&mut master, &mut m, &mut s, 1, 1500, |_| None);
+        assert_eq!(master.tables(5).unwrap().read_int(Table::Holding, 0), 99);
+        assert!(
+            asked.iter().filter(|r| **r == write).count() >= 2,
+            "{asked:?}"
+        );
+        // Confirmed: no more writes.
+        let (asked, _) = script(&mut master, &mut m, &mut s, t, 1500, |r| {
+            Some(if r[1] == 6 {
+                r.to_vec()
+            } else {
+                with_crc(&[5, 3, 2, 0, 99])
+            })
+        });
+        assert_eq!(
+            asked.iter().filter(|r| **r == write).count(),
+            1,
+            "{asked:?}"
+        );
+        assert_eq!(master.tables(5).unwrap().first_dirty(Table::Holding), None);
     }
 
     #[test]
@@ -2574,7 +2896,11 @@ mod tests {
             0,
             "the RTU master does not exist"
         );
-        assert_eq!(host.call(3, 1, 1 << 9, 0, 0), 1);
+        assert_eq!(
+            host.call(3, 1, 1 << 9, 0, 0),
+            0,
+            "not online before the first answer"
+        );
     }
 
     /// An RTU slave at address 5 with 8 holding registers (the host calls need no UART).

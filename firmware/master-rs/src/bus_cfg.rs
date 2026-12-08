@@ -146,7 +146,7 @@ fn input_only(chip: Chip, pin: i32) -> bool {
 }
 
 /// Why the chip does not let a module use the pin (flash, USB, console, no such pin).
-fn pin_ok(chip: Chip, pin: i32, as_output: bool) -> bool {
+pub fn pin_ok(chip: Chip, pin: i32, as_output: bool) -> bool {
     // GPIO1 and GPIO3 of the classic ESP32 are the console (UART0) that carries the editor link.
     if chip == Chip::Esp32 && matches!(pin, 1 | 3) {
         return false;

@@ -449,6 +449,13 @@ impl Master {
                 Err(e) => return Err(e),
             },
         };
+        // From now on this version beats an older one at boot (see `Storage::open`).
+        if !self.storage.mark_ran(at) {
+            self.log(
+                &area.meta.name,
+                "не удалось отметить модуль как запускавшийся",
+            );
+        }
         let mut slot = Slot::new(area.meta.name, at, Some(handle), heap);
         slot.queue = queue;
         let now = devices::uptime_ms();
@@ -489,6 +496,7 @@ impl Master {
         if let Some(m) = self.kernel.get_mut(handle) {
             m.host_mut().now_ms = devices::millis() as u32;
         }
+        pcf::stepping(handle.index());
         let result = self.kernel.step(handle, dt_ms);
         let us = begin.elapsed().as_micros() as u32;
         // Faults the module counted itself (an index outside an array): added to the failures of the
@@ -539,6 +547,8 @@ impl Master {
         slot.max_us = slot.max_us.max(us);
         slot.sum_us = slot.sum_us.wrapping_add(us);
         if let Err(e) = &result {
+            // Its expander outputs go safe with its pin outputs (the kernel ended the leases).
+            pcf::release(handle.index());
             slot.faults = slot.faults.wrapping_add(1);
             let pause = slot.restart.failed(devices::uptime_ms());
             news.push(format!(
@@ -698,6 +708,8 @@ impl Master {
                 println!("err {e}");
                 return;
             }
+            // Never started, but must beat the old copy if power goes before it is removed.
+            self.storage.mark_ran(u.at);
             self.publish_project();
             if let Some(old) = old.filter(|&old| old != u.at) {
                 self.storage.remove(old);
@@ -754,6 +766,7 @@ impl Master {
         let slot = self.slots.remove(index);
         if let Some(handle) = slot.handle {
             // Its outputs go to their safe state; the instance is dropped before its image.
+            pcf::release(handle.index());
             drop(self.kernel.unload(handle));
         }
         self.storage.remove(slot.at);
@@ -1010,6 +1023,10 @@ impl Master {
             Ok(Command::PulseTest { pin }) => pulse::self_test(pin),
             #[cfg(feature = "selftest")]
             Ok(Command::PulseBench { pin, runs }) => pulse::bench(pin, runs),
+            #[cfg(not(feature = "selftest"))]
+            Ok(Command::PulseTest { .. } | Command::PulseBench { .. }) => {
+                println!("err selftest is not in this build")
+            }
             Ok(Command::Topic {
                 name,
                 state,

@@ -1,5 +1,5 @@
-//! Online debugging over USB: signal table, the host session with the Rust master
-//! (text lines) and a plain port monitor.
+//! Online debugging: signal table, the text-protocol session with the Rust master and
+//! a plain port monitor.
 
 pub mod board_report;
 pub mod find;

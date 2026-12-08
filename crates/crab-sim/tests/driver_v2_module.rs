@@ -277,3 +277,71 @@ fn old_f64_import_next_to_v2_is_refused() {
     let err = refused("v2_mixed", block, wat_src);
     assert!(err.contains("f64") && err.contains("пересоберите"), "{err}");
 }
+
+/// `output_i(k, 5)` into a bool port gives true (1), not 5. A port index the block computes
+/// (`global.get`) never reads or writes a port of the other number type: `input_f` of an int
+/// port reads 0, `output_f` into an int port writes nothing.
+#[test]
+fn bool_outputs_are_0_or_1_and_computed_indices_keep_the_port_type() {
+    let block = "[block]
+type = \"v2t\"
+name = \"x\"
+group = \"Тест\"
+
+        [[input]]
+name = \"a\"
+type = \"int\"
+default = 7
+
+        [[input]]
+name = \"f\"
+type = \"float\"
+default = 2.5
+
+        [[output]]
+name = \"oi\"
+type = \"int\"
+
+        [[output]]
+name = \"of\"
+type = \"float\"
+
+        [[output]]
+name = \"ob\"
+type = \"bool\"
+";
+    let wat_src = r#"(module
+      (import "crab" "input_f" (func $if (param i32) (result f32)))
+      (import "crab" "output_i" (func $oi (param i32 i32)))
+      (import "crab" "output_f" (func $of (param i32 f32)))
+      (global $k0 (mut i32) (i32.const 0))
+      (global $k1 (mut i32) (i32.const 1))
+      (func (export "step") (param i32)
+        (call $oi (i32.const 2) (i32.const 5))
+        (call $of (i32.const 1)
+          (f32.add (f32.mul (call $if (global.get $k0)) (f32.const 1e38))
+            (call $if (global.get $k1))))
+        (call $of (global.get $k0) (f32.const 9.5))))"#;
+    let (root, lib, project) = setup(
+        "v2_bool_computed",
+        block,
+        wat_src,
+        "[[block]]
+id = \"b\"
+type = \"v2t\"
+",
+    );
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    module.step(10).unwrap();
+    let out = |label: &str| {
+        let i = built.watched.iter().position(|l| l == label).unwrap();
+        module.outputs()[i]
+    };
+    assert_eq!(out("b.ob"), Word::int(1));
+    assert_eq!(out("b.of"), Word::float(2.5));
+    assert_eq!(out("b.oi"), Word::int(0));
+    let _ = std::fs::remove_dir_all(&root);
+}

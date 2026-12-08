@@ -251,10 +251,9 @@ fn levels(symbols: &[u32], out: &mut [u16]) -> usize {
 }
 
 /// LEDC channel for the self-test: the last one, because `analog::pwm_write` takes the first free.
-#[cfg(feature = "selftest")]
-#[cfg(target_arch = "riscv32")]
+#[cfg(all(feature = "selftest", target_arch = "riscv32"))]
 const TEST_CHANNEL: sys::ledc_channel_t = 5;
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(all(feature = "selftest", not(target_arch = "riscv32")))]
 const TEST_CHANNEL: sys::ledc_channel_t = 7;
 #[cfg(feature = "selftest")]
 const TEST_MODE: sys::ledc_mode_t = sys::ledc_mode_t_LEDC_LOW_SPEED_MODE;

@@ -487,8 +487,12 @@ fn configuration(r: &Radio) -> Configuration {
         },
         ..Default::default()
     });
-    let ap = r.ap.as_ref().map(|(ssid, password)| {
-        // A WPA2 password has at least 8 characters; a shorter one means an open point.
+    // A WPA2 password has at least 8 characters: empty means an open point (documented), 1..7 no point.
+    let ap = r.ap.as_ref().filter(|(_, p)| p.is_empty() || p.len() >= 8);
+    if r.ap.is_some() && ap.is_none() {
+        note!("точка доступа не запущена: пароль короче 8 символов");
+    }
+    let ap = ap.map(|(ssid, password)| {
         let secured = password.len() >= 8;
         AccessPointConfiguration {
             ssid: cut(if ssid.is_empty() { "CrabLogic" } else { ssid }, 32)

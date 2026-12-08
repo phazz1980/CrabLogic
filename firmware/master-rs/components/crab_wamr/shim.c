@@ -80,8 +80,7 @@ static struct {
 #endif
 
 // For an AOT module loaded in indirect (XIP) mode straight from flash: point the function
-// table at the instruction-bus alias of the text. Returns -1 if the text is not in DROM,
-// -2 if no instruction-bus slot is free (classic ESP32).
+// table at the instruction-bus alias of the text. Returns -1 if the text is not in DROM.
 static int aot_to_ibus(AOTModule *a)
 {
 #if CONFIG_IDF_TARGET_ESP32C3
@@ -102,9 +101,7 @@ static int aot_to_ibus(AOTModule *a)
     int32_t delta;
     for (slot = 0; slot < MAX_AOT && s_ibus[slot].module; slot++)
         ;
-    if (slot == MAX_AOT)
-        return -2;
-    if (!esp_ptr_in_drom(a->literal))
+    if (slot == MAX_AOT || !esp_ptr_in_drom(a->literal))
         return -1;
     // The literal pool sits right before the code: L32R reaches it pc-relative, so both go
     // to the instruction bus together, with the same distance between them.
@@ -197,16 +194,17 @@ wasm_module_t crab_wamr_load(uint8_t *buf, uint32_t len, uint32_t memory, char *
         return NULL;
     if (((WASMModuleCommon *)m)->module_type == Wasm_Module_AoT) {
         AOTModule *a = (AOTModule *)m;
-        int ibus = a->is_indirect_mode ? aot_to_ibus(a) : -1;
 #if CONFIG_IDF_TARGET_ESP32
-        if (ibus == -2) {
-            // All MAX_AOT instruction-bus slots are in use; nothing was recorded for this module.
+        uint32_t used = 0, i;
+        for (i = 0; i < MAX_AOT; i++)
+            used += s_ibus[i].module != NULL;
+        if (used == MAX_AOT) {
             snprintf(err, err_len, "too many AOT modules (at most %d)", MAX_AOT);
             crab_wamr_unload(m);
             return NULL;
         }
 #endif
-        if (ibus < 0) {
+        if (!a->is_indirect_mode || aot_to_ibus(a) < 0) {
             snprintf(err, err_len, "AOT image is not an XIP image in flash");
             crab_wamr_unload(m);
             return NULL;

@@ -230,7 +230,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 self.op(I::LocalSet(fire));
             }
             _ => {
-                let deadband = self.named_param_f(inst, "deadband");
+                let deadband = self.named_param_f(inst, "deadband")?;
                 self.op(I::GlobalGet(started));
                 self.op(I::I32Eqz);
                 if let Some(keep) = last_str {

@@ -19,9 +19,9 @@ use crab_master_rs::eth_cfg::Chip;
 use esp_idf_svc::sys;
 
 #[cfg(target_arch = "riscv32")]
-const CHIP: Chip = Chip::Esp32c3;
+pub(super) const CHIP: Chip = Chip::Esp32c3;
 #[cfg(not(target_arch = "riscv32"))]
-const CHIP: Chip = Chip::Esp32;
+pub(super) const CHIP: Chip = Chip::Esp32;
 
 const I2C_PORT: sys::i2c_port_t = 0;
 /// One transaction waits this long, milliseconds.
@@ -85,6 +85,8 @@ pub struct Bus {
     spi: bool,
     /// Bit per pin set up for 1-Wire by this module.
     ow: u64,
+    /// Bit per pin this module drives (GPIO output, SPI chip select): released when it goes.
+    outs: u64,
     /// Its slot in the queue of background writes (`I2C_SEND`), taken on the first send.
     send_slot: Option<usize>,
 }
@@ -115,7 +117,15 @@ impl Bus {
     fn run(&mut self, req: Request, mem: &mut Mem<'_>) -> i32 {
         match req {
             Request::Done => 0,
-            Request::GpioMode { pin, mode } => gpio_mode(pin, mode),
+            Request::GpioMode { pin, mode } => {
+                let err = gpio_mode(pin, mode);
+                if err == 0 && !matches!(mode, 0 | 2 | 3) {
+                    self.outs |= 1 << pin;
+                } else {
+                    self.outs &= !(1 << pin);
+                }
+                err
+            }
             // SAFETY: the pin was claimed and checked against the chip.
             Request::GpioRead { pin } => unsafe { sys::gpio_get_level(pin) },
             Request::GpioWrite { pin, high } => {
@@ -219,19 +229,17 @@ impl Bus {
                 if !self.owns_uart(port) {
                     return ERR_NOT_CLAIMED;
                 }
-                // Never wait for the TX ring buffer: all or nothing, so a frame is never torn; 0 means
-                // "no room now, try again".
-                let mut free = 0usize;
-                // SAFETY: the driver of the port is installed; plain out-parameter.
-                unsafe { sys::uart_get_tx_buffer_free_size(port as sys::uart_port_t, &mut free) };
-                if free < data.len() {
+                // All or nothing, never a wait in the step: 0 written, the module tries again.
+                if data.len() > super::uart::tx_room(port as sys::uart_port_t) {
                     return 0;
                 }
-                let want = data.len();
-                // SAFETY: the driver of the port is installed; `data` outlives the call;
-                // `want` <= free space, so the call copies and returns without blocking.
+                // SAFETY: the driver of the port is installed; `data` outlives the call.
                 let n = unsafe {
-                    sys::uart_write_bytes(port as sys::uart_port_t, data.as_ptr().cast(), want)
+                    sys::uart_write_bytes(
+                        port as sys::uart_port_t,
+                        data.as_ptr().cast(),
+                        data.len(),
+                    )
                 };
                 if n < 0 {
                     ERR_BUS
@@ -295,6 +303,9 @@ impl Bus {
                 let Some(data) = mem.slice(ptr, len) else {
                     return ERR_ARGS;
                 };
+                if cs >= 0 {
+                    self.outs |= 1 << cs;
+                }
                 // The answer goes to a buffer on the stack: no heap work in the step.
                 let mut rx = [0u8; MAX_LEN as usize];
                 match spi_transfer(cs, mode, data, &mut rx[..len]) {
@@ -548,6 +559,24 @@ impl Bus {
     }
 }
 
+impl Bus {
+    /// Lets the driven pins go (input with pull-up, as after reset): a chip select goes high.
+    /// On a failed step and when the module goes; the driver sets them up again in its `init`.
+    pub fn release_outputs(&mut self) {
+        for pin in 0..64 {
+            if self.outs >> pin & 1 != 0 {
+                // SAFETY: this module set the pin up.
+                unsafe { sys::gpio_reset_pin(pin) };
+                super::devices::forget_output(pin);
+            }
+        }
+        if self.spi {
+            SPI.lock_scan().cs_ready &= !self.outs;
+        }
+        self.outs = 0;
+    }
+}
+
 impl Drop for Bus {
     fn drop(&mut self) {
         let counters = self.claims.counters();
@@ -573,8 +602,12 @@ impl Drop for Bus {
                 }
             }
         }
+        let outs = self.outs;
+        self.release_outputs();
         if self.spi {
             let mut shared = SPI.lock_scan();
+            // A chip select of this module is set up again by the next user.
+            shared.cs_ready &= !outs;
             shared.users = shared.users.saturating_sub(1);
             if shared.users == 0 {
                 for dev in shared.devs {
@@ -888,6 +921,7 @@ fn pulse_read_polled_released(pin: i32, out: &mut [u16]) -> usize {
 
 /// The busy loop alone, for the benchmark (`pulsebench`): the line is neither released nor driven.
 /// Interrupts are off for the whole measurement, as in the polled fallback.
+#[cfg(feature = "selftest")]
 pub(super) fn pulse_measure_polled(pin: i32, count: usize) -> Vec<u16> {
     let mut buf = [0u16; super::pulse::MAX_LEVELS];
     let out = &mut buf[..count.min(super::pulse::MAX_LEVELS)];

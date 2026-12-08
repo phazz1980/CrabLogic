@@ -285,6 +285,10 @@ impl Uart {
             if de >= 0 {
                 sys::uart_set_mode(port, sys::uart_mode_t_UART_MODE_RS485_HALF_DUPLEX);
             }
+            // Bytes reach the ring buffer every 16 or after 3 idle characters, well inside the
+            // frame gap of `modbus::FRAME_GAP_CHARS` (the default 120 would split long frames).
+            sys::uart_set_rx_full_threshold(port, 16);
+            sys::uart_set_rx_timeout(port, 3);
         }
         Some(Self { port })
     }

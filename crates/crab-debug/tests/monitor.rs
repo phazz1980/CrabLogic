@@ -1,5 +1,5 @@
 //! Port monitor against a fake port: text lines, a prompt without `\n`,
-//! dropped debug frames, sending and reconnecting.
+//! sending and reconnecting.
 
 use std::collections::VecDeque;
 use std::io;

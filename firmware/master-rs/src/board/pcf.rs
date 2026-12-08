@@ -4,9 +4,14 @@
 //!
 //! `key` = address (bits 0–6) | SDA << 8 | SCL << 16 | 1 << 24 for a 16-bit PCF8575; SDA or SCL
 //! 0xFF is the default pin of the board.
+//!
+//! The wanted word is written again every second even if unchanged (a chip that lost power wakes
+//! up with all pins high). A module that fails or is removed lets its chips go to [`SAFE_WORD`].
 
 use super::bus;
 use super::spin::Spin;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use crab_master_rs::bus_cfg::pin_ok;
 use std::time::{Duration, Instant};
 
 /// Chips one board serves.
@@ -14,6 +19,16 @@ const CHIPS: usize = 16;
 const POLL: Duration = Duration::from_millis(20);
 /// A writer whose chip does not answer retries this often, ms.
 const RETRY_MS: u64 = 500;
+/// An unchanged word is written again this often, ms.
+const REFRESH_MS: u64 = 1000;
+/// The word of a chip whose module failed or was removed: every pin high (released), the state
+/// the chip powers up in, so the outputs behave as after a power cycle of the expander.
+const SAFE_WORD: u16 = 0xFFFF;
+/// No module writes the chip.
+const NO_OWNER: usize = usize::MAX;
+
+/// The module being stepped (`stepping`): the writer of the chips it sets.
+static CURRENT: AtomicUsize = AtomicUsize::new(NO_OWNER);
 
 /// Default I²C pins of the Arduino core (`Wire.begin()`).
 #[cfg(target_arch = "riscv32")]
@@ -27,6 +42,8 @@ struct Chip {
     bytes: usize,
     writer: bool,
     reader: bool,
+    /// The module that last set the wanted word (`CURRENT`), `NO_OWNER` once it is let go.
+    owner: usize,
     want: u16,
     sent: Option<u16>,
     value: u16,
@@ -66,7 +83,7 @@ fn with_chip<R>(
             i
         }
         None => {
-            if table.len() >= CHIPS {
+            if table.len() >= CHIPS || !pins_ok(key) {
                 return None;
             }
             if table.is_empty() {
@@ -77,6 +94,7 @@ fn with_chip<R>(
                 bytes: if key >> 24 & 1 != 0 { 2 } else { 1 },
                 writer,
                 reader: !writer,
+                owner: NO_OWNER,
                 want: first,
                 sent: None,
                 value: 0,
@@ -109,9 +127,42 @@ pub fn write(key: i32, value: i32) -> i32 {
     let word = (value & 0xFFFF) as u16;
     with_chip(key, true, 0, word, |c| {
         c.want = word;
+        c.owner = CURRENT.load(Ordering::Relaxed);
         i32::from(c.ok)
     })
     .unwrap_or(0)
+}
+
+/// The scan is about to step module `module` (its slot in the kernel).
+#[inline]
+pub fn stepping(module: usize) {
+    CURRENT.store(module, Ordering::Relaxed);
+}
+
+/// Module `module` failed or is removed: the chips it wrote go to [`SAFE_WORD`] at the next poll,
+/// until a module writes them again.
+pub fn release(module: usize) {
+    for c in TABLE.lock_scan().iter_mut() {
+        if c.writer && c.owner == module {
+            c.want = SAFE_WORD;
+            c.owner = NO_OWNER;
+        }
+    }
+}
+
+fn pin(v: i32, default: i32) -> i32 {
+    if v == 0xFF {
+        default
+    } else {
+        v
+    }
+}
+
+/// SDA and SCL of the key can be used on this chip (not flash, console, input only...).
+fn pins_ok(key: i32) -> bool {
+    [key >> 8 & 0xFF, key >> 16 & 0xFF]
+        .into_iter()
+        .all(|v| v == 0xFF || pin_ok(bus::CHIP, v, true))
 }
 
 fn start_task() {
@@ -152,7 +203,6 @@ fn send(c: &Chip, word: u16) -> bool {
 }
 
 fn poll(mut c: Chip, now: Instant) -> Chip {
-    let pin = |v: i32, default: i32| if v == 0xFF { default } else { v };
     let sda = pin(c.key >> 8 & 0xFF, DEFAULT_SDA_SCL.0);
     let scl = pin(c.key >> 16 & 0xFF, DEFAULT_SDA_SCL.1);
     if !bus::system_i2c(sda, scl) {
@@ -172,9 +222,10 @@ fn poll(mut c: Chip, now: Instant) -> Chip {
         return c;
     }
     if c.writer {
-        // Write on change; while the chip does not answer, retry twice a second.
+        // Write on change and once a second anyway; while the chip does not answer, retry twice
+        // a second.
         let due = if c.ok {
-            c.sent != Some(c.want)
+            c.sent != Some(c.want) || elapsed_ms(c.last, now) >= REFRESH_MS
         } else {
             elapsed_ms(c.last, now) >= RETRY_MS
         };

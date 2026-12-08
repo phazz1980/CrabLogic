@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
 
-use crab_core::Project;
 use eframe::egui;
 
 use crate::app::{EditorApp, LogLevel};
@@ -55,20 +54,9 @@ impl PullWindow {
     }
 }
 
+/// Reads the copy through the same path as `crablogic pull` (text protocol of the master).
 fn read(port: &str, password: &str, path: PathBuf) -> Result<Outcome, String> {
-    let mut serial = serialport::new(port, 115_200)
-        .timeout(std::time::Duration::from_millis(200))
-        .open()
-        .map_err(|e| format!("не удалось открыть порт {port}: {e}"))?;
-    // Release DTR/RTS so opening the port does not reset the board.
-    let _ = serial.write_data_terminal_ready(false);
-    let _ = serial.write_request_to_send(false);
-    crab_build::mcu_module::wait_for_master_info(&mut serial, std::time::Duration::from_secs(8))
-        .map_err(|e| e.to_string())?;
-    let bytes =
-        crab_build::mcu_module::read_project_copy(&mut serial).map_err(|e| e.to_string())?;
-    let project = Project::from_board_copy(&bytes, password, &path).map_err(|e| e.to_string())?;
-    project.save().map_err(|e| e.to_string())?;
+    crab_ai::pull_project(&path, Some(port.to_owned()), password)?;
     Ok(Outcome { path })
 }
 
@@ -102,7 +90,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         .resizable(false)
         .show(ctx, |ui| {
             ui.label(crate::i18n::tr(
-                "Нужна плата с прошивкой, собранной с отладкой (Отладка → Залить с отладкой).",
+                "Нужна плата с мастером CrabLogic, в который залита схема (копия проекта хранится на плате).",
             ));
             ui.horizontal(|ui| {
                 ui.label(crate::i18n::tr("Порт:"));

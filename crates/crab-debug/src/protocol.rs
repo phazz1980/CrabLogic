@@ -1,4 +1,4 @@
-//! Stats of the master firmware: cycle times, memory and flash wear, parsed from its text lines.
+//! Figures the master reports (cycle, memory, flash writes), parsed from its text answers.
 
 /// Cycle time figures of the board, decoded from `STATS`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

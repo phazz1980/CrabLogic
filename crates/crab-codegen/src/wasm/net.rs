@@ -106,7 +106,6 @@ impl Emitter<'_, '_> {
     }
 
     fn wifi_block(&mut self, inst: &Instance) -> Result<(), WasmError> {
-        self.string_outputs_ok(inst)?;
         // The web page and the firmware upload of the block come with the web blocks.
         let mode = self.named_param(inst, "wifi_mode")?;
         let (client, ap) = (mode != 1, mode != 0);
@@ -212,7 +211,6 @@ impl Emitter<'_, '_> {
     }
 
     fn ethernet_block(&mut self, inst: &Instance) -> Result<(), WasmError> {
-        self.string_outputs_ok(inst)?;
         let done = self.state_i();
         self.op(I::GlobalGet(done));
         self.op(I::I32Eqz);
@@ -279,7 +277,6 @@ impl Emitter<'_, '_> {
     }
 
     fn ntp_block(&mut self, inst: &Instance) -> Result<(), WasmError> {
-        self.string_outputs_ok(inst)?;
         let eth = self.text_param(inst, "net") == "ethernet";
         let period = self.named_param(inst, "period")?;
         let done = self.state_i();
@@ -295,7 +292,7 @@ impl Emitter<'_, '_> {
         self.op(I::End);
 
         // Zone and daylight saving are added here, the service keeps UTC.
-        let zone = self.named_param_f(inst, "zone");
+        let zone = self.named_param_f(inst, "zone")?;
         let dst = if self.named_param(inst, "dst")? != 0 {
             3600
         } else {

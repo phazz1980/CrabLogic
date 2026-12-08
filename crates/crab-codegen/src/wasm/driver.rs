@@ -16,6 +16,14 @@ use wasmparser::{
 /// strings and all its drivers.
 const MAX_WINDOW: u32 = 32768;
 
+/// Largest `block.wasm` file the generator takes: bigger is no driver for a microcontroller.
+pub(crate) const MAX_BLOCK_WASM: usize = 1 << 20;
+
+/// Bytes reserved after a driver's window: addresses past the window are clamped to its end, so
+/// this takes the tail of an access there (8 bytes at most) and of a bus transfer
+/// (`crab_kernel::abi::bus_op::MAX_LEN`, 256).
+pub(super) const SLACK: u32 = 256;
+
 /// A constant initial value of a driver global (floats as bits).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum ConstVal {
@@ -145,6 +153,12 @@ fn perr(e: wasmparser::BinaryReaderError) -> String {
 }
 
 pub(super) fn parse(wasm: &[u8]) -> Result<Driver, String> {
+    if wasm.len() > MAX_BLOCK_WASM {
+        return Err(format!(
+            "block.wasm: файл {} байт больше допустимых 1 МБ ({MAX_BLOCK_WASM} байт)",
+            wasm.len()
+        ));
+    }
     Validator::new()
         .validate_all(wasm)
         .map_err(|e| format!("block.wasm: некорректный модуль WASM: {e}"))?;
@@ -387,6 +401,19 @@ pub(super) fn parse(wasm: &[u8]) -> Result<Driver, String> {
         ));
     }
     let window = window as u32;
+    // A stack pointer (and any mutable i32 global meant as an address) past the window would
+    // wrap the stack onto the block's own data: a block built without a small stack.
+    if mem_bytes.is_some() {
+        for (ty, mutable, init) in &globals {
+            if let (ValType::I32, true, ConstVal::I32(v)) = (ty, mutable, init) {
+                if *v as i64 > window as i64 {
+                    return Err(format!(
+                        "block.wasm: глобальная переменная (указатель стека) {v} за окном памяти ({window} байт): задайте меньший стек (-zstack-size=4096)"
+                    ));
+                }
+            }
+        }
+    }
     for (off, bytes) in &data {
         if *off as u64 + bytes.len() as u64 > window as u64 {
             return Err(format!(
@@ -454,6 +481,11 @@ fn check_op(op: &Operator<'_>) -> Result<(), String> {
         | F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U | F64PromoteF32
         | I64ReinterpretF64 | F64ReinterpretI64 | I32TruncSatF64S | I32TruncSatF64U
         | I64TruncSatF64S | I64TruncSatF64U => Err(old_f64("инструкция f64")),
+        Block { blockty } | Loop { blockty } | If { blockty }
+            if *blockty == wasmparser::BlockType::Type(wasmparser::ValType::F64) =>
+        {
+            Err(old_f64("блок с результатом f64"))
+        }
         CallIndirect { .. } | ReturnCallIndirect { .. } => Err(
             "block.wasm: таблицы и косвенные вызовы (call_indirect) не поддерживаются в драйвере"
                 .into(),
@@ -533,6 +565,9 @@ fn map_err(e: reencode::Error<String>) -> String {
 struct Relocator<'a> {
     place: &'a Place,
     n_imports: u32,
+    window: u32,
+    /// Static offset of the memory access just re-encoded: `bodies` clamps the address.
+    pending: Option<u64>,
 }
 
 impl Reencode for Relocator<'_> {
@@ -574,17 +609,65 @@ impl Reencode for Relocator<'_> {
         if arg.target != wasmparser::MemArgTarget::Memory(0) {
             return Err(user_err("доступ к памяти не 0"));
         }
-        let offset = arg.offset + self.place.mem_base as u64;
-        if offset > u32::MAX as u64 {
-            return Err(user_err("смещение доступа к памяти выходит за 4 ГБ"));
-        }
+        self.pending = Some(arg.offset);
+        // An offset inside the window stays static (`bodies` clamps the address to
+        // `window - offset`); a bigger one is added to the address at run time.
+        let inside = if arg.offset <= u64::from(self.window) {
+            arg.offset
+        } else {
+            0
+        };
         Ok(wasm_encoder::MemArg {
-            offset,
+            offset: u64::from(self.place.mem_base) + inside,
             align: arg.align.into(),
             target: wasm_encoder::MemArgTarget::Memory(0),
             ordering: None,
         })
     }
+}
+
+/// The scratch local (1 `i32`, 2 `i64`, 3 `f32`; 0 is the address) that holds the value of a
+/// store while its address is clamped; `None` for a load.
+fn stored(ins: &wasm_encoder::Instruction<'_>) -> Option<usize> {
+    use wasm_encoder::Instruction as I;
+    match ins {
+        I::I32Store(_) | I::I32Store8(_) | I::I32Store16(_) => Some(1),
+        I::I64Store(_) | I::I64Store8(_) | I::I64Store16(_) | I::I64Store32(_) => Some(2),
+        I::F32Store(_) => Some(3),
+        _ => None,
+    }
+}
+
+fn is_load(op: &Operator<'_>) -> bool {
+    use Operator::*;
+    matches!(
+        op,
+        I32Load { .. }
+            | I64Load { .. }
+            | F32Load { .. }
+            | I32Load8S { .. }
+            | I32Load8U { .. }
+            | I32Load16S { .. }
+            | I32Load16U { .. }
+            | I64Load8S { .. }
+            | I64Load8U { .. }
+            | I64Load16S { .. }
+            | I64Load16U { .. }
+            | I64Load32S { .. }
+            | I64Load32U { .. }
+    )
+}
+
+/// `min(addr, limit)` (unsigned) for the address on the stack (`tee`) or in local `t`; the
+/// branchless `select` becomes one `minu` on Xtensa.
+pub(super) fn clamp(f: &mut Function, t: u32, limit: u32, tee: bool) {
+    use wasm_encoder::Instruction as I;
+    f.instruction(&if tee { I::LocalTee(t) } else { I::LocalGet(t) });
+    f.instruction(&I::I32Const(limit as i32));
+    f.instruction(&I::LocalGet(t));
+    f.instruction(&I::I32Const(limit as i32));
+    f.instruction(&I::I32LtU);
+    f.instruction(&I::Select);
 }
 
 /// `fuel -= 1; if fuel < 1 { fuel = yield() }`.
@@ -604,10 +687,10 @@ fn emit_fuel_check(f: &mut Function, global: u32, yield_fn: u32) {
 }
 
 impl Driver {
-    /// Calls of imports whose first argument is a constant: `(import index, constant)`. The
-    /// argument is found only in the plain form `i32.const N` (then single pushes for the other
-    /// arguments, if any) right before the `call`; any other code is skipped.
-    pub(super) fn const_first_args(&self) -> Vec<(usize, i32)> {
+    /// Calls of imports with their first argument: `(import index, Some(constant))`, `None`
+    /// when the block computes it. The constant is found only in the plain form `i32.const N`
+    /// (then single pushes for the other arguments, if any) right before the `call`.
+    pub(super) fn first_args(&self) -> Vec<(usize, Option<i32>)> {
         use Operator::{Call, GlobalGet, I32Const, I64Const, LocalGet};
         let mut found = Vec::new();
         for raw in &self.raw_bodies {
@@ -630,10 +713,13 @@ impl Driver {
                     continue;
                 };
                 let n = self.types[imp.ty as usize].0.len();
-                if n == 0 || at < n {
+                if n == 0 {
                     continue;
                 }
-                let args = &ops[at - n..at];
+                let Some(args) = at.checked_sub(n).map(|from| &ops[from..at]) else {
+                    found.push((*function_index as usize, None));
+                    continue;
+                };
                 let simple = |o: &Operator<'_>| {
                     matches!(
                         o,
@@ -644,24 +730,36 @@ impl Driver {
                             | GlobalGet { .. }
                     )
                 };
-                if let (I32Const { value }, true) = (&args[0], args[1..].iter().all(simple)) {
-                    found.push((*function_index as usize, *value));
-                }
+                let value = match (&args[0], args[1..].iter().all(simple)) {
+                    (I32Const { value }, true) => Some(*value),
+                    _ => None,
+                };
+                found.push((*function_index as usize, value));
             }
         }
         found
     }
 
-    /// Re-encoded bodies of the defined functions, in order.
+    /// Re-encoded bodies of the defined functions, in order. Every load and store gets its
+    /// address (plus the static offset) clamped to the window, `min(addr + offset, window)`, so a
+    /// block cannot reach the memory of other blocks of the sheet whatever address it computes.
+    /// (A mask needs a power-of-two window: twice the RAM for the usual 4 KB stack + data.)
     pub(super) fn bodies(&self, place: &Place) -> Result<Vec<Function>, String> {
+        use wasm_encoder::Instruction as I;
         if place.import_map.len() != self.imports.len() {
             return Err(
                 "block.wasm: размер import_map не совпадает с числом импортов драйвера".into(),
             );
         }
+        let window = self.window;
+        if u64::from(place.mem_base) + u64::from(window + SLACK) > u64::from(u32::MAX) {
+            return Err("block.wasm: окно памяти выходит за 4 ГБ".into());
+        }
         let mut rel = Relocator {
             place,
             n_imports: self.imports.len() as u32,
+            window,
+            pending: None,
         };
         let mut out = Vec::with_capacity(self.funcs.len());
         let own = self.raw_bodies.len() as u32;
@@ -669,25 +767,89 @@ impl Driver {
             let k = self.helpers.iter().position(|x| *x == h).unwrap_or(0) as u32;
             place.func_base + own + k
         };
-        for raw in &self.raw_bodies {
+        for (k, raw) in self.raw_bodies.iter().enumerate() {
             let body = FunctionBody::new(wasmparser::BinaryReader::new(raw, 0));
-            let mut f = rel
-                .new_function_with_parsed_locals(&body)
-                .map_err(map_err)?;
+            let mut next = self.types[self.funcs[k] as usize].0.len() as u32;
+            let mut locals = Vec::new();
+            for l in body.get_locals_reader().map_err(perr)? {
+                let (n, ty) = l.map_err(perr)?;
+                locals.push((n, val_type(ty)?));
+                next += n;
+            }
+            // Scratch locals, only those the body needs: the address of an access, the value
+            // of a store (`stored`: i32, i64, f32).
+            let mut used = [false; 4];
+            let mut reader = body.get_operators_reader().map_err(perr)?;
+            while !reader.eof() {
+                let op = reader.read().map_err(perr)?;
+                let value = match op {
+                    Operator::I32Store { .. }
+                    | Operator::I32Store8 { .. }
+                    | Operator::I32Store16 { .. } => Some(1),
+                    Operator::I64Store { .. }
+                    | Operator::I64Store8 { .. }
+                    | Operator::I64Store16 { .. }
+                    | Operator::I64Store32 { .. } => Some(2),
+                    Operator::F32Store { .. } => Some(3),
+                    _ => None,
+                };
+                if let Some(j) = value {
+                    used[j] = true;
+                }
+                used[0] |= value.is_some() || is_load(&op);
+            }
+            let mut scratch = [0u32; 4];
+            let tys = [ValType::I32, ValType::I32, ValType::I64, ValType::F32];
+            for (j, ty) in tys.into_iter().enumerate() {
+                if used[j] {
+                    scratch[j] = next;
+                    next += 1;
+                    locals.push((1, ty));
+                }
+            }
+            let mut f = Function::new(locals);
             let mut reader = body.get_operators_reader().map_err(perr)?;
             if let Some((g, y)) = place.fuel {
                 emit_fuel_check(&mut f, g, y);
             }
+            // The constant just pushed: a load right after it reads a known address.
+            let mut last_const = None;
             while !reader.eof() {
                 let ins = rel.parse_instruction(&mut reader).map_err(map_err)?;
-                let is_loop = matches!(ins, wasm_encoder::Instruction::Loop(_));
+                let is_loop = matches!(ins, I::Loop(_));
+                if let Some(offset) = rel.pending.take() {
+                    let value = stored(&ins).map(|j| scratch[j]);
+                    let inside = offset <= u64::from(window);
+                    let known = |c: i32| u64::from(c as u32) + offset <= u64::from(window);
+                    if value.is_none() && inside && last_const.is_some_and(known) {
+                        // A load of a constant address inside the window: nothing to check.
+                    } else {
+                        // address = min(address, window - offset), the offset stays static; a
+                        // bigger offset: min(address + offset, window) (wrapping add). The value
+                        // of a store waits in a scratch local meanwhile.
+                        if let Some(t) = value {
+                            f.instruction(&I::LocalSet(t));
+                        }
+                        let limit = if inside {
+                            window - offset as u32
+                        } else {
+                            f.instruction(&I::I32Const(offset as u32 as i32));
+                            f.instruction(&I::I32Add);
+                            window
+                        };
+                        clamp(&mut f, scratch[0], limit, true);
+                        if let Some(t) = value {
+                            f.instruction(&I::LocalGet(t));
+                        }
+                    }
+                }
+                last_const = match ins {
+                    I::I32Const(c) => Some(c),
+                    _ => None,
+                };
                 match ins {
-                    wasm_encoder::Instruction::MemoryCopy { .. } => {
-                        f.instruction(&wasm_encoder::Instruction::Call(helper(Helper::Copy)))
-                    }
-                    wasm_encoder::Instruction::MemoryFill(_) => {
-                        f.instruction(&wasm_encoder::Instruction::Call(helper(Helper::Fill)))
-                    }
+                    I::MemoryCopy { .. } => f.instruction(&I::Call(helper(Helper::Copy))),
+                    I::MemoryFill(_) => f.instruction(&I::Call(helper(Helper::Fill))),
                     ins => f.instruction(&ins),
                 };
                 if let (Some((g, y)), true) = (place.fuel, is_loop) {
@@ -697,16 +859,37 @@ impl Driver {
             out.push(f);
         }
         for &h in &self.helpers {
-            out.push(helper_body(h, place.mem_base));
+            out.push(helper_body(h, place.mem_base, window));
         }
         Ok(out)
     }
 }
 
-/// Body of a bulk memory helper: the addresses move into the window at `base`.
-fn helper_body(h: Helper, base: u32) -> Function {
+/// Body of a bulk memory helper: the addresses move into the window at `base`; a range that
+/// does not fit the window (checked without wrapping) is not touched.
+fn helper_body(h: Helper, base: u32, window: u32) -> Function {
     use wasm_encoder::Instruction as I;
     let mut f = Function::new([]);
+    // `addr > window | n > window - addr` for the address in local `a`.
+    let outside = |f: &mut Function, a: u32| {
+        f.instruction(&I::LocalGet(a));
+        f.instruction(&I::I32Const(window as i32));
+        f.instruction(&I::I32GtU);
+        f.instruction(&I::LocalGet(2));
+        f.instruction(&I::I32Const(window as i32));
+        f.instruction(&I::LocalGet(a));
+        f.instruction(&I::I32Sub);
+        f.instruction(&I::I32GtU);
+        f.instruction(&I::I32Or);
+    };
+    outside(&mut f, 0);
+    if h == Helper::Copy {
+        outside(&mut f, 1);
+        f.instruction(&I::I32Or);
+    }
+    f.instruction(&I::If(wasm_encoder::BlockType::Empty));
+    f.instruction(&I::Return);
+    f.instruction(&I::End);
     let moved = |f: &mut Function, n: u32| {
         f.instruction(&I::LocalGet(n));
         f.instruction(&I::I32Const(base as i32));
@@ -838,18 +1021,33 @@ mod tests {
         assert!(helper
             .iter()
             .any(|s| s.starts_with("GlobalGet { global_index: 30 }")));
-        assert!(helper
-            .iter()
-            .any(|s| s.contains("I32Load") && s.contains("offset: 4104")));
+        // The address is clamped to `window - offset` (2000 - 8), the static offset stays and
+        // moves by the window base. Local 1 (after the parameter) is the address.
+        let load = helper.iter().position(|s| s.contains("I32Load")).unwrap();
+        assert_eq!(
+            helper[load - 6..load],
+            [
+                "LocalTee { local_index: 1 }",
+                "I32Const { value: 1992 }",
+                "LocalGet { local_index: 1 }",
+                "I32Const { value: 1992 }",
+                "I32LtU",
+                "Select"
+            ]
+        );
+        assert!(helper[load].contains("offset: 4104"), "{helper:?}");
         let step = ops(&b[1]);
         assert!(step.contains(&"Call { function_index: 7 }".to_string()));
         assert!(step.contains(&"Call { function_index: 8 }".to_string()));
         assert!(step.contains(&"Call { function_index: 9 }".to_string()));
         assert!(step.contains(&"Call { function_index: 50 }".to_string()));
+        // A store keeps its value in a scratch local (1) while the address (0) is clamped.
         let init = ops(&b[2]);
-        assert!(init
-            .iter()
-            .any(|s| s.contains("I32Store") && s.contains("offset: 4100")));
+        let store = init.iter().position(|s| s.contains("I32Store")).unwrap();
+        assert_eq!(init[store - 8], "LocalSet { local_index: 1 }");
+        assert_eq!(init[store - 7], "LocalTee { local_index: 0 }");
+        assert_eq!(init[store - 1], "LocalGet { local_index: 1 }");
+        assert!(init[store].contains("offset: 4100"), "{init:?}");
     }
 
     #[test]
@@ -1028,6 +1226,77 @@ mod tests {
             copy.contains("MemoryCopy")
                 && copy.contains(&format!("I32Const {{ value: {} }}", p.mem_base)),
             "{copy}"
+        );
+    }
+
+    #[test]
+    fn addresses_are_clamped_to_the_window() {
+        let wasm = wat::parse_str(
+            r#"(module (memory 1) (global i32 (i32.const 64)) (export "__heap_base" (global 0))
+               (func $f (param i32)
+                 (drop (i32.load offset=8 (i32.const 16)))
+                 (drop (i32.load offset=100000 (local.get 0))))
+               (export "step" (func $f)))"#,
+        )
+        .unwrap();
+        let d = parse(&wasm).unwrap();
+        let mut p = place();
+        p.import_map = vec![];
+        let v = ops(&d.bodies(&p).unwrap()[0]);
+        let loads: Vec<usize> = (0..v.len()).filter(|&i| v[i].contains("I32Load")).collect();
+        // A constant address inside the window: no check.
+        assert_eq!(v[loads[0] - 1], "I32Const { value: 16 }");
+        assert!(v[loads[0]].contains("offset: 4104"), "{v:?}");
+        // An offset past the window is added at run time, the sum clamped to the window.
+        assert_eq!(
+            v[loads[1] - 8..=loads[1] - 6],
+            [
+                "I32Const { value: 100000 }",
+                "I32Add",
+                "LocalTee { local_index: 1 }"
+            ]
+        );
+        assert_eq!(v[loads[1] - 5], "I32Const { value: 64 }");
+        assert!(v[loads[1]].contains("offset: 4096"), "{v:?}");
+    }
+
+    #[test]
+    fn f64_block_type_is_refused() {
+        let e = err_of(
+            r#"(module (func $f (param i32) (drop (block (result f64) (unreachable))))
+               (export "step" (func $f)))"#,
+        );
+        assert!(e.contains(OLD_F64), "{e}");
+    }
+
+    #[test]
+    fn a_huge_file_is_refused_before_parsing() {
+        let e = match parse(&vec![0u8; MAX_BLOCK_WASM + 1]) {
+            Ok(_) => panic!("expected error"),
+            Err(e) => e,
+        };
+        assert!(e.contains("1 МБ"), "{e}");
+    }
+
+    #[test]
+    fn a_stack_pointer_past_the_window_is_refused() {
+        let e = err_of(
+            r#"(module (memory 1) (global (mut i32) (i32.const 70000))
+               (global $hb i32 (i32.const 4096)) (export "__heap_base" (global $hb))
+               (func $f (param i32)) (export "step" (func $f)))"#,
+        );
+        assert!(e.contains("стек"), "{e}");
+    }
+
+    #[test]
+    fn copy_out_of_the_window_is_checked() {
+        let f = helper_body(Helper::Copy, 4096, 256);
+        let v = ops(&f).join(" ");
+        // Both ranges are checked before the copy, with `span - addr` (no wrap).
+        assert_eq!(v.matches("I32Sub").count(), 2, "{v}");
+        assert!(
+            v.find("Return").unwrap() < v.find("MemoryCopy").unwrap(),
+            "{v}"
         );
     }
 

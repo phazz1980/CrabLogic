@@ -134,6 +134,9 @@ pub trait Devices {
 
     /// Time passes before a step of `dt_ms` milliseconds.
     fn tick(&mut self, _dt_ms: u32) {}
+
+    /// The module's step failed: outputs it drives outside the leases go safe.
+    fn fault(&mut self) {}
 }
 
 /// A 0/1 output that changed, for the debugger's timeline.

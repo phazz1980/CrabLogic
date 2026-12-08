@@ -15,9 +15,6 @@
 //!   the journal. The module treats its value as saved all the same, so the flash keeps the older
 //!   value until the variable changes again; at the write rate of the modules (a value is saved
 //!   after it settled, at most once per period) a table of this size is not reached.
-//! - A failed `nvs_set_*` or `nvs_commit` (NVS full: keys are hashes of names and old ones are never
-//!   erased) is counted in `FAILED` and reported to the journal; the entry still leaves the table,
-//!   so the flash keeps the older value.
 //! - The thread starts with the first successful open of the namespace (a module start). If it
 //!   cannot start (no memory), writes fall back to the old synchronous way: data over speed.
 
@@ -52,8 +49,17 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static TASK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
 /// Writes that found the table full since the thread last told the journal.
 static DROPPED: AtomicU32 = AtomicU32::new(0);
-/// Flash writes (`nvs_set_*` or `nvs_commit`) that failed since the thread last told the journal.
+/// Failed `nvs_set_*`/`nvs_commit` since the thread last told the journal, and the last code.
 static FAILED: AtomicU32 = AtomicU32::new(0);
+static LAST_ERR: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+
+/// Counts a failed NVS call (the entry is dropped from the queue all the same).
+fn note_err(err: sys::esp_err_t) {
+    if err != sys::ESP_OK {
+        LAST_ERR.store(err, Ordering::Relaxed);
+        FAILED.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone, Copy)]
 struct IntEntry {
@@ -291,15 +297,14 @@ fn flush_int(h: sys::nvs_handle_t, k: i32, value: u32) {
     let found = unsafe { sys::nvs_get_u32(h, name.as_ptr().cast(), &mut stored) } == 0;
     if !found || stored != value {
         // SAFETY: as above.
-        let ok = unsafe {
+        unsafe {
             let set = sys::nvs_set_u32(h, name.as_ptr().cast(), value);
-            if set == sys::ESP_OK {
-                count_write();
-            }
-            set == sys::ESP_OK && sys::nvs_commit(h) == sys::ESP_OK
-        };
-        if !ok {
-            FAILED.fetch_add(1, Ordering::Relaxed);
+            count_write();
+            note_err(if set == sys::ESP_OK {
+                sys::nvs_commit(h)
+            } else {
+                set
+            });
         }
     }
 }
@@ -323,15 +328,14 @@ fn flush_text(h: sys::nvs_handle_t, k: i32, now: &[u8]) {
         return;
     }
     // SAFETY: a valid handle and key; the data lives through the call.
-    let ok = unsafe {
+    unsafe {
         let set = sys::nvs_set_blob(h, name.as_ptr().cast(), now.as_ptr().cast(), now.len());
-        if set == sys::ESP_OK {
-            count_write();
-        }
-        set == sys::ESP_OK && sys::nvs_commit(h) == sys::ESP_OK
-    };
-    if !ok {
-        FAILED.fetch_add(1, Ordering::Relaxed);
+        count_write();
+        note_err(if set == sys::ESP_OK {
+            sys::nvs_commit(h)
+        } else {
+            set
+        });
     }
 }
 
@@ -371,7 +375,10 @@ fn run() {
                 if failed > 0 {
                     super::notes::push(
                         "retain",
-                        format!("запись retain во флеш не удалась: {failed} (NVS заполнен?)"),
+                        format!(
+                            "запись во флеш не удалась: {failed}, код {} (NVS заполнен?)",
+                            LAST_ERR.load(Ordering::Relaxed)
+                        ),
                     );
                 }
                 // A put after `next_job` found nothing sets the bit, so this returns at once.
