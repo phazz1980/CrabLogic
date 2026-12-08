@@ -61,7 +61,7 @@ fn random_sheet(rng: &mut Lcg, size: i32) -> World {
                 (q.x - (r.x + r.w))
                     .max(r.x - (q.x + q.w))
                     .max((q.y - (r.y + r.h)).max(r.y - (q.y + q.h)))
-                    >= 20
+                    >= 30
             });
             if clear {
                 blocks.push(b);

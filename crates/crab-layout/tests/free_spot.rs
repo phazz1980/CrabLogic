@@ -28,7 +28,7 @@ fn a_free_place_is_kept() {
 #[test]
 fn a_block_too_close_moves_just_enough() {
     let w = world(vec![boxed("a", 0, 0), boxed("b", 70, 0)]);
-    assert_eq!(free_spot(&w, "b", (70, 0)), (80, 0));
+    assert_eq!(free_spot(&w, "b", (70, 0)), (90, 0));
 }
 
 #[test]

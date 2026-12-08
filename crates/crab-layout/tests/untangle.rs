@@ -56,7 +56,7 @@ fn overlapping_blocks_move_apart_a_little() {
         blocks: vec![boxed("a", 0, 0), boxed("b", 30, 0)],
         nets: Vec::new(),
     };
-    assert_eq!(untangle(&w), [("b".to_string(), (80, 0))]);
+    assert_eq!(untangle(&w), [("b".to_string(), (90, 0))]);
 }
 
 #[test]

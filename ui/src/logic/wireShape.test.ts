@@ -48,3 +48,20 @@ describe("wireShape", () => {
     expect(shape.path).not.toBe(wireShape({ x: 0, y: 0 }, { x: 100, y: 0 }).path);
   });
 });
+
+describe("a routed wire", () => {
+  const laid: [number, number][] = [[0, 0], [20, 0], [20, 60], [90, 60], [90, 20], [110, 20]];
+
+  it("is drawn corner by corner and ends at the handles", () => {
+    const s = wireShape({ x: 5, y: 0 }, { x: 105, y: 20 }, undefined, undefined, laid);
+    expect(s.path?.startsWith("M5,0")).toBe(true);
+    expect(s.path?.endsWith("L105,20")).toBe(true);
+    expect(s.horizontal).toEqual({ x: 55, y: 60 });
+    expect(s.junction).toBeUndefined();
+  });
+
+  it("is dropped while a block is dragged off it, and under a hand-set bend", () => {
+    expect(wireShape({ x: 5, y: 0 }, { x: 200, y: 90 }, undefined, undefined, laid).path).toBeUndefined();
+    expect(wireShape({ x: 5, y: 0 }, { x: 105, y: 20 }, 50, undefined, laid).path).toBeUndefined();
+  });
+});

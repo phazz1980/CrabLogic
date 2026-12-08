@@ -24,6 +24,8 @@ export interface WireShape {
   vertical: Pt | null;
   /** Handle of the horizontal segment. */
   horizontal: Pt;
+  /** Where this wire leaves the trunk of its signal: a dot. */
+  junction?: Pt;
 }
 
 /**
@@ -34,8 +36,12 @@ export interface WireShape {
  * A forward link with `bendY` gets its own path: stub, vertical at `bend`, horizontal at `bendY`,
  * vertical at the target's stub, stub into the target. Other links keep React Flow's smooth step path.
  */
-export function wireShape(src: Pt, dst: Pt, bend?: number, bendY?: number): WireShape {
+export function wireShape(src: Pt, dst: Pt, bend?: number, bendY?: number, laid?: [number, number][]): WireShape {
   const forward = dst.x > src.x + 2 * GRID;
+  if (laid && bend === undefined && bendY === undefined) {
+    const routed = routedShape(src, dst, forward, laid);
+    if (routed) return routed;
+  }
   if (!forward) {
     const y = bendY ?? (src.y + dst.y) / 2;
     return {
@@ -72,6 +78,36 @@ export function wireShape(src: Pt, dst: Pt, bend?: number, bendY?: number): Wire
     path: roundedPath(points, EDGE_RADIUS),
     vertical: { x: vx, y: (src.y + bendY) / 2 },
     horizontal: { x: (vx + r) / 2, y: bendY },
+  };
+}
+
+/** A handle sits a little outside the port of its block, which is where the router ends a wire. */
+const atPort = (p: Pt, port: Pt) => Math.abs(p.x - port.x) <= 12 && Math.abs(p.y - port.y) <= 2;
+
+/**
+ * The wire `crab-layout` laid around the blocks; `null` while its ends are off the ports (a block
+ * being dragged: the router runs again on the drop).
+ */
+function routedShape(src: Pt, dst: Pt, forward: boolean, laid: [number, number][]): WireShape | null {
+  const points = laid.map(([x, y]) => ({ x, y }));
+  const last = points.length - 1;
+  if (last < 1 || !atPort(points[last], dst)) return null;
+  const fromSource = atPort(points[0], src);
+  // A wire from the trunk starts between the ports' own wires, never at another output.
+  points[last] = { x: dst.x, y: points[last].y };
+  if (fromSource) points[0] = { x: src.x, y: points[0].y };
+  const middles = points.slice(1).map((b, i) => {
+    const a = points[i];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, len: Math.abs(b.x - a.x), up: a.x === b.x };
+  });
+  const longest = middles.reduce((best, m) => (!m.up && m.len > best.len ? m : best), middles[0]);
+  const turn = middles.find((m) => m.up);
+  return {
+    forward,
+    path: roundedPath(points, EDGE_RADIUS),
+    vertical: forward && turn ? { x: turn.x, y: turn.y } : null,
+    horizontal: { x: longest.x, y: longest.y },
+    junction: fromSource ? undefined : points[0],
   };
 }
 

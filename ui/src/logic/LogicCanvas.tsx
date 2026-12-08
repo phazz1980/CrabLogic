@@ -117,6 +117,13 @@ function buildNodes(view: LogicView, sheet: number, selected: Set<string>): Bloc
 function buildEdges(view: LogicView, sheet: number, selected: Set<string>): Edge[] {
   const onSheet = new Set(view.blocks.filter((b) => b.sheet === sheet).map((b) => b.id));
   const edges: Edge[] = [];
+  // A signal with a hand-set segment keeps the plain paths: its routed branches hang on one trunk.
+  const byHand = new Set(view.links.filter((l) => l.bend != null || l.bend_y != null).map((l) => l.from));
+  const laid = new Map(
+    (view.routes ?? [])
+      .filter((r) => r.sheet === sheet && !byHand.has(r.from))
+      .flatMap((r) => r.branches.map((b) => [b.to, b.points] as const)),
+  );
   for (const link of view.links) {
     const [fromBlock, fromPort] = splitRef(link.from);
     const [toBlock, toPort] = splitRef(link.to);
@@ -129,7 +136,7 @@ function buildEdges(view: LogicView, sheet: number, selected: Set<string>): Edge
       target: toBlock,
       targetHandle: inHandle(toPort),
       type: "sim",
-      data: { source: link.from, bend: link.bend, bendY: link.bend_y },
+      data: { source: link.from, bend: link.bend, bendY: link.bend_y, laid: laid.get(link.to) },
       selected: selected.has(link.to),
       style: { stroke: linkColor(link.ty), strokeWidth: 1.5 },
     } as Edge);

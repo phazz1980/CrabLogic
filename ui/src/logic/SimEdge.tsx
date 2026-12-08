@@ -21,6 +21,8 @@ export interface SimEdgeData extends Record<string, unknown> {
   bend?: number;
   /** Hand-set y of the horizontal segment, sheet px. */
   bendY?: number;
+  /** The wire laid around the blocks, sheet px; used while no segment is set by hand. */
+  laid?: [number, number][];
   /** The source output, `"block.port"`: its simulation value sets the look of the link. */
   source: string;
 }
@@ -70,6 +72,7 @@ export function SimEdge({
     { x: targetX, y: targetY },
     dragX ?? data?.bend,
     dragY ?? data?.bendY,
+    data?.laid,
   );
   const path =
     shape.path ??
@@ -140,6 +143,9 @@ export function SimEdge({
         className={look.flow ? "sim-edge-flow" : undefined}
         style={{ ...style, strokeWidth: look.width, opacity: look.opacity }}
       />
+      {shape.junction && (
+        <circle cx={shape.junction.x} cy={shape.junction.y} r={3} fill={String(style?.stroke ?? "currentColor")} />
+      )}
       {showHandles && (
         <EdgeLabelRenderer>
           {shape.vertical && (

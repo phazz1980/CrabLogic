@@ -22,7 +22,7 @@ pub use world::{world, BoxItem, Net, PortPin, Rect, Sink, World, SHEET_STRIDE};
 /// Grid of the sheets, px.
 pub const GRID: i32 = 10;
 /// Least gap between two blocks, px.
-pub const CLEAR_BLOCK: i32 = 20;
+pub const CLEAR_BLOCK: i32 = 30;
 /// Least gap between a wire and a block it does not enter, px.
 pub const CLEAR_WIRE: i32 = 10;
 /// Least gap between parallel wires of different signals, px.

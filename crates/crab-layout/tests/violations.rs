@@ -65,13 +65,13 @@ fn empty_sheet_has_no_violations() {
 }
 
 #[test]
-fn blocks_19_apart_break_the_rule_20_do_not() {
-    let near = world(vec![boxed("a", 0, 0, 60, 60), boxed("b", 79, 0, 60, 60)]);
+fn blocks_29_apart_break_the_rule_30_do_not() {
+    let near = world(vec![boxed("a", 0, 0, 60, 60), boxed("b", 89, 0, 60, 60)]);
     assert_eq!(
         kinds(&near, &Routes::default()),
         [ViolationKind::BlockBlock]
     );
-    let ok = world(vec![boxed("a", 0, 0, 60, 60), boxed("b", 80, 0, 60, 60)]);
+    let ok = world(vec![boxed("a", 0, 0, 60, 60), boxed("b", 90, 0, 60, 60)]);
     assert!(kinds(&ok, &Routes::default()).is_empty());
 }
 
