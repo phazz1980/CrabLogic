@@ -82,6 +82,21 @@ fn every_library_block_builds_a_module() {
 /// the layout sorted by `layer` (a shape lies under the rest by default, equal layers keep the
 /// order of the project).
 #[test]
+fn linked_web_switch_builds_a_valid_module() {
+    let lib = library();
+    let mut project = Project::load(repo("examples/web_wasm")).unwrap();
+    project.logic.links.push(crab_core::Link {
+        from: crab_core::PortRef::new("btn", "out"),
+        to: crab_core::PortRef::new("sw", "in"),
+    });
+    let project = crab_codegen::prepare(&project, &lib);
+    let program = Program::build(&project, &lib).unwrap();
+    for sheet in program.sheets() {
+        wasmparser::validate(&program.wasm_module(sheet).unwrap().wasm).unwrap();
+    }
+}
+
+#[test]
 fn web_layout_follows_the_layers() {
     let lib = library();
     let mut project = Project::load(repo("examples/web_wasm")).unwrap();

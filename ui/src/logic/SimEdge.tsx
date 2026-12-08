@@ -63,7 +63,11 @@ export function SimEdge({
   }, [data]);
   // A link running forward has a vertical segment to drag; a link running back keeps its own route.
   const forward = targetX > sourceX + 2 * GRID;
-  const bend = drag ?? data?.bend;
+  const clamp = (x: number) =>
+    Math.min(Math.max(x, sourceX + GRID), targetX - GRID);
+  // A saved bend can end up outside the link once a block is moved.
+  const saved = drag ?? data?.bend;
+  const bend = saved === undefined ? undefined : clamp(saved);
   const value = useSimValue(data?.source ?? "");
   const hz = useSimHz(data?.source ?? "");
   const [path, labelX, labelY] = getSmoothStepPath({
@@ -78,8 +82,6 @@ export function SimEdge({
     centerX: forward ? bend : undefined,
   });
   const look = simEdgeLook(value === undefined ? undefined : { value, hz });
-  const clamp = (x: number) =>
-    Math.min(Math.max(x, sourceX + GRID), targetX - GRID);
   const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);

@@ -161,6 +161,8 @@ export default function App() {
   const [message, setMessage] = useState<StatusMessage | null>(null);
   const [openDialogVisible, setOpenDialogVisible] = useState(false);
   const [newProjectVisible, setNewProjectVisible] = useState(false);
+  /** Example picked in the «Примеры» menu for the «Новый проект» dialog, or null. */
+  const [newProjectExample, setNewProjectExample] = useState<string | null>(null);
   /** The password asked for the board copy (`error`: the refused try), or null when the dialog is closed. */
   const [passwordAsk, setPasswordAsk] = useState<{ error: string } | null>(null);
   /** Resolves the pending password question: the typed password, or null when cancelled. */
@@ -684,10 +686,11 @@ export default function App() {
   );
 
   /** Opens the «Новый проект» dialog; unsaved changes are asked about first, as for opening. */
-  const requestNewProject = useCallback(() => {
+  const requestNewProject = useCallback((example?: string) => {
     if (status?.dirty && !window.confirm("Есть несохранённые изменения. Создать новый проект?")) {
       return;
     }
+    setNewProjectExample(example ?? null);
     setNewProjectVisible(true);
   }, [status?.dirty]);
 
@@ -973,7 +976,11 @@ export default function App() {
       )}
 
       {newProjectVisible && (
-        <NewProjectDialog onClose={() => setNewProjectVisible(false)} onCreated={onProjectCreated} />
+        <NewProjectDialog
+          onClose={() => setNewProjectVisible(false)}
+          onCreated={onProjectCreated}
+          initialExample={newProjectExample ?? undefined}
+        />
       )}
       {helpPage !== null && <HelpDialog page={helpPage} onClose={() => setHelpPage(null)} />}
       <TelemetryConsentDialog />

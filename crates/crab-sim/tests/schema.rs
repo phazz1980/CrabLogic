@@ -308,13 +308,17 @@ to = "pub.value"
     assert_eq!(s.output("sl", "out"), Some(40.0));
     s.step(10).unwrap();
     assert_eq!(s.input("led", "in"), Some(1.0));
-    assert!(on(&s, "held", "out"), "a linked input holds the switch");
-    s.set_output("held", "out", 0.0);
+    assert!(!on(&s, "held", "out"), "an input high at start is no pulse");
+    s.set_output("sw", "out", 0.0);
     s.step(10).unwrap();
-    assert!(
-        on(&s, "held", "out"),
-        "the page cannot change a held switch"
-    );
+    s.set_output("sw", "out", 1.0);
+    s.step(10).unwrap();
+    assert!(on(&s, "held", "out"), "a rising edge flips the switch");
+    s.step(10).unwrap();
+    assert!(on(&s, "held", "out"), "a level does not flip it again");
+    assert!(s.set_output("held", "out", 0.0), "the page still works");
+    s.step(10).unwrap();
+    assert!(!on(&s, "held", "out"));
     assert_eq!(
         s.output("lvl", "out"),
         Some(40.0),

@@ -341,10 +341,10 @@ fn screen_widget_rename_and_delete_follow_web_widgets() {
     // Renaming the widget keeps its link.
     p.rename_block("temp", "t_air").unwrap();
     assert!(p.logic.links.iter().any(|l| l.to.block == "t_air"));
-    // Deleting the widget leaves its link for the check to report.
+    // Deleting the widget takes its link: sheets would not draw it.
     p.remove_block("t_air").unwrap();
     assert!(p.logic.block("t_air").is_none());
-    assert!(p.logic.links.iter().any(|l| l.to.block == "t_air"));
+    assert!(!p.logic.links.iter().any(|l| l.to.block == "t_air"));
 }
 
 #[test]

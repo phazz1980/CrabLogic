@@ -556,16 +556,14 @@ impl Project {
     }
 
     fn remove_one(&mut self, index: usize, id: &str) -> Result<(), EditError> {
-        // A deleted web widget leaves its links: the check reports them instead of the
-        // sheet being edited behind the author's back.
-        let widget = crate::project::is_widget_kind(&self.logic.blocks[index].kind)
-            && self.logic.blocks[index].tag.is_none();
         self.logic.blocks.remove(index);
-        if !widget {
-            self.logic
-                .links
-                .retain(|l| l.from.block != id && l.to.block != id);
-        }
+        // Dangling ends go too, not only `id`: sheets never draw them, so the author could
+        // not delete the links that older versions left behind a removed widget.
+        let blocks = &self.logic.blocks;
+        let exists = |id: &str| blocks.iter().any(|b| b.id == id);
+        self.logic
+            .links
+            .retain(|l| exists(&l.from.block) && exists(&l.to.block));
         self.logic.order.retain(|o| o.after != id && o.before != id);
         self.layout.blocks.remove(id);
         let prefix = format!("{id}.");
@@ -1437,6 +1435,20 @@ mod tests {
         x: 0,
         y: 0,
     };
+
+    #[test]
+    fn removing_a_widget_leaves_no_dangling_links() {
+        let mut p = project();
+        p.logic = toml::from_str(
+            "[[block]]\nid = \"a\"\ntype = \"src\"\n\
+             [[block]]\nid = \"led\"\ntype = \"web_led\"\n\
+             [[link]]\nfrom = \"a.out\"\nto = \"led.in\"\n\
+             [[link]]\nfrom = \"gone.out\"\nto = \"a.in\"\n",
+        )
+        .unwrap();
+        p.remove_block("led").unwrap();
+        assert!(p.logic.links.is_empty());
+    }
 
     #[test]
     fn removing_a_display_takes_its_widgets_and_menus() {

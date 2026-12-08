@@ -431,13 +431,42 @@ impl Emitter<'_, '_> {
     /// Writes the linked input `in` into the widget. With `on_change` only when the input
     /// differs from the last step (and on the first step), so a value set on the page stays
     /// until the input changes; otherwise every step, and the input always wins.
-    fn web_hold(&mut self, inst: &Instance, idx: i32, on_change: bool) {
-        // An unlinked optional input reads zero: it must not hold the control.
-        let held = inst.inputs.get("in").is_some_and(|i| {
+    /// An unlinked optional input reads zero: it must not drive the control.
+    fn web_driven(inst: &Instance) -> bool {
+        inst.inputs.get("in").is_some_and(|i| {
             !matches!(i.source, crate::program::Source::Default(_))
                 || inst.block.consts.contains_key("in")
-        });
-        if !held {
+        })
+    }
+
+    /// Flips the switch on every rising edge of its input.
+    fn web_toggle(&mut self, inst: &Instance, idx: i32) {
+        if !Self::web_driven(inst) {
+            return;
+        }
+        // True at start: an input already high at power-on is not a pulse.
+        let last = self.global(Ty::I, &ParamValue::Bool(true));
+        self.input_as(inst, 0, Ty::I);
+        self.op(I::GlobalGet(last));
+        self.op(I::I32Eqz);
+        self.op(I::I32And);
+        self.op(I::If(BlockType::Empty));
+        let x = self.tmp_f();
+        self.net_call4(21, [A::C(idx), A::C(0), A::C(0), A::C(0)]);
+        self.op(I::F32ReinterpretI32);
+        self.c_f(0.0);
+        self.op(I::F32Eq);
+        self.op(I::F32ConvertI32U);
+        self.op(I::LocalSet(x));
+        self.net_call4(19, [A::C(idx), A::F(x), A::C(0), A::C(0)]);
+        self.op(I::Drop);
+        self.op(I::End);
+        self.input_as(inst, 0, Ty::I);
+        self.op(I::GlobalSet(last));
+    }
+
+    fn web_hold(&mut self, inst: &Instance, idx: i32, on_change: bool) {
+        if !Self::web_driven(inst) {
             return;
         }
         let x = self.tmp_f();
@@ -522,7 +551,12 @@ impl Emitter<'_, '_> {
                 self.op(I::Drop);
             }
             "web_button" | "web_switch" => {
-                self.web_hold(inst, idx, false);
+                // A writable switch takes its input as pulses; a read-only one shows its level.
+                if kind == "web_switch" && inst.outputs.contains_key("out") {
+                    self.web_toggle(inst, idx);
+                } else {
+                    self.web_hold(inst, idx, false);
+                }
                 self.net_call4(21, [A::C(idx), A::C(0), A::C(0), A::C(0)]);
                 self.op(I::F32ReinterpretI32);
                 self.c_f(0.0);

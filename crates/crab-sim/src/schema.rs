@@ -224,10 +224,6 @@ impl Node {
     }
 
     fn computed(&self) -> Computed {
-        // A held slider or number input can still be set by hand until its input changes.
-        if is_held_control(self) && self.def.info.kind == "web_switch" {
-            return Computed::Builtin;
-        }
         if self.module.is_some() {
             Computed::Module
         } else if self.behavior.is_some() && reads_bench(&self.def.info.kind) {
@@ -773,16 +769,24 @@ impl Simulation {
             for &(p, input) in &node.param_inputs {
                 node.params[p] = node.inputs[input];
             }
-            // A linked input holds a web switch: the page cannot change it meanwhile. A
-            // slider or number input takes the input only when it changes, so a value set
-            // on the page stays until then (as `web_hold` on the board).
-            let switch = node.def.info.kind == "web_switch";
-            if is_held_control(node) && (switch || node.inputs[0] != node.held_last) {
+            // A linked input flips a web switch on its rising edge (`web_toggle` on the
+            // board). A slider or number input takes the input only when it changes, so a
+            // value set on the page stays until then (as `web_hold`).
+            if is_held_control(node) {
                 let v = node.inputs[0];
-                node.held_last = v;
-                for (k, out) in node.outputs.iter_mut().enumerate() {
-                    *out = node.types.quantize(k, v);
+                if node.def.info.kind == "web_switch" {
+                    // `held_last` starts as NaN: an input high at start is not a pulse.
+                    if v != 0.0 && node.held_last == 0.0 {
+                        for out in &mut node.outputs {
+                            *out = f64::from(*out == 0.0);
+                        }
+                    }
+                } else if v != node.held_last {
+                    for (k, out) in node.outputs.iter_mut().enumerate() {
+                        *out = node.types.quantize(k, v);
+                    }
                 }
+                node.held_last = v;
             }
             if let Some(var) = &node.var {
                 let text = self.var_texts.contains_key(var);

@@ -40,7 +40,7 @@ interface BurgerMenuProps {
   debugMode: boolean;
   selectedPort: string | null;
   theme: ThemeControls;
-  onNew: () => void;
+  onNew: (example?: string) => void;
   onOpen: () => void;
   onOpenExample?: (id: string) => void;
   onSave: () => void;
@@ -215,7 +215,7 @@ function BurgerMenu({
               <MenuAction
                 key={ex.id}
                 label={ex.name}
-                onClick={() => pick(() => (demoMode && onOpenExample ? onOpenExample(ex.id) : onNew()))}
+                onClick={() => pick(() => (demoMode && onOpenExample ? onOpenExample(ex.id) : onNew(ex.id)))}
               />
             ))}
           </div>
@@ -411,7 +411,7 @@ export interface AppBarProps {
   port: string;
   onPortChange: (port: string) => void;
   theme: ThemeControls;
-  onNew: () => void;
+  onNew: (example?: string) => void;
   onOpen: () => void;
   onOpenExample?: (id: string) => void;
   onSave: () => void;

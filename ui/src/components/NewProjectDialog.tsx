@@ -31,6 +31,8 @@ export interface NewProjectDialogProps {
   onClose: () => void;
   /** The project was created or an existing one opened; its status is the result. */
   onCreated: (status: Status) => void;
+  /** Example id to start from (the «Примеры» menu); the form opens on «Пример» with it chosen. */
+  initialExample?: string;
 }
 
 /** A labelled field: the label above, the control below, optional note under it. */
@@ -77,7 +79,7 @@ function Segmented<T extends string>({
 }
 
 /** «Новый проект»: name, controller or board, start (empty or example), link and folder. */
-export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) {
+export function NewProjectDialog({ onClose, onCreated, initialExample }: NewProjectDialogProps) {
   const [options, setOptions] = useState<NewProjectOptions | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [form, setForm] = useState<NewProjectForm | null>(null);
@@ -93,7 +95,8 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
       .then((o) => {
         if (!alive) return;
         setOptions(o);
-        setForm(initialForm(o));
+        const first = initialForm(o);
+        setForm(initialExample ? { ...first, start: "example", example: initialExample } : first);
       })
       .catch((e: unknown) => {
         if (alive) setLoadError(errorText(e));
@@ -101,7 +104,7 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
     return () => {
       alive = false;
     };
-  }, []);
+  }, [initialExample]);
 
   const update = (patch: Partial<NewProjectForm>) => setForm((f) => (f ? { ...f, ...patch } : f));
 
