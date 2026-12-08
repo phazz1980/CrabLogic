@@ -84,4 +84,10 @@ assert.deepEqual(await hook(press(9)), ["getChatMember", "editMessageText", "ans
 const anon = { chat, message_id: 6, from: { id: 1, is_bot: true }, sender_chat: chat, text };
 assert.deepEqual(await hook({ message: anon }), ["sendMessage"]);
 assert.deepEqual(await hook({ message: { ...anon, sender_chat: undefined } }), []);
+// /del: group admins only.
+const del = (from) => ({ message: { chat, message_id: 8, from: { id: from }, text: "/del #5" } });
+assert.deepEqual(await hook(del(8)), ["getChatMember", "sendMessage"]);
+assert.match(sent[1][1].text, /администратор/);
+assert.deepEqual(await hook(del(9)), ["getChatMember", "sendMessage"]);
+assert.match(sent[1][1].text, /^Удалено/);
 console.log("ok");

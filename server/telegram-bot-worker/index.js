@@ -432,6 +432,28 @@ async function handleUpdate(env, update) {
       return;
     }
 
+    if (cmd === "del" || cmd === "delete") {
+      if (!staffOk) return;
+      // An anonymous admin posts on behalf of the group itself.
+      const allowed =
+        m.sender_chat?.id === chatId ||
+        (userId !== null && (admins.has(userId) || (await isChatAdmin(env, chatId, userId))));
+      if (!allowed) {
+        await replyText(env, chatId, "Команда доступна только администраторам.", m.message_id);
+        return;
+      }
+      const idNum = Number(argStr.replace(/^#/, ""));
+      if (!Number.isInteger(idNum) || idNum <= 0) {
+        await replyText(env, chatId, `Использование: /${cmd} номер`, m.message_id);
+        return;
+      }
+      const item = await env.DB.prepare("SELECT id, kind, text FROM items WHERE id=?").bind(idNum).first();
+      if (item) await env.DB.prepare("DELETE FROM items WHERE id=?").bind(idNum).run();
+      // The reply keeps the text, so a wrong number can be re-added by hand.
+      await replyText(env, chatId, item ? `Удалено ${summaryLine(item)}` : "Нет такой записи.", m.message_id);
+      return;
+    }
+
     if (cmd === "work" || cmd === "done") {
       if (!staffOk) return;
       if (admins.size === 0) {
