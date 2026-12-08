@@ -18,6 +18,8 @@
 
 `/del номер` (или `/delete`) в группе — удалить запись насовсем; только администраторы.
 
+Команда без номера или текста (`/del`, `/work`, `/done`, `/bug`, `/wish`) переспрашивает; ответьте на вопрос бота. Список выполненных — `/completed`.
+
 ## Секреты (Cloudflare Workers Secrets)
 - `TELEGRAM_BOT_TOKEN` — токен бота
 - `WEBHOOK_SECRET` — секрет для заголовка `X-Telegram-Bot-Api-Secret-Token`

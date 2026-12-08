@@ -108,4 +108,16 @@ globalThis.fetch = async (url, init) => {
   return new Response(JSON.stringify({ result: { status: "left" } }));
 };
 assert.deepEqual(await hook(dm(12)), ["getChatMember"]);
+// A bare command asks for its argument, and the reply completes it.
+globalThis.fetch = status;
+const say = (text, reply) => ({ message: { chat, message_id: 12, from: { id: 9 }, text, reply_to_message: reply } });
+assert.deepEqual(await hook(say("/del")), ["getChatMember", "sendMessage"]);
+assert.equal(sent[1][1].reply_markup.force_reply, true);
+const question = { message_id: 13, from: { is_bot: true }, text: sent[1][1].text };
+assert.deepEqual(await hook(say("5", question)), ["getChatMember", "sendMessage"]);
+assert.match(sent[1][1].text, /^Удалено/);
+created = 0;
+assert.deepEqual(await hook(say("/bug")), ["sendMessage"]);
+await hook(say("не сохраняется", { ...question, text: sent[0][1].text }));
+assert.equal(sent[0][1].text, "Такая запись уже есть.");
 console.log("ok");

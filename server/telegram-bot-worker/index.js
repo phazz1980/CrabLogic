@@ -358,6 +358,18 @@ async function handleButton(env, q) {
   return answer();
 }
 
+// A command without its argument asks for it; the reply to that question completes the command.
+const ASKED = /^Напишите (?:номер|текст) для \/(del|delete|work|done|bug|wish)$/;
+
+function askArg(env, m, cmd, what) {
+  return tgCall(env, "sendMessage", {
+    chat_id: m.chat.id,
+    text: `Напишите ${what} для /${cmd}`,
+    reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true },
+    reply_markup: { force_reply: true, selective: true },
+  });
+}
+
 async function handleUpdate(env, update) {
   if (update.callback_query) return handleButton(env, update.callback_query);
   const m = update.message || update.edited_message;
@@ -375,7 +387,13 @@ async function handleUpdate(env, update) {
   const canReport = async () =>
     chatOk || (m.chat.type === "private" && userId !== null && (await isGroupMember(env, userId)));
 
-  const cmdMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/);
+  const asked =
+    !rawText.startsWith("/") &&
+    m.reply_to_message?.from?.is_bot &&
+    m.reply_to_message.text?.match(ASKED)?.[1];
+  // The reply to our question is the argument itself, not a quote to record.
+  const quotedMessage = asked ? null : m.reply_to_message;
+  const cmdMatch = (asked ? `/${asked} ${rawText}` : rawText).match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/);
   if (cmdMatch) {
     const cmd = cmdMatch[1].toLowerCase();
     const argStr = (cmdMatch[2] || "").trim();
@@ -389,22 +407,17 @@ async function handleUpdate(env, update) {
       if (!(await canReport())) return;
       let text = argStr;
       let src = m.message_id;
-      if (m.reply_to_message) {
-        src = m.reply_to_message.message_id;
+      if (quotedMessage) {
+        src = quotedMessage.message_id;
         const quoted =
           (m.quote && m.quote.text) ||
-          m.reply_to_message.text ||
-          m.reply_to_message.caption ||
+          quotedMessage.text ||
+          quotedMessage.caption ||
           "";
         text = text ? `${text}\n> ${quoted}`.trim() : quoted;
       }
       if (!text) {
-        await replyText(
-          env,
-          chatId,
-          `Напишите текст после команды или ответьте командой на сообщение: /${cmd} текст`,
-          m.message_id
-        );
+        await askArg(env, m, cmd, "текст");
         return;
       }
       const dup = await env.DB.prepare(
@@ -453,12 +466,6 @@ async function handleUpdate(env, update) {
       return;
     }
 
-    if (cmd === "done" && !argStr) {
-      if (!staffOk) return;
-      await sendList(env, chatId, m.message_id, "done");
-      return;
-    }
-
     if (cmd === "del" || cmd === "delete") {
       if (!staffOk) return;
       // An anonymous admin posts on behalf of the group itself.
@@ -471,7 +478,7 @@ async function handleUpdate(env, update) {
       }
       const idNum = Number(argStr.replace(/^#/, ""));
       if (!Number.isInteger(idNum) || idNum <= 0) {
-        await replyText(env, chatId, `Использование: /${cmd} номер`, m.message_id);
+        await askArg(env, m, cmd, "номер");
         return;
       }
       const item = await env.DB.prepare("SELECT id, kind, text FROM items WHERE id=?").bind(idNum).first();
@@ -494,12 +501,7 @@ async function handleUpdate(env, update) {
       const parts = argStr.split(/\s+/);
       const idNum = Number((parts[0] || "").replace(/^#/, ""));
       if (!Number.isInteger(idNum) || idNum <= 0) {
-        await replyText(
-          env,
-          chatId,
-          `Использование: /${cmd} номер [отчёт: что сделано, версия]`,
-          m.message_id
-        );
+        await askArg(env, m, cmd, "номер");
         return;
       }
       const note = argStr.slice(parts[0].length).trim();
