@@ -4,7 +4,9 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 // Tauri loads the page from the dev server, so the port is fixed.
+// Relative base (`./`) lets the same `dist/` bundle work both in Tauri and under `/demo/`.
 export default defineConfig({
+  base: "./",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

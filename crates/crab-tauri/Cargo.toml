@@ -24,6 +24,7 @@ serde_json.workspace = true
 ureq = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 toml.workspace = true
+crab-app = { path = "../crab-app" }
 crab-core = { path = "../crab-core" }
 crab-ai = { path = "../crab-ai" }
 crab-build = { path = "../crab-build" }
@@ -36,6 +37,7 @@ crab-schematic = { path = "../crab-schematic" }
 crab-layout = { path = "../crab-layout" }
 crab-sim = { path = "../crab-sim" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serialport = { version = "4", default-features = false }
 
 # The system file dialog; Android picks files with its own means later (specs/mobile).
 [target.'cfg(not(target_os = "android"))'.dependencies]

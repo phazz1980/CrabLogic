@@ -44,6 +44,9 @@ pub struct ProjectSettings {
     pub port: Option<String>,
     pub host: Option<String>,
     pub password: String,
+    /// Network without a password is allowed (`[project] open_network`).
+    #[serde(default)]
+    pub open_network: bool,
     pub retain_settle_s: u32,
     pub retain_period_s: u32,
     pub period_ms: u32,
@@ -141,6 +144,7 @@ pub fn project_settings(project: &Project) -> ProjectSettings {
         port: project.config.board.port.clone(),
         host: project.config.board.host.clone(),
         password: project.config.project.password.clone(),
+        open_network: project.config.project.open_network,
         retain_settle_s: project.config.retain.settle_s,
         retain_period_s: project.config.retain.period_s,
         period_ms: project.config.run.period_ms,
@@ -173,52 +177,11 @@ pub fn apply_project_settings(project: &mut Project, next: &ProjectSettings) -> 
     project.config.board.port = non_empty(next.port.as_deref());
     project.config.board.host = non_empty(next.host.as_deref());
     project.config.project.password = next.password.clone();
+    project.config.project.open_network = next.open_network;
     project.config.retain.settle_s = next.retain_settle_s.min(MAX_RETAIN_S);
     project.config.retain.period_s = next.retain_period_s.min(MAX_RETAIN_S);
     project.config.run.period_ms = next.period_ms;
     Ok(())
-}
-
-/// Registers this executable as the handler for `.crab`, `.crabblocks` and `.crabboard` in Explorer.
-#[cfg(windows)]
-pub fn register_file_assoc() -> Result<(), String> {
-    use crab_core::project::PROJECT_EXT;
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-
-    const PROG_ID: &str = "CrabLogic.Project";
-    const BLOCK_PROG_ID: &str = "CrabLogic.BlockPack";
-    const BLOCK_EXT: &str = crab_core::pack::EXTENSION;
-    const BOARD_PROG_ID: &str = "CrabLogic.Board";
-    const BOARD_EXT: &str = crab_core::boardfile::EXTENSION;
-
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe = exe.display();
-    let classes = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(r"Software\Classes", winreg::enums::KEY_ALL_ACCESS)
-        .map_err(|e| e.to_string())?;
-    let set = |path: &str, value: &str| -> std::io::Result<()> {
-        let (key, _) = classes.create_subkey(path)?;
-        key.set_value("", &value)
-    };
-    let class = |ext: &str, prog_id: &str, title: &str| -> std::io::Result<()> {
-        set(&format!(".{ext}"), prog_id)?;
-        set(prog_id, title)?;
-        set(&format!(r"{prog_id}\DefaultIcon"), &format!("\"{exe}\",0"))?;
-        set(
-            &format!(r"{prog_id}\shell\open\command"),
-            &format!("\"{exe}\" \"%1\""),
-        )
-    };
-    class(PROJECT_EXT, PROG_ID, "Проект CrabLogic")
-        .and_then(|()| class(BLOCK_EXT, BLOCK_PROG_ID, "Набор блоков CrabLogic"))
-        .and_then(|()| class(BOARD_EXT, BOARD_PROG_ID, "Плата CrabLogic"))
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(not(windows))]
-pub fn register_file_assoc() -> Result<(), String> {
-    Err("Регистрация ассоциаций доступна только на Windows".to_owned())
 }
 
 #[cfg(test)]

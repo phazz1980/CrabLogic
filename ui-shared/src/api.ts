@@ -467,8 +467,8 @@ export interface WidgetChoice {
 
 /** The widgets not on a sheet yet, of the web page or of the screens. */
 export function widgetChoices(screen: boolean): Promise<WidgetChoice[]> {
-  if (!isTauri()) return mockCall([]);
-  return invoke<WidgetChoice[]>("widget_choices", { screen });
+  if (!hasBackend()) return mockCall([]);
+  return callBackend<WidgetChoice[]>("widget_choices", { screen });
 }
 
 export interface LibraryItem {
@@ -483,6 +483,148 @@ export interface LibraryItem {
 /** True when the page runs inside the Tauri shell rather than a plain browser. */
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/** True when the page is served by `crablogic-server` (browser demo mode). */
+export function isServer(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    (window as unknown as { __CRAB_SERVER_MODE__?: boolean }).__CRAB_SERVER_MODE__ === true
+  );
+}
+
+function hasBackend(): boolean {
+  return isTauri() || isServer();
+}
+
+async function parseServerError(res: Response): Promise<Error> {
+  const text = await res.text();
+  try {
+    const parsed = JSON.parse(text) as { error?: unknown };
+    if (typeof parsed?.error === "string" && parsed.error.length > 0) {
+      return new Error(parsed.error);
+    }
+  } catch {
+    // Plain text error body.
+  }
+  return new Error(text || `HTTP ${res.status}`);
+}
+
+async function callBackend<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (isTauri()) return invoke<T>(cmd, args);
+  const res = await fetch(`/demo/api/cmd/${encodeURIComponent(cmd)}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(args ?? {}),
+  });
+  if (!res.ok) throw await parseServerError(res);
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+// Shared auto-reconnecting WebSocket for server demo events (`sim`, `project-changed`).
+type ServerEventListener = (payload: unknown) => void;
+const serverListeners = new Map<string, Set<ServerEventListener>>();
+let serverWs: WebSocket | null = null;
+let serverWsTimer: number | null = null;
+let serverWsDelay = 1000;
+
+function totalServerListeners(): number {
+  let n = 0;
+  for (const set of serverListeners.values()) n += set.size;
+  return n;
+}
+
+function ensureServerWs(): void {
+  if (typeof window === "undefined" || serverWs || totalServerListeners() === 0) return;
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${window.location.host}/demo/ws`);
+  serverWs = ws;
+  ws.onopen = () => {
+    serverWsDelay = 1000;
+  };
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(String(ev.data)) as { event?: string; payload?: unknown };
+      if (!msg?.event) return;
+      const set = serverListeners.get(msg.event);
+      if (!set) return;
+      for (const cb of [...set]) cb(msg.payload);
+    } catch {
+      // Ignore malformed frames.
+    }
+  };
+  ws.onclose = () => {
+    if (serverWs === ws) serverWs = null;
+    if (totalServerListeners() > 0 && serverWsTimer === null) {
+      const wait = serverWsDelay;
+      serverWsDelay = Math.min(5000, serverWsDelay * 2);
+      serverWsTimer = window.setTimeout(() => {
+        serverWsTimer = null;
+        ensureServerWs();
+      }, wait);
+    }
+  };
+  ws.onerror = () => {
+    ws.close();
+  };
+}
+
+function subscribeServerEvent<T>(event: string, cb: (payload: T) => void): () => void {
+  let set = serverListeners.get(event);
+  if (!set) {
+    set = new Set();
+    serverListeners.set(event, set);
+  }
+  const wrapped: ServerEventListener = (p) => cb(p as T);
+  set.add(wrapped);
+  ensureServerWs();
+  return () => {
+    set?.delete(wrapped);
+    if (totalServerListeners() === 0) {
+      if (serverWsTimer !== null) {
+        window.clearTimeout(serverWsTimer);
+        serverWsTimer = null;
+      }
+      serverWs?.close();
+      serverWs = null;
+    }
+  };
+}
+
+/** Loads a built-in example into the current browser demo session. */
+export async function openDemoExample(id: string): Promise<Status> {
+  const res = await fetch("/demo/api/open-example", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  if (!res.ok) throw await parseServerError(res);
+  return (await res.json()) as Status;
+}
+
+/** Uploads a `.crab` project file from the user's computer into the current browser demo session. */
+export async function uploadDemoProject(file: File): Promise<Status> {
+  const res = await fetch(`/demo/api/upload-project?name=${encodeURIComponent(file.name)}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+  if (!res.ok) throw await parseServerError(res);
+  return (await res.json()) as Status;
+}
+
+/** Downloads the current demo session's project as a `.crab` file. */
+export function downloadDemoProject(): void {
+  const a = document.createElement("a");
+  a.href = "/demo/api/download-project";
+  a.download = "";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 let mockStatus: Status = {
@@ -540,6 +682,8 @@ export interface FoundBoard {
   master: string;
   hash: string | null;
   has_key: boolean;
+  /** The board accepts the network without a key (the project allows an open network). */
+  open: boolean;
   name: string;
   only_port: boolean;
 }
@@ -565,12 +709,15 @@ export function pullProject(link: string | null, password: string | null, output
   return invoke<string>("pull_project", { link, password, output });
 }
 
-export function saveProject(): Promise<Status> {
+/** `force` writes over a project file that another program changed (the error starts with `CHANGED_ON_DISK`). */
+export const CHANGED_ON_DISK = "changed-on-disk:";
+
+export function saveProject(force = false): Promise<Status> {
   if (!isTauri()) {
     mockStatus = { ...mockStatus, dirty: false };
     return mockCall(mockStatus);
   }
-  return invoke<Status>("save_project");
+  return invoke<Status>("save_project", { force });
 }
 
 export function saveProjectAs(path: string): Promise<Status> {
@@ -582,19 +729,19 @@ export function saveProjectAs(path: string): Promise<Status> {
 }
 
 export function undo(): Promise<Status> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     if (mockUndo()) mockEdited();
     return mockCall(mockStatus);
   }
-  return invoke<Status>("undo");
+  return callBackend<Status>("undo");
 }
 
 export function redo(): Promise<Status> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     if (mockRedo()) mockEdited();
     return mockCall(mockStatus);
   }
-  return invoke<Status>("redo");
+  return callBackend<Status>("redo");
 }
 
 /** Opens the web page of the project in the system browser, for viewing; its address. */
@@ -616,8 +763,8 @@ export function openBoardPage(ip: string): Promise<void> {
 }
 
 export function status(): Promise<Status> {
-  if (!isTauri()) return mockCall(mockStatus);
-  return invoke<Status>("status");
+  if (!hasBackend()) return mockCall(mockStatus);
+  return callBackend<Status>("status");
 }
 
 // ---- new project (contract: specs/new-project/plan.md) ----
@@ -729,7 +876,7 @@ function suggestName(typed: string, now: Date): string {
 }
 
 export function newProjectOptions(): Promise<NewProjectOptions> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     return mockCall({
       folder: MOCK_FOLDER,
       default_name: defaultProjectName(new Date()),
@@ -738,7 +885,7 @@ export function newProjectOptions(): Promise<NewProjectOptions> {
       examples: MOCK_EXAMPLES,
     });
   }
-  return invoke<NewProjectOptions>("new_project_options");
+  return callBackend<NewProjectOptions>("new_project_options");
 }
 
 /** Mock create: a taken name asks first; `open` opens it, `suggested` creates under a free name. */
@@ -770,18 +917,18 @@ function mockCreate(args: CreateProjectArgs): Promise<CreateOutcome> {
 
 /** Creates a project as a new file in the folder, then opens it; a taken name answers `exists`. */
 export function createProject(args: CreateProjectArgs): Promise<CreateOutcome> {
-  if (!isTauri()) return mockCreate(args);
-  return invoke<CreateOutcome>("create_project", { args });
+  if (!hasBackend()) return mockCreate(args);
+  return callBackend<CreateOutcome>("create_project", { args });
 }
 
 export function projectTree(): Promise<Tree> {
-  if (!isTauri()) return mockCall({ ...mockProjectTree(), panel_devices: mockPanelDeviceList() });
-  return invoke<Tree>("project_tree");
+  if (!hasBackend()) return mockCall({ ...mockProjectTree(), panel_devices: mockPanelDeviceList() });
+  return callBackend<Tree>("project_tree");
 }
 
 /** Edits and library queries: the backend runs the shared command set of `crab-ai`. */
 export function runCommand(name: string, args: unknown): Promise<unknown> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     try {
       const panel = mockPanelRun(name, args);
       if (panel) {
@@ -795,60 +942,60 @@ export function runCommand(name: string, args: unknown): Promise<unknown> {
       return Promise.reject(e);
     }
   }
-  return invoke<unknown>("run_command", { name, args });
+  return callBackend<unknown>("run_command", { name, args });
 }
 
 /** The sheets, blocks and links of the logic, with sizes and port positions. */
 export function logicView(): Promise<LogicView> {
-  if (!isTauri()) return mockCall(mockLogicView());
-  return invoke<LogicView>("logic_view");
+  if (!hasBackend()) return mockCall(mockLogicView());
+  return callBackend<LogicView>("logic_view");
 }
 
 /** Properties of one block: its parameters with current values. */
 export function blockInfo(id: string): Promise<BlockInfo> {
-  if (!isTauri()) return mockCall(mockBlockInfo(id));
-  return invoke<BlockInfo>("block_info", { id });
+  if (!hasBackend()) return mockCall(mockBlockInfo(id));
+  return callBackend<BlockInfo>("block_info", { id });
 }
 
 /** The library: every block type that can be added to the logic. */
 /** UARTs, Modbus, radio and display blocks of the tree; one undo step. */
 export function busEdit(edit: BusEdit): Promise<void> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     mockCommand("bus_edit", edit);
     mockEdited();
     return mockCall(undefined);
   }
-  return invoke<void>("bus_edit", { edit });
+  return callBackend<void>("bus_edit", { edit });
 }
 
 /** Turns a network service on or off, or adds an MQTT topic; one undo step. */
 export function serviceEdit(edit: ServiceEdit): Promise<void> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     mockCommand("service_edit", edit);
     mockEdited();
     return mockCall(undefined);
   }
-  return invoke<void>("service_edit", { edit });
+  return callBackend<void>("service_edit", { edit });
 }
 
 /** Arrays and structures; returns the id of a block put on a sheet. */
 export function dataEdit(edit: DataEdit): Promise<string | null> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     const { result } = mockCommand("data_edit", edit);
     mockEdited();
     return mockCall(result as string | null);
   }
-  return invoke<string | null>("data_edit", { edit });
+  return callBackend<string | null>("data_edit", { edit });
 }
 
 /** Names, flags, order and deletion of the sheets; undone like any edit. */
 export function sheetEdit(edit: SheetEdit): Promise<Status> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     mockCommand("sheet_edit", edit);
     mockEdited();
     return mockCall(mockStatus);
   }
-  return invoke<Status>("sheet_edit", { edit });
+  return callBackend<Status>("sheet_edit", { edit });
 }
 
 // ---- library panel as in the egui editor (crab-tauri/src/libview.rs) ----
@@ -895,7 +1042,7 @@ export type UserLibEdit =
 
 /** The library as in egui: built-in groups sorted by name, and the user tree. */
 export function libraryView(): Promise<LibraryView> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     const groups = new Map<string, LibItem[]>();
     for (const item of mockLibrary()) {
       // Inputs and outputs come from the tag tree, as in the app.
@@ -909,7 +1056,7 @@ export function libraryView(): Promise<LibraryView> {
       .map(([group, items]) => ({ group, items }));
     return mockCall({ builtin, user: { folders: [], blocks: [] } });
   }
-  return invoke<LibraryView>("library_view");
+  return callBackend<LibraryView>("library_view");
 }
 
 /** A change of the user library; the new view comes back. */
@@ -1028,13 +1175,13 @@ const MOCK_CHECK: CheckResult = {
 
 /** Check of the logic: errors and warnings, as the check command of the shared set answers. */
 export function checkProject(): Promise<CheckResult> {
-  if (!isTauri()) return mockCall({ errors: [...MOCK_CHECK.errors], warnings: [...MOCK_CHECK.warnings] });
-  return invoke<RawCheckResult>("check_project").then(normalizeCheck);
+  if (!hasBackend()) return mockCall({ errors: [...MOCK_CHECK.errors], warnings: [...MOCK_CHECK.warnings] });
+  return callBackend<RawCheckResult>("check_project").then(normalizeCheck);
 }
 
 /** Builds the sheets as WASM modules; rejects with the build error text. */
 export function buildModules(): Promise<BuildResult> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     return mockCall({
       modules: [
         { sheet: 1, name: "pump", wasm_bytes: 4312, needs: [] },
@@ -1042,11 +1189,12 @@ export function buildModules(): Promise<BuildResult> {
       ],
     });
   }
-  return invoke<BuildResult>("build_modules");
+  return callBackend<BuildResult>("build_modules");
 }
 
 /** Serial ports (and their labels) that can take the board. */
 export function listPorts(): Promise<PortInfo[]> {
+  if (isServer()) return mockCall([]);
   if (!isTauri()) {
     return mockCall([
       { name: "COM5", label: "COM5 — USB-SERIAL CH340" },
@@ -1176,20 +1324,20 @@ export interface PanelSheet {
 
 /** The sheets of the panel document: format, language, sheet list and error count. */
 export function panelSheets(): Promise<PanelSheets> {
-  if (!isTauri()) return mockCall(mockPanelSheets());
-  return invoke<PanelSheets>("panel_sheets");
+  if (!hasBackend()) return mockCall(mockPanelSheets());
+  return callBackend<PanelSheets>("panel_sheets");
 }
 
 /** One sheet of the panel document with its drawing and items. */
 export function panelSheet(index: number): Promise<PanelSheet> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     try {
       return mockCall(mockPanelSheet(index));
     } catch (e) {
       return Promise.reject(e);
     }
   }
-  return invoke<PanelSheet>("panel_sheet", { index });
+  return callBackend<PanelSheet>("panel_sheet", { index });
 }
 
 /**
@@ -1253,8 +1401,8 @@ export interface PanelDropArgs {
 /** What is under a point of sheet `index`, or null. `tol` is a tolerance in page units. */
 /** The element under a point of a sheet; `shift` as held: a contact table and a free text need it. */
 export function panelHit(index: number, x: number, y: number, tol: number, shift = false): Promise<PanelHit | null> {
-  if (!isTauri()) return mockCall(mockPanelHit(index, x, y, tol));
-  return invoke<PanelHit | null>("panel_hit", { index, x, y, tol, shift });
+  if (!hasBackend()) return mockCall(mockPanelHit(index, x, y, tol));
+  return callBackend<PanelHit | null>("panel_hit", { index, x, y, tol, shift });
 }
 
 /**
@@ -1262,19 +1410,19 @@ export function panelHit(index: number, x: number, y: number, tol: number, shift
  * `index`: another terminal, a supply line or nothing. Rejects with a message when it cannot connect.
  */
 export function panelConnect(index: number, from: string, x: number, y: number, tol: number): Promise<unknown> {
-  if (!isTauri()) return mockCall(mockPanelConnect());
-  return invoke<unknown>("panel_connect", { index, from, x, y, tol });
+  if (!hasBackend()) return mockCall(mockPanelConnect());
+  return callBackend<unknown>("panel_connect", { index, from, x, y, tol });
 }
 
 /** The palette of the panel: elements grouped as in the egui palette. */
 export function panelPalette(): Promise<PaletteGroup[]> {
-  if (!isTauri()) return mockCall(mockPanelPalette());
-  return invoke<PaletteGroup[]>("panel_palette");
+  if (!hasBackend()) return mockCall(mockPanelPalette());
+  return callBackend<PaletteGroup[]>("panel_palette");
 }
 
 /** Drops a new element of the palette on a sheet; the answer is the id of the new device. */
 export function panelDrop(args: PanelDropArgs): Promise<{ id: string }> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     try {
       return mockCall(mockPanelDrop(args));
     } catch (e) {
@@ -1282,7 +1430,7 @@ export function panelDrop(args: PanelDropArgs): Promise<{ id: string }> {
     }
   }
   // Tauri expects the command arguments in camelCase.
-  return invoke<{ id: string }>("panel_drop", {
+  return callBackend<{ id: string }>("panel_drop", {
     paletteId: args.palette_id,
     index: args.index,
     x: args.x,
@@ -1295,27 +1443,27 @@ export function panelDrop(args: PanelDropArgs): Promise<{ id: string }> {
  * (page units). The copies are not connected; the answer is their new designations.
  */
 export function panelPaste(devices: string[], index: number, dx: number, dy: number): Promise<string[]> {
-  if (!isTauri()) return mockCall(mockPanelPaste());
-  return invoke<string[]>("panel_paste", { devices, index, dx, dy });
+  if (!hasBackend()) return mockCall(mockPanelPaste());
+  return callBackend<string[]>("panel_paste", { devices, index, dx, dy });
 }
 
 /** A move of a symbol, label or text, or a break point / reset of a wire of the layout. */
 export function panelLayoutEdit(edit: PanelLayoutEdit): Promise<unknown> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     try {
       return mockCall(mockPanelLayoutEdit(edit));
     } catch (e) {
       return Promise.reject(e);
     }
   }
-  return invoke<unknown>("panel_layout_edit", { edit });
+  return callBackend<unknown>("panel_layout_edit", { edit });
 }
 
 export type PanelSheetEdit = { kind: "add_free" } | { kind: "delete_free"; index: number };
 
 export function panelSheetEdit(edit: PanelSheetEdit): Promise<unknown> {
-  if (!isTauri()) return Promise.resolve();
-  return invoke<unknown>("panel_sheet_edit", { edit });
+  if (!hasBackend()) return Promise.resolve();
+  return callBackend<unknown>("panel_sheet_edit", { edit });
 }
 
 /**
@@ -1329,20 +1477,20 @@ export function panelGroup(
   x1: number,
   y1: number,
 ): Promise<{ devices: string[]; wires: string[] }> {
-  if (!isTauri()) return mockCall(mockPanelGroup(index, x0, y0, x1, y1));
-  return invoke<{ devices: string[]; wires: string[] }>("panel_group", { index, x0, y0, x1, y1 });
+  if (!hasBackend()) return mockCall(mockPanelGroup(index, x0, y0, x1, y1));
+  return callBackend<{ devices: string[]; wires: string[] }>("panel_group", { index, x0, y0, x1, y1 });
 }
 
 /** Deletes a wire: a manual one is removed, an automatic one is cut. */
 export function panelDeleteWire(key: string): Promise<unknown> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     try {
       return mockCall(mockPanelDelete(key));
     } catch (e) {
       return Promise.reject(e);
     }
   }
-  return invoke<unknown>("panel_delete_wire", { key });
+  return callBackend<unknown>("panel_delete_wire", { key });
 }
 
 // ---- simulation (contract: specs/tauri-ui/sim-api.md) ----
@@ -1378,21 +1526,21 @@ export type SimAction = "run" | "pause" | "step" | "reset";
 
 /** Starts the simulation of the open project; rejects with the build error text. */
 export function simStart(): Promise<SimFrame> {
-  if (!isTauri()) return mockCall(mockSimStart(mockLogicView()));
-  return invoke<SimFrame>("sim_start");
+  if (!hasBackend()) return mockCall(mockSimStart(mockLogicView()));
+  return callBackend<SimFrame>("sim_start");
 }
 
 export function simStop(): Promise<void> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     mockSimStop();
     return mockCall(undefined);
   }
-  return invoke<void>("sim_stop");
+  return callBackend<void>("sim_stop");
 }
 
 /** Run, pause, one step of `stepMs` milliseconds, or reset of the time. */
 export function simControl(action: SimAction, stepMs?: number): Promise<void> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     try {
       mockSimEngine().control(action, stepMs);
       return mockCall(undefined);
@@ -1400,11 +1548,11 @@ export function simControl(action: SimAction, stepMs?: number): Promise<void> {
       return Promise.reject(e);
     }
   }
-  return invoke<void>("sim_control", { action, stepMs });
+  return callBackend<void>("sim_control", { action, stepMs });
 }
 
 export function simSpeed(speed: number): Promise<void> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     try {
       mockSimEngine().setSpeed(speed);
       return mockCall(undefined);
@@ -1412,12 +1560,12 @@ export function simSpeed(speed: number): Promise<void> {
       return Promise.reject(e);
     }
   }
-  return invoke<void>("sim_speed", { speed });
+  return callBackend<void>("sim_speed", { speed });
 }
 
 /** Sets an output that is set by hand; rejects when the port is computed by the schematic. */
 export function simSet(port: string, value: boolean | number | string): Promise<void> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     try {
       mockSimEngine().set(port, value);
       return mockCall(undefined);
@@ -1425,12 +1573,12 @@ export function simSet(port: string, value: boolean | number | string): Promise<
       return Promise.reject(e);
     }
   }
-  return invoke<void>("sim_set", { port, value });
+  return callBackend<void>("sim_set", { port, value });
 }
 
 /** After an edit of the schematic: the simulation is rebuilt, the values set by hand stay. */
 export function simSync(): Promise<void> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     try {
       mockSimEngine().sync(mockLogicView());
       return mockCall(undefined);
@@ -1438,11 +1586,12 @@ export function simSync(): Promise<void> {
       return Promise.reject(e);
     }
   }
-  return invoke<void>("sim_sync");
+  return callBackend<void>("sim_sync");
 }
 
 /** Subscribes to the `sim` events; the result unsubscribes. */
 export function onSim(cb: (frame: SimFrame) => void): () => void {
+  if (isServer()) return subscribeServerEvent<SimFrame>("sim", cb);
   if (!isTauri()) return mockSimSubscribe(cb);
   const unlisten = listen<SimFrame>("sim", (e) => cb(e.payload));
   return () => {
@@ -1576,6 +1725,7 @@ export function onDebug(cb: (frame: DebugFrame) => void): () => void {
 
 /** Subscribes to `project-changed`, sent when a web page or the canvas changed the project. */
 export function onProjectChanged(cb: () => void): () => void {
+  if (isServer()) return subscribeServerEvent("project-changed", () => cb());
   if (!isTauri()) return () => {};
   const unlisten = listen("project-changed", () => cb());
   return () => {
@@ -1647,6 +1797,8 @@ export interface ProjectSettings {
   port: string | null;
   host: string | null;
   password: string;
+  /** Allow the network without a password («Разрешить сеть без пароля»). */
+  open_network: boolean;
   retain_settle_s: number;
   retain_period_s: number;
   period_ms: number;
@@ -1664,6 +1816,7 @@ let mockProjectSettings: ProjectSettings = {
   port: null,
   host: null,
   password: "",
+  open_network: false,
   retain_settle_s: 5,
   retain_period_s: 600,
   period_ms: 10,
@@ -1689,12 +1842,12 @@ export function telemetryPreview(): Promise<unknown> {
 }
 
 export function editorSettings(): Promise<EditorSettings> {
-  if (!isTauri()) return mockCall({ ...mockEditorSettings });
-  return invoke<EditorSettings>("editor_settings");
+  if (!hasBackend()) return mockCall({ ...mockEditorSettings });
+  return callBackend<EditorSettings>("editor_settings");
 }
 
 export function saveEditorSettings(settings: EditorSettings): Promise<EditorSettings> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     mockEditorSettings = {
       autosave_minutes: Math.max(0, Math.min(240, Math.round(settings.autosave_minutes))),
       wamrc_path: settings.wamrc_path.trim(),
@@ -1702,7 +1855,7 @@ export function saveEditorSettings(settings: EditorSettings): Promise<EditorSett
     };
     return mockCall({ ...mockEditorSettings });
   }
-  return invoke<EditorSettings>("save_editor_settings", { settings });
+  return callBackend<EditorSettings>("save_editor_settings", { settings });
 }
 
 export function pickWamrcFile(): Promise<string | null> {
@@ -1732,27 +1885,33 @@ export function toggleFullscreen(): Promise<boolean> {
 }
 
 export function projectSettings(): Promise<ProjectSettings> {
-  if (!isTauri()) return mockCall({ ...mockProjectSettings });
-  return invoke<ProjectSettings>("project_settings");
+  if (!hasBackend()) return mockCall({ ...mockProjectSettings });
+  return callBackend<ProjectSettings>("project_settings");
+}
+
+/** Writes the network key of the project into the board on `port` over USB (null: the only USB port). */
+export function writeNetKey(port: string | null): Promise<string> {
+  if (!isTauri()) return mockCall("Ключ записан (проверка без платы)");
+  return invoke<string>("write_net_key", { port });
 }
 
 export function saveProjectSettings(settings: ProjectSettings): Promise<Status> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     mockProjectSettings = { ...settings };
     mockEdited();
     return mockCall(mockStatus);
   }
-  return invoke<Status>("save_project_settings", { settings });
+  return callBackend<Status>("save_project_settings", { settings });
 }
 
 export function logicCopy(ids: string[]): Promise<string> {
-  if (!isTauri()) return mockCall(JSON.stringify({ ids }));
-  return invoke<string>("logic_copy", { ids });
+  if (!hasBackend()) return mockCall(JSON.stringify({ ids }));
+  return callBackend<string>("logic_copy", { ids });
 }
 
 export function logicPaste(text: string, sheet: number, x: number, y: number): Promise<string[]> {
-  if (!isTauri()) return mockCall([]);
-  return invoke<string[]>("logic_paste", { text, sheet, x, y });
+  if (!hasBackend()) return mockCall([]);
+  return callBackend<string[]>("logic_paste", { text, sheet, x, y });
 }
 
 // ---- user boards editor ----
@@ -1813,7 +1972,7 @@ export interface ChipPinOption {
 let mockUserBoards: BoardRecord[] = [];
 
 export function boardList(): Promise<BoardSummary[]> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     return mockCall(
       mockUserBoards.map((r) => ({
         id: r.def.board.id,
@@ -1823,19 +1982,19 @@ export function boardList(): Promise<BoardSummary[]> {
       })),
     );
   }
-  return invoke<BoardSummary[]>("board_list");
+  return callBackend<BoardSummary[]>("board_list");
 }
 
 export function boardGet(id: string): Promise<BoardRecord> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     const found = mockUserBoards.find((r) => r.def.board.id === id);
     return found ? mockCall(structuredClone(found)) : Promise.reject(new Error(`плата «${id}» не найдена`));
   }
-  return invoke<BoardRecord>("board_get", { id });
+  return callBackend<BoardRecord>("board_get", { id });
 }
 
 export function boardChipPins(chip: string): Promise<ChipPinOption[]> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     return mockCall([
       { gpio: 2, note: "", functions: ["din", "dout", "pwm", "adc"] },
       { gpio: 4, note: "", functions: ["din", "dout", "pwm", "adc"] },
@@ -1852,7 +2011,7 @@ export function boardChipPins(chip: string): Promise<ChipPinOption[]> {
       { gpio: 35, note: "только вход", functions: ["din", "adc"] },
     ]);
   }
-  return invoke<ChipPinOption[]>("board_chip_pins", { chip });
+  return callBackend<ChipPinOption[]>("board_chip_pins", { chip });
 }
 
 export function boardSave(def: BoardDef, docs = ""): Promise<string> {
@@ -1887,13 +2046,13 @@ const MOCK_HELP_PAGES: HelpPage[] = [
 ];
 
 export function helpPages(): Promise<HelpPage[]> {
-  if (!isTauri()) return mockCall(MOCK_HELP_PAGES.map((p) => ({ ...p })));
-  return invoke<HelpPage[]>("help_pages");
+  if (!hasBackend()) return mockCall(MOCK_HELP_PAGES.map((p) => ({ ...p })));
+  return callBackend<HelpPage[]>("help_pages");
 }
 
 export function helpPage(id: string): Promise<string> {
-  if (!isTauri()) {
+  if (!hasBackend()) {
     return mockCall(`# ${MOCK_HELP_PAGES.find((p) => p.id === id)?.title ?? id}\n\nСправка открывается в приложении.`);
   }
-  return invoke<string>("help_page", { id });
+  return callBackend<string>("help_page", { id });
 }

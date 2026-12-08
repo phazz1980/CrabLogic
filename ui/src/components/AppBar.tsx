@@ -33,6 +33,7 @@ import type { SettingsTab } from "@/components/SettingsDialog";
 type MenuGroupId = "file" | "examples" | "view" | "edit" | "project" | "tags" | "library" | "help";
 
 interface BurgerMenuProps {
+  demoMode?: boolean;
   status: Status | null;
   busy: boolean;
   simOn: boolean;
@@ -41,6 +42,7 @@ interface BurgerMenuProps {
   theme: ThemeControls;
   onNew: () => void;
   onOpen: () => void;
+  onOpenExample?: (id: string) => void;
   onSave: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -82,6 +84,7 @@ function MenuAction({
 
 /** Cascading burger menu mirroring the 8 top-level groups of the egui editor. */
 function BurgerMenu({
+  demoMode = false,
   status,
   busy,
   simOn,
@@ -90,6 +93,7 @@ function BurgerMenu({
   theme,
   onNew,
   onOpen,
+  onOpenExample,
   onSave,
   onUndo,
   onRedo,
@@ -174,24 +178,32 @@ function BurgerMenu({
         return (
           <>
             <MenuAction label="Новый проект…" shortcut="Ctrl+N" onClick={() => pick(onNew)} />
-            <MenuAction label="Открыть…" shortcut="Ctrl+O" onClick={() => pick(onOpen)} />
             <MenuAction
-              label="Сохранить"
+              label={demoMode ? "Загрузить .crab…" : "Открыть…"}
+              shortcut="Ctrl+O"
+              onClick={() => pick(onOpen)}
+            />
+            <MenuAction
+              label={demoMode ? "Скачать .crab" : "Сохранить"}
               shortcut="Ctrl+S"
-              disabled={!hasProject || !hasPath || !status?.dirty}
+              disabled={demoMode ? !hasProject : !hasProject || !hasPath || !status?.dirty}
               onClick={() => pick(onSave)}
             />
-            <MenuAction
-              label="Выгрузить из контроллера…"
-              disabled={!idle}
-              onClick={() => pick(() => onPull(selectedPort))}
-            />
-            <Separator className="my-1" />
-            <MenuAction label="Автосохранение…" onClick={() => pick(() => onOpenSettings("editor"))} />
-            <MenuAction
-              label="Открывать .crab двойным щелчком…"
-              onClick={() => pick(() => onOpenSettings("editor"))}
-            />
+            {!demoMode && (
+              <>
+                <MenuAction
+                  label="Выгрузить из контроллера…"
+                  disabled={!idle}
+                  onClick={() => pick(() => onPull(selectedPort))}
+                />
+                <Separator className="my-1" />
+                <MenuAction label="Автосохранение…" onClick={() => pick(() => onOpenSettings("editor"))} />
+                <MenuAction
+                  label="Открывать .crab двойным щелчком…"
+                  onClick={() => pick(() => onOpenSettings("editor"))}
+                />
+              </>
+            )}
           </>
         );
       case "examples":
@@ -200,7 +212,11 @@ function BurgerMenu({
         ) : (
           <div className="max-h-72 overflow-y-auto">
             {examples.map((ex) => (
-              <MenuAction key={ex.id} label={ex.name} onClick={() => pick(onNew)} />
+              <MenuAction
+                key={ex.id}
+                label={ex.name}
+                onClick={() => pick(() => (demoMode && onOpenExample ? onOpenExample(ex.id) : onNew()))}
+              />
             ))}
           </div>
         );
@@ -240,19 +256,23 @@ function BurgerMenu({
             <Separator className="my-1" />
             <MenuAction label="Проверить" shortcut="F7" disabled={!hasProject || busy} onClick={() => pick(onCheck)} />
             <MenuAction label="Собрать модули" disabled={!hasProject || busy} onClick={() => pick(onBuild)} />
+            {!demoMode && (
+              <>
+                <MenuAction
+                  label="Залить модули"
+                  shortcut="F5"
+                  disabled={!hasProject || !idle}
+                  onClick={() => pick(() => onUpload(selectedPort, debugMode))}
+                />
+                <MenuAction
+                  label="Залить мастер-прошивку"
+                  disabled={!hasProject || !idle || selectedPort?.startsWith("tcp:")}
+                  onClick={() => pick(() => onFlash(selectedPort))}
+                />
+              </>
+            )}
             <MenuAction
-              label="Залить модули"
-              shortcut="F5"
-              disabled={!hasProject || !idle}
-              onClick={() => pick(() => onUpload(selectedPort, debugMode))}
-            />
-            <MenuAction
-              label="Залить мастер-прошивку"
-              disabled={!hasProject || !idle || selectedPort?.startsWith("tcp:")}
-              onClick={() => pick(() => onFlash(selectedPort))}
-            />
-            <MenuAction
-              label={simOn ? "Остановить симуляцию" : "Симуляция схемы на ПК"}
+              label={simOn ? "Остановить симуляцию" : demoMode ? "Симуляция схемы" : "Симуляция схемы на ПК"}
               disabled={!simOn && (!hasProject || busy)}
               onClick={() => pick(onToggleSim)}
             />
@@ -267,8 +287,12 @@ function BurgerMenu({
       case "library":
         return (
           <>
-            <MenuAction label="Новая плата…" onClick={() => pick(onNewBoard)} />
-            <Separator className="my-1" />
+            {!demoMode && (
+              <>
+                <MenuAction label="Новая плата…" onClick={() => pick(onNewBoard)} />
+                <Separator className="my-1" />
+              </>
+            )}
             <MenuAction label="Перечитать блоки" onClick={() => pick(onReload)} />
           </>
         );
@@ -277,10 +301,12 @@ function BurgerMenu({
           <>
             <MenuAction label="Справка…" onClick={() => pick(() => onOpenHelp("quickstart"))} />
             <MenuAction label="Что нового в этой версии" onClick={() => pick(() => onOpenHelp("news"))} />
-            <MenuAction
-              label="Проверить обновления"
-              onClick={() => pick(() => window.dispatchEvent(new Event(CHECK_UPDATE_EVENT)))}
-            />
+            {!demoMode && (
+              <MenuAction
+                label="Проверить обновления"
+                onClick={() => pick(() => window.dispatchEvent(new Event(CHECK_UPDATE_EVENT)))}
+              />
+            )}
             <Separator className="my-1" />
             <a
               href="https://t.me/Crablogic"
@@ -378,6 +404,8 @@ function BurgerMenu({
 }
 
 export interface AppBarProps {
+  /** Browser demo mode served by `crablogic-server`: hides desktop/USB controls. */
+  demoMode?: boolean;
   status: Status | null;
   boardName: string | null;
   port: string;
@@ -385,6 +413,7 @@ export interface AppBarProps {
   theme: ThemeControls;
   onNew: () => void;
   onOpen: () => void;
+  onOpenExample?: (id: string) => void;
   onSave: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -427,6 +456,7 @@ export interface AppBarProps {
 
 /** Top app bar matching the egui editor toolbar buttons and burger menu. */
 export function AppBar({
+  demoMode = false,
   status,
   boardName,
   port,
@@ -434,6 +464,7 @@ export function AppBar({
   theme,
   onNew,
   onOpen,
+  onOpenExample,
   onSave,
   onUndo,
   onRedo,
@@ -479,8 +510,8 @@ export function AppBar({
   }, []);
 
   useEffect(() => {
-    void scanPorts();
-  }, [scanPorts]);
+    if (!demoMode) void scanPorts();
+  }, [demoMode, scanPorts]);
 
   const name = status?.name ?? "Проект не открыт";
   const hasFile = status?.path != null;
@@ -494,6 +525,7 @@ export function AppBar({
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-2 text-card-foreground">
       <BurgerMenu
+        demoMode={demoMode}
         status={status}
         busy={busy}
         simOn={simOn}
@@ -502,6 +534,7 @@ export function AppBar({
         theme={theme}
         onNew={onNew}
         onOpen={onOpen}
+        onOpenExample={onOpenExample}
         onSave={onSave}
         onUndo={onUndo}
         onRedo={onRedo}
@@ -519,15 +552,15 @@ export function AppBar({
         onOpenHelp={onOpenHelp}
       />
 
-      <Tooltip content="Сохранить (Ctrl+S)">
+      <Tooltip content={demoMode ? "Скачать проект .crab (Ctrl+S)" : "Сохранить (Ctrl+S)"}>
         <Button
           variant="ghost"
           size="icon"
-          aria-label="Сохранить"
+          aria-label={demoMode ? "Скачать проект .crab" : "Сохранить"}
           onClick={onSave}
-          disabled={!status?.dirty || !hasFile}
+          disabled={demoMode ? !projectLoaded : !status?.dirty || !hasFile}
         >
-          <Save />
+          {demoMode ? <Download /> : <Save />}
         </Button>
       </Tooltip>
       <Tooltip content="Отменить (Ctrl+Z)">
@@ -557,64 +590,77 @@ export function AppBar({
 
       <Separator className="mx-1 h-6 w-px" />
 
-      <PortPicker ports={ports} port={port} scanning={scanningPorts} onPortChange={onPortChange} onScan={() => void scanPorts()} />
-
-      <Separator className="mx-1 h-6 w-px" />
+      {!demoMode && (
+        <>
+          <PortPicker ports={ports} port={port} scanning={scanningPorts} onPortChange={onPortChange} onScan={() => void scanPorts()} />
+          <Separator className="mx-1 h-6 w-px" />
+        </>
+      )}
 
       <Tooltip content="Проверить схему (F7)">
         <Button variant="ghost" size="icon" aria-label="Проверить" onClick={onCheck} disabled={actionsOff}>
           <Check />
         </Button>
       </Tooltip>
-      <Tooltip content={netLink ? "Мастер-прошивка заливается только по USB" : "Залить мастер-прошивку на плату"}>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Залить мастер-прошивку"
-          onClick={() => onFlash(selectedPort)}
-          disabled={actionsOff || netLink}
-        >
-          <Upload />
-        </Button>
-      </Tooltip>
-      <Tooltip content="Залить модули (F5): листы схемы на плату без перепрошивки">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Залить модули"
-          onClick={() => onUpload(selectedPort, debugMode)}
-          disabled={actionsOff}
-        >
-          <Package />
-        </Button>
-      </Tooltip>
-      <Tooltip content="Выгрузить проект из контроллера: копия, которую заливка кладёт на плату">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Выгрузить из контроллера"
-          onClick={() => onPull(selectedPort)}
-          disabled={busy}
-        >
-          <Download />
-        </Button>
-      </Tooltip>
-      <Tooltip content="С отладкой: после заливки модулей подключиться к плате">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="С отладкой"
-          aria-pressed={debugMode}
-          onClick={() => setDebugMode((v) => !v)}
-          className={cn(debugMode && "bg-accent text-accent-foreground")}
-        >
-          <Bug />
-        </Button>
-      </Tooltip>
+      {demoMode ? (
+        <Tooltip content="Собрать WASM-модули листов">
+          <Button variant="ghost" size="icon" aria-label="Собрать модули" onClick={onBuild} disabled={actionsOff}>
+            <Package />
+          </Button>
+        </Tooltip>
+      ) : (
+        <>
+          <Tooltip content={netLink ? "Мастер-прошивка заливается только по USB" : "Залить мастер-прошивку на плату"}>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Залить мастер-прошивку"
+              onClick={() => onFlash(selectedPort)}
+              disabled={actionsOff || netLink}
+            >
+              <Upload />
+            </Button>
+          </Tooltip>
+          <Tooltip content="Залить модули (F5): листы схемы на плату без перепрошивки">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Залить модули"
+              onClick={() => onUpload(selectedPort, debugMode)}
+              disabled={actionsOff}
+            >
+              <Package />
+            </Button>
+          </Tooltip>
+          <Tooltip content="Выгрузить проект из контроллера: копия, которую заливка кладёт на плату">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Выгрузить из контроллера"
+              onClick={() => onPull(selectedPort)}
+              disabled={busy}
+            >
+              <Download />
+            </Button>
+          </Tooltip>
+          <Tooltip content="С отладкой: после заливки модулей подключиться к плате">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="С отладкой"
+              aria-pressed={debugMode}
+              onClick={() => setDebugMode((v) => !v)}
+              className={cn(debugMode && "bg-accent text-accent-foreground")}
+            >
+              <Bug />
+            </Button>
+          </Tooltip>
+        </>
+      )}
 
       <Separator className="mx-1 h-6 w-px" />
 
-      <Tooltip content={simOn ? "Остановить симуляцию" : "Симуляция схемы на ПК"}>
+      <Tooltip content={simOn ? "Остановить симуляцию" : demoMode ? "Симуляция схемы" : "Симуляция схемы на ПК"}>
         <Button
           variant="ghost"
           size="icon"
@@ -627,27 +673,29 @@ export function AppBar({
           {simOn ? <Square /> : <Play />}
         </Button>
       </Tooltip>
-      <Tooltip
-        content={
-          debugConnecting
-            ? "Подключение к отладке…"
-            : debugOn
-              ? `Отключиться от отладки · ${debugStatus}`
-              : "Подключиться к отладке"
-        }
-      >
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={debugOn ? "Отключиться от отладки" : "Подключиться к отладке"}
-          aria-pressed={debugOn}
-          onClick={() => onToggleDebug(selectedPort)}
-          disabled={debugConnecting || (!debugOn && actionsOff)}
-          className={debugOn ? "bg-accent text-accent-foreground" : undefined}
+      {!demoMode && (
+        <Tooltip
+          content={
+            debugConnecting
+              ? "Подключение к отладке…"
+              : debugOn
+                ? `Отключиться от отладки · ${debugStatus}`
+                : "Подключиться к отладке"
+          }
         >
-          {debugConnecting ? <LoaderCircle className="animate-spin" /> : debugOn ? <Unlink /> : <Link2 />}
-        </Button>
-      </Tooltip>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={debugOn ? "Отключиться от отладки" : "Подключиться к отладке"}
+            aria-pressed={debugOn}
+            onClick={() => onToggleDebug(selectedPort)}
+            disabled={debugConnecting || (!debugOn && actionsOff)}
+            className={debugOn ? "bg-accent text-accent-foreground" : undefined}
+          >
+            {debugConnecting ? <LoaderCircle className="animate-spin" /> : debugOn ? <Unlink /> : <Link2 />}
+          </Button>
+        </Tooltip>
+      )}
       {debugOn && (
         <Tooltip content="Значения: входы и переменные, смотреть, записывать и форсировать">
           <Button
@@ -684,8 +732,23 @@ export function AppBar({
         </Tooltip>
       )}
 
-      <div className="ml-3 min-w-0 flex-1 truncate text-right text-sm font-medium text-muted-foreground" title={name}>
-        {name}
+      <div className="ml-3 flex min-w-0 flex-1 items-center justify-end gap-2">
+        <span className="truncate text-sm font-medium text-muted-foreground" title={name}>
+          {name}
+        </span>
+        {demoMode && (
+          <>
+            <span className="shrink-0 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+              Демо
+            </span>
+            <a
+              href="/"
+              className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+            >
+              Скачать программу
+            </a>
+          </>
+        )}
       </div>
     </header>
   );

@@ -1,0 +1,38 @@
+[Unit]
+Description=CrabLogic website and browser demo server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=crablogic
+Group=crablogic
+WorkingDirectory=/opt/crablogic-demo
+ExecStart=/opt/crablogic-demo/crablogic-server
+
+Environment=CRAB_BIND=127.0.0.1:8090
+Environment=CRAB_DOCS_DIR=/opt/crablogic-demo/docs
+Environment=CRAB_UI_DIR=/opt/crablogic-demo/ui
+Environment=CRAB_LIBRARY=/opt/crablogic-demo/library
+Environment=CRAB_EXAMPLES_DIR=/opt/crablogic-demo/examples
+Environment=CRAB_MAX_SESSIONS=64
+Environment=CRAB_SESSION_TTL_SECS=1200
+Environment=CRAB_MAX_SIMS=10
+Environment=CRAB_MAX_UPLOAD_BYTES=2097152
+
+# Ограничения под VPS с 1 ГБ ОЗУ (оставляем запас для ОС и Caddy).
+MemoryHigh=550M
+MemoryMax=700M
+LimitNOFILE=4096
+
+# Песочница: серверу не нужна запись на диск.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

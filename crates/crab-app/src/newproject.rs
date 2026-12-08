@@ -171,6 +171,71 @@ pub fn options(lib: &Library, now: NaiveDateTime) -> NewProjectOptions {
     options_in(lib, now, &folder, &examples_dir())
 }
 
+/// Choices for a browser/server session using an explicit examples directory and no server path.
+pub fn options_for_examples(
+    lib: &Library,
+    examples: &Path,
+    now: NaiveDateTime,
+) -> NewProjectOptions {
+    let mut opts = options_in(lib, now, Path::new(""), examples);
+    opts.folder = "Демо (в памяти)".to_owned();
+    opts.default_name = format!("{DEFAULT_NAME} {}", now.format("%d.%m"));
+    opts
+}
+
+/// Lists the examples found in `examples`.
+pub fn examples_in(examples: &Path) -> Vec<ExampleItem> {
+    examples_list(examples)
+}
+
+/// Loads an example by folder `id` into memory without writing anything to disk.
+pub fn load_example(examples: &Path, id: &str) -> Result<Project, String> {
+    let dir = example_dir(examples, id)?;
+    let mut project = Project::load(&dir).map_err(|e| format!("Не удалось открыть пример: {e}"))?;
+    project.config.board.port = None;
+    project.path = PathBuf::from(format!("{id}.{PROJECT_EXT}"));
+    Ok(project)
+}
+
+/// Creates a new project purely in memory (for the browser demo server; never touches server disk).
+pub fn create_in_memory(
+    state: &mut AppState,
+    lib: &Library,
+    args: CreateArgs,
+    examples: &Path,
+) -> Result<CreateOutcome, String> {
+    let (host, password) = network(args.host.as_deref(), args.password.as_deref())?;
+    let board = board_choice(lib, args.board.as_deref(), args.fqbn.as_deref())?;
+    let example = non_empty(args.example.as_deref())
+        .map(|id| example_dir(examples, id))
+        .transpose()?;
+    let stem = match non_empty(args.name.as_deref()) {
+        Some(name) => file_stem(name),
+        None => format!("{DEFAULT_NAME} {}", now().format("%d.%m")),
+    };
+    let path = PathBuf::from(file_name(&stem));
+    let mut project = match &example {
+        Some(dir) => {
+            let mut project =
+                Project::load(dir).map_err(|e| format!("Не удалось открыть пример: {e}"))?;
+            project.config.board.port = None;
+            project
+        }
+        None => blank_project(&path, &stem),
+    };
+    project.path = path;
+    project.config.project.name = stem;
+    project.config.project.description = args.description.unwrap_or_default().trim().to_owned();
+    project.config.project.password = password;
+    project.config.board.host = host;
+    if let Some(choice) = board {
+        project.config.board.fqbn = choice.fqbn;
+        project.config.board.model = choice.model;
+    }
+    state.open_project_obj(project)?;
+    Ok(CreateOutcome::Created(state.status()))
+}
+
 fn options_in(
     lib: &Library,
     now: NaiveDateTime,
@@ -428,6 +493,7 @@ fn blank_project(path: &Path, name: &str) -> Project {
                 name: name.to_owned(),
                 description: String::new(),
                 password: String::new(),
+                open_network: false,
                 embed: true,
             },
             board: BoardConfig {

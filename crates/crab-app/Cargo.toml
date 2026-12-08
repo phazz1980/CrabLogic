@@ -1,0 +1,19 @@
+[package]
+name = "crab-app"
+description = "Shared application core of CrabLogic without a UI shell (used by crab-tauri and crab-server)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crab-core = { path = "../crab-core" }
+crab-ai = { path = "../crab-ai" }
+crab-codegen = { path = "../crab-codegen" }
+crab-web = { path = "../crab-web" }
+crab-pdf = { path = "../crab-pdf" }
+crab-schematic = { path = "../crab-schematic" }
+crab-layout = { path = "../crab-layout" }
+crab-sim = { path = "../crab-sim" }
