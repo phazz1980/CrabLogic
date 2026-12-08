@@ -292,3 +292,37 @@ fn feeding_from_a_busy_source_makes_a_branch_and_back_to_the_load() {
     assert!(p.feed_from("Q1", Some("Q1")).is_err());
     assert_eq!(p, before);
 }
+
+#[test]
+fn a_power_ring_is_an_error() {
+    let p = panel(
+        r#"
+[[device]]
+id = "Q1"
+kind = "breaker"
+load = "Q2"
+
+[[device]]
+id = "Q2"
+kind = "breaker"
+load = "Q1"
+"#,
+    );
+    let e = errors(&p);
+    assert!(e.iter().any(|m| m.starts_with("кольцо питания:")), "{e:?}");
+    assert_eq!(e.iter().filter(|m| m.starts_with("кольцо")).count(), 1);
+    assert!(!errors(&panel(BASE)).iter().any(|m| m.starts_with("кольцо")));
+}
+
+#[test]
+fn two_contacts_of_a_coil_cannot_share_a_terminal() {
+    let src = BASE.replace(
+        "[[device]]\nid = \"M1\"",
+        "[[device]]\nid = \"K1_2\"\nkind = \"aux\"\nof = \"K1\"\npins = \"13-14\"\n\n[[device]]\nid = \"K1_3\"\nkind = \"aux\"\nof = \"K1\"\npins = \"13-14\"\n\n[[device]]\nid = \"M1\"",
+    );
+    let e = errors(&panel(&src));
+    assert!(
+        e.iter().any(|m| m.contains("клемма «13» уже занята")),
+        "{e:?}"
+    );
+}

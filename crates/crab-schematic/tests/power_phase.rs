@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crab_core::{Library, Panel, Project};
-use crab_schematic::{build_document, Document, ItemKind, Lang, Nets, Op, WireClass};
+use crab_schematic::{build_document_unchecked, Document, ItemKind, Lang, Nets, Op, WireClass};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -62,7 +62,7 @@ from = "X1"
 fn build(panel: &str) -> (Document, Nets) {
     let mut project = Project::load(repo_path("examples/pump")).unwrap();
     project.panel = toml::from_str::<Panel>(panel).unwrap();
-    build_document(&project, &library(), Lang::Ru).unwrap()
+    build_document_unchecked(&project, &library(), Lang::Ru).unwrap()
 }
 
 /// Key of the first power wire from `from` to `to`, as the nets number it.

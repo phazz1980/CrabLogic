@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crab_core::{Library, Panel, Project};
 use crab_schematic::nets::terminals_of;
-use crab_schematic::{build_document, build_nets, Lang, BOARD};
+use crab_schematic::{build_document_unchecked, build_nets, Lang, BOARD};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -85,7 +85,7 @@ fn contacts_of_another_coil_have_no_coil_of_their_own() {
 
 #[test]
 fn the_symbol_is_drawn_and_refers_to_the_coil_of_the_target() {
-    let (doc, _) = build_document(&pump(PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(PANEL), &library(), Lang::Ru).unwrap();
     // The power symbol is there; the coil is drawn once, under K1 only.
     let k2 = doc.power_at.get("K2").expect("K2 on a power sheet");
     assert!(!doc.coil_at.contains_key("K2"));
@@ -99,7 +99,7 @@ fn the_symbol_is_drawn_and_refers_to_the_coil_of_the_target() {
 #[test]
 fn a_contactor_without_of_still_has_its_own_coil() {
     let project = pump(&PANEL.replace("of = \"K1\"\n", ""));
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     // With an empty `of` K2 is a plain contactor again (the check asks for its binding).
     assert!(!doc.coil_at.contains_key("K2"));
     assert!(doc.power_at.contains_key("K2"));
@@ -115,7 +115,7 @@ fn the_contact_table_moves_by_its_own_offset() {
     let lib = library();
     let mut project = Project::load(repo_path("examples/pump")).unwrap();
     let origin = |project: &Project| {
-        let (doc, _) = build_document(project, &lib, Lang::Ru).unwrap();
+        let (doc, _) = build_document_unchecked(project, &lib, Lang::Ru).unwrap();
         doc.sheets
             .iter()
             .flat_map(|s| s.items.iter())
@@ -166,7 +166,7 @@ fn a_cut_wire_is_not_drawn_on_the_power_sheet() {
     let lib = library();
     let project = Project::load(repo_path("examples/pump")).unwrap();
     let drawn = |project: &Project| -> Vec<String> {
-        let (doc, _) = build_document(project, &lib, Lang::Ru).unwrap();
+        let (doc, _) = build_document_unchecked(project, &lib, Lang::Ru).unwrap();
         doc.sheets
             .iter()
             .filter(|s| matches!(s.id, Some(crab_core::SheetId::Power(_))))
@@ -203,7 +203,7 @@ fn a_hand_placed_motor_and_terminal_block_take_their_shape() {
         project
             .panel_layout
             .place(id, crab_core::SheetId::Control(0), 300.0, 300.0);
-        let (doc, _) = build_document(&project, &lib, Lang::Ru).unwrap();
+        let (doc, _) = build_document_unchecked(&project, &lib, Lang::Ru).unwrap();
         let sheet = doc
             .sheets
             .iter()

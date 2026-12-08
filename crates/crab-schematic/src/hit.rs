@@ -648,17 +648,6 @@ pub fn movable(item: &Item) -> Option<(&str, String)> {
     }
 }
 
-/// Wires are bent only at their points now (`specs/panel-wire-point`): no segment of a wire
-/// is a handle any more. Kept for the editors that still ask; always `None`.
-pub fn bend_at(_sheet: &Sheet, _p: (f32, f32), _tolerance: f32) -> Option<(&str, f32)> {
-    None
-}
-
-/// See [`bend_at`]: always `None`.
-pub fn jog_at(_sheet: &Sheet, _p: (f32, f32), _tolerance: f32) -> Option<(&str, bool, bool)> {
-    None
-}
-
 /// The bend point of a wire under a point of the page: its key, its index and its place.
 pub fn point_at(
     sheet: &Sheet,

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crab_core::{check_panel, DeviceKind, Report, SheetId};
 #[cfg(test)]
 use crab_schematic::device_kind_name;
-use crab_schematic::{build_document_in, Document, Format, Lang};
+use crab_schematic::{build_document_unchecked_in, Document, Format, Lang};
 use eframe::egui::{Ui, Vec2};
 
 use crate::app::EditorApp;
@@ -116,9 +116,6 @@ enum LayoutEdit {
     Bend {
         key: String,
         y: f32,
-    },
-    ResetBend {
-        key: String,
     },
     Jog {
         key: String,
@@ -302,7 +299,7 @@ fn refresh(app: &mut EditorApp) {
     // The panel is edited step by step, so unfinished panels are drawn too; a drawing that
     // fails must not take the editor with it.
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        build_document_in(&doc.project, &app.lib, key.lang, key.format)
+        build_document_unchecked_in(&doc.project, &app.lib, key.lang, key.format)
     }));
     let document = match built {
         Ok(Ok((document, _))) => Ok(document),

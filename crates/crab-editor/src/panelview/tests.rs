@@ -1,5 +1,5 @@
 use crab_core::{ContactForm, Device, DeviceKind};
-use crab_schematic::{Align, Item, ItemKind, Op, Sheet};
+use crab_schematic::{build_document_in, Align, Item, ItemKind, Op, Sheet};
 use eframe::egui::{self, Pos2};
 
 use super::canvas::*;
@@ -174,15 +174,6 @@ fn symbol(view: &'static str, device: &str, ops: Vec<usize>) -> Item {
             ports: Vec::new(),
         },
         ops,
-    }
-}
-
-fn line(points: &[(f32, f32)]) -> Op {
-    Op::Line {
-        points: points.to_vec(),
-        width: 1.0,
-        dashed: false,
-        rgb: (0, 0, 0),
     }
 }
 
@@ -443,7 +434,9 @@ fn a_dropped_entry_is_drawn_on_its_sheet() {
                 Some(number),
                 (300.0, 300.0),
             );
-            let (doc, _) = build_document_in(&project, &lib, Lang::Ru, Format::A3).unwrap();
+            let (doc, _) =
+                crab_schematic::build_document_unchecked_in(&project, &lib, Lang::Ru, Format::A3)
+                    .unwrap();
             let sheet = doc.sheets.iter().find(|s| s.id == Some(on)).unwrap();
             let drawn = sheet
                 .items
@@ -516,32 +509,6 @@ fn only_a_symbol_of_a_device_view_can_be_moved() {
         Some(("K1", "power:K1".to_owned()))
     );
     assert_eq!(movable(&symbol("board", "A1", vec![])), None);
-}
-
-#[test]
-fn the_middle_segment_of_a_routed_wire_is_a_handle_but_a_straight_wire_is_not() {
-    let wire = |key: &str, op: usize| Item {
-        kind: ItemKind::Wire {
-            key: key.to_owned(),
-            from: crab_schematic::End::new("A", "out:0"),
-            to: crab_schematic::End::new("B", "in:0"),
-        },
-        ops: vec![op],
-    };
-    let sheet = sheet_of(
-        vec![
-            line(&[(0.0, 0.0), (0.0, 50.0), (40.0, 50.0), (40.0, 100.0)]),
-            line(&[(200.0, 0.0), (200.0, 100.0)]),
-        ],
-        vec![wire("routed", 0), wire("straight", 1)],
-    );
-    let hit = |x: f32, y: f32| bend_at(&sheet, Pos2::new(x, y), 4.0);
-    assert_eq!(hit(20.0, 51.0), Some(("routed", 50.0)));
-    // Off the segment, and on a vertical part.
-    assert_eq!(hit(20.0, 70.0), None);
-    assert_eq!(hit(0.0, 20.0), None);
-    // A straight wire has nothing to bend.
-    assert_eq!(hit(200.0, 50.0), None);
 }
 
 fn text(x: f32, y: f32, text: &str) -> Op {

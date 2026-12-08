@@ -30,12 +30,17 @@ const SYSTEM_FONTS: [(&str, &str, &str); 2] = [
 
 /// Renders the markup to PDF bytes; the error is a short text for the user.
 pub fn render(source: &str) -> Result<Vec<u8>, String> {
-    let source = source
-        .replace(FONTS_TOKEN, &format!("font: {}", font_list(false)))
-        .replace(GOST_FONTS_TOKEN, &format!("font: {}", font_list(true)));
-    let project = typst_embed::Project::from_source(source);
+    let project = typst_embed::Project::from_source(prepare(source));
     let pdf = typst_embed::render_pdf(&project, environment()).map_err(describe)?;
     Ok(pdf.bytes().to_vec())
+}
+
+/// Puts the font lists into the markup.
+fn prepare(source: &str) -> String {
+    source
+        // Only the first one: the tokens stand in the prelude, user text may repeat them later.
+        .replacen(FONTS_TOKEN, &format!("font: {}", font_list(false)), 1)
+        .replacen(GOST_FONTS_TOKEN, &format!("font: {}", font_list(true)), 1)
 }
 
 /// Typst reports errors as a list; the first lines are enough to find the cause.
@@ -113,6 +118,20 @@ mod tests {
         if let Some(out) = std::env::var_os("CRAB_PDF_OUT") {
             std::fs::write(out, &pdf).unwrap();
         }
+    }
+
+    #[test]
+    fn user_text_with_font_token_is_kept() {
+        let src = format!(
+            "{}#set text(font: GOST_FONTS)
+#let s = \"font: FONTS font: GOST_FONTS\"
+#s
+",
+            crab_pdf::PRELUDE
+        );
+        let out = super::prepare(&src);
+        assert!(out.contains("\"font: FONTS font: GOST_FONTS\""));
+        assert!(!out.contains("(font: FONTS,"));
     }
 
     /// `boards.pdf` goes into the project archive, which must save byte for byte

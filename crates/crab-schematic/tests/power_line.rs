@@ -153,9 +153,12 @@ fn default_names_follow_the_conductors() {
 #[test]
 fn the_sheets_build_with_a_line() {
     // Not drawn yet (task 5); the sheets must not fail because of it.
-    let (doc, _) =
-        crab_schematic::build_document(&pump(ONE_POLE), &library(), crab_schematic::Lang::Ru)
-            .unwrap();
+    let (doc, _) = crab_schematic::build_document_unchecked(
+        &pump(ONE_POLE),
+        &library(),
+        crab_schematic::Lang::Ru,
+    )
+    .unwrap();
     assert!(!doc.sheets.is_empty());
 }
 
@@ -169,7 +172,8 @@ fn a_feed_put_by_hand_is_drawn_as_pins() {
         .panel_layout
         .place("X1", SheetId::Control(0), 200.0, 200.0);
     let (doc, _) =
-        crab_schematic::build_document(&project, &library(), crab_schematic::Lang::Ru).unwrap();
+        crab_schematic::build_document_unchecked(&project, &library(), crab_schematic::Lang::Ru)
+            .unwrap();
     let (sheet, item) = doc
         .sheets
         .iter()
@@ -192,8 +196,12 @@ fn a_feed_put_by_hand_is_drawn_as_pins() {
 }
 
 fn buses(panel: &str) -> usize {
-    let (doc, _) =
-        crab_schematic::build_document(&pump(panel), &library(), crab_schematic::Lang::Ru).unwrap();
+    let (doc, _) = crab_schematic::build_document_unchecked(
+        &pump(panel),
+        &library(),
+        crab_schematic::Lang::Ru,
+    )
+    .unwrap();
     doc.sheets
         .iter()
         .flat_map(|s| s.items.iter())
@@ -231,7 +239,8 @@ fn the_line_and_what_hangs_on_it_are_drawn() {
     use crab_schematic::{ItemKind, Op};
     let project = pump(ONE_POLE);
     let (doc, _) =
-        crab_schematic::build_document(&project, &library(), crab_schematic::Lang::Ru).unwrap();
+        crab_schematic::build_document_unchecked(&project, &library(), crab_schematic::Lang::Ru)
+            .unwrap();
     let symbols: Vec<&str> = doc
         .sheets
         .iter()
@@ -283,7 +292,8 @@ free = true
         .panel_layout
         .place("W1", SheetId::Control(0), 200.0, 200.0);
     let (doc, _) =
-        crab_schematic::build_document(&project, &library(), crab_schematic::Lang::Ru).unwrap();
+        crab_schematic::build_document_unchecked(&project, &library(), crab_schematic::Lang::Ru)
+            .unwrap();
     let (sheet, item) = doc
         .sheets
         .iter()
@@ -309,7 +319,8 @@ free = true
 fn power_ports(project: &Project, device: &str) -> Vec<crab_schematic::Port> {
     use crab_schematic::ItemKind;
     let (doc, _) =
-        crab_schematic::build_document(project, &library(), crab_schematic::Lang::Ru).unwrap();
+        crab_schematic::build_document_unchecked(project, &library(), crab_schematic::Lang::Ru)
+            .unwrap();
     doc.sheets
         .iter()
         .flat_map(|s| s.items.iter())
@@ -378,7 +389,8 @@ fn a_line_with_its_way_up_taken_is_cut_with_a_reference() {
         .panel_layout
         .set_shift(&symbol_key("power", "M1"), rx - mx, 0.0);
     let (doc, _) =
-        crab_schematic::build_document(&project, &library(), crab_schematic::Lang::Ru).unwrap();
+        crab_schematic::build_document_unchecked(&project, &library(), crab_schematic::Lang::Ru)
+            .unwrap();
     let texts: Vec<&str> = doc
         .sheets
         .iter()
@@ -492,7 +504,8 @@ fn the_symbol_of_a_line_does_not_cover_its_rows() {
     use crab_schematic::{ItemKind, Op};
     let project = pump(ONE_POLE);
     let (doc, _) =
-        crab_schematic::build_document(&project, &library(), crab_schematic::Lang::Ru).unwrap();
+        crab_schematic::build_document_unchecked(&project, &library(), crab_schematic::Lang::Ru)
+            .unwrap();
     let (sheet, item) = doc
         .sheets
         .iter()
@@ -526,7 +539,8 @@ fn the_rows_of_a_line_can_be_carried_to_another_sheet() {
     let lib = library();
     let first = {
         let (doc, _) =
-            crab_schematic::build_document(&project, &lib, crab_schematic::Lang::Ru).unwrap();
+            crab_schematic::build_document_unchecked(&project, &lib, crab_schematic::Lang::Ru)
+                .unwrap();
         doc.sheets
             .iter()
             .position(|s| s.id == Some(SheetId::Power(0)))
@@ -535,7 +549,7 @@ fn the_rows_of_a_line_can_be_carried_to_another_sheet() {
     };
     project.panel_layout.set_line_to("W1", Some(first + 1));
     let (doc, _) =
-        crab_schematic::build_document(&project, &lib, crab_schematic::Lang::Ru).unwrap();
+        crab_schematic::build_document_unchecked(&project, &lib, crab_schematic::Lang::Ru).unwrap();
     let named = |s: &crab_schematic::Sheet| {
         s.ops
             .iter()
@@ -562,7 +576,8 @@ fn the_rows_of_a_line_can_be_carried_to_another_sheet() {
 
 fn power_sheets(project: &Project) -> Vec<crab_schematic::Sheet> {
     let (doc, _) =
-        crab_schematic::build_document(project, &library(), crab_schematic::Lang::Ru).unwrap();
+        crab_schematic::build_document_unchecked(project, &library(), crab_schematic::Lang::Ru)
+            .unwrap();
     doc.sheets
         .into_iter()
         .filter(|s| matches!(s.id, Some(crab_core::SheetId::Power(_))))
@@ -571,7 +586,8 @@ fn power_sheets(project: &Project) -> Vec<crab_schematic::Sheet> {
 
 fn first_power_number(project: &Project) -> usize {
     let (doc, _) =
-        crab_schematic::build_document(project, &library(), crab_schematic::Lang::Ru).unwrap();
+        crab_schematic::build_document_unchecked(project, &library(), crab_schematic::Lang::Ru)
+            .unwrap();
     doc.sheets
         .iter()
         .position(|s| s.id == Some(crab_core::SheetId::Power(0)))

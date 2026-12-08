@@ -8,8 +8,8 @@ use std::path::PathBuf;
 
 use crab_core::{Library, PanelLayout, Project, SheetId};
 use crab_schematic::{
-    build_document, build_nets, control, power, Document, Format, Item, ItemKind, Lang, Nets, Op,
-    Page, Sheet, TerminalXrefs, Xrefs,
+    build_document_unchecked, build_nets, control, power, Document, Format, Item, ItemKind, Lang,
+    Nets, Op, Page, Sheet, TerminalXrefs, Xrefs,
 };
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -96,7 +96,9 @@ free = true
 }
 
 fn document(project: &Project) -> Document {
-    build_document(project, &library(), Lang::Ru).unwrap().0
+    build_document_unchecked(project, &library(), Lang::Ru)
+        .unwrap()
+        .0
 }
 
 /// The sheet with the document number `number` (the title sheet is 1).
@@ -224,7 +226,7 @@ fn a_bus_that_no_line_of_the_supply_has_is_no_wire() {
         "[[link]]\nfrom = \"K1:A2\"\nto = \"bus:X9\"\n",
         &[("K1/coil", SheetId::Free(0))],
     );
-    let (doc, nets) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let key = "K1:A2>bus:X9";
     assert!(nets.wires.iter().all(|w| w.key() != key));
     assert!(doc.sheets.iter().all(|s| wire(s, key).is_none()));
@@ -275,7 +277,7 @@ fn a_wire_to_a_supply_line_ends_on_its_line_with_a_junction() {
     project
         .panel_layout
         .place("Q8", SheetId::Power(0), 130.0, 300.0);
-    let (doc, nets) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let key = "Q8:1>bus:L1";
     let on = sheet(&doc, number_of(&doc, SheetId::Power(0)));
     // The vertical wire from the breaker's terminal, down or up to the line.
@@ -324,7 +326,7 @@ fn a_wire_to_the_0v_line_has_the_number_of_the_automatic_0v_wires() {
          [[link]]\nfrom = \"K9:A2\"\nto = \"bus:0V\"\n",
     );
     let project = project_in(&text, "", &[("K9/coil", SheetId::Control(0))]);
-    let (_, nets) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (_, nets) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let auto = nets
         .wires
         .iter()
@@ -378,8 +380,8 @@ fn a_bus_link_on_a_chained_terminal_leaves_the_chain_as_it_is() {
         "[[link]]\nfrom = \"Q1:1\"\nto = \"bus:L1\"\n",
         &[],
     );
-    let (base_doc, base_nets) = build_document(&base, &library(), Lang::Ru).unwrap();
-    let (doc, nets) = build_document(&linked, &library(), Lang::Ru).unwrap();
+    let (base_doc, base_nets) = build_document_unchecked(&base, &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&linked, &library(), Lang::Ru).unwrap();
     // The automatic wires keep their numbers, the feed's L1 wire to the breaker among them.
     assert_eq!(automatic_wires(&base_nets), automatic_wires(&nets));
     // The devices of the chain stand where they stood.
@@ -411,7 +413,7 @@ fn pump_with_coil(sheet: Option<SheetId>) -> Project {
 }
 
 fn document_and_nets(project: &Project) -> (Document, Nets) {
-    build_document(project, &library(), Lang::Ru).unwrap()
+    build_document_unchecked(project, &library(), Lang::Ru).unwrap()
 }
 
 /// The key of the wire that has `device:terminal` at one of its ends.
@@ -576,7 +578,7 @@ fn a_wire_from_a_contact_to_a_supply_line_ends_on_the_line_not_in_a_reference() 
     project
         .panel_layout
         .place("S5", SheetId::Power(0), 600.0, 300.0);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let on = sheet(&doc, number_of(&doc, SheetId::Power(0)));
     let segments = wire_segments(on, "S5:13>bus:L1");
     let &(_, (x, y)) = segments
@@ -612,7 +614,7 @@ fn a_hand_wire_does_not_run_through_the_symbols_of_its_sheet() {
     project
         .panel_layout
         .place("K1/coil", SheetId::Power(0), 500.0, 150.0);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let on = sheet(&doc, number_of(&doc, SheetId::Power(0)));
     let segments = wire_segments(on, "K1:A2>M1:L1");
     assert!(segments.len() >= 3, "no wire on the sheet: {segments:?}");
@@ -649,12 +651,12 @@ to = \"M1:L1\"
         .panel_layout
         .place("K1/coil", SheetId::Power(0), 545.0, 385.0);
     let key = "K1:A2>M1:L1";
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let start = wire_segments(sheet(&doc, number_of(&doc, SheetId::Power(0))), key)[0].0;
     // A point to the left of the coil, below its terminal.
     let point = (start.0 - 30.0, start.1 + 40.0);
     project.panel_layout.add_wire_point(key, 0, point);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let on = sheet(&doc, number_of(&doc, SheetId::Power(0)));
     let segments = wire_segments(on, key);
     assert!(

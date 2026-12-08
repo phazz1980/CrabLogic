@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crab_core::{Library, Panel, Project, SheetId};
 use crab_schematic::Page;
-use crab_schematic::{build_document, Align, Document, ItemKind, Lang, Op};
+use crab_schematic::{build_document_unchecked, Align, Document, ItemKind, Lang, Op};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -66,13 +66,15 @@ fn quoted(text: &str) -> String {
 }
 
 fn document(project: &Project) -> Document {
-    build_document(project, &library(), Lang::Ru).unwrap().0
+    build_document_unchecked(project, &library(), Lang::Ru)
+        .unwrap()
+        .0
 }
 
 #[test]
 fn every_input_and_output_of_the_panel_is_on_the_control_sheet() {
     let project = pump(PUMP_PANEL);
-    let (doc, nets) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let body = &doc.sheets[2].body;
     assert!(!nets.board_terminals.is_empty());
     for t in &nets.board_terminals {
@@ -699,7 +701,7 @@ fn bound_terminal(nets: &crab_schematic::Nets, device: &str) -> String {
 /// devices between them, and the board is its channels (no board rectangle).
 #[test]
 fn a_control_sheet_is_a_ladder() {
-    let (doc, nets) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let body = control_body(&doc);
     let (plus, zero) = rails(body);
     assert!(plus < zero, "+24V {plus} выше 0V {zero}");
@@ -746,7 +748,7 @@ fn a_control_sheet_is_a_ladder() {
 /// channel to the coil, which stands above the `0V` rail.
 #[test]
 fn an_output_feeds_its_coil_from_a_channel_at_the_top() {
-    let (doc, nets) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let terminal = bound_terminal(&nets, "K1");
     let (plus, zero) = rails(control_body(&doc));
     let (_, channel_y) = symbol_origin(&doc, "board", &format!("A1/{terminal}")).expect("канал");
@@ -763,7 +765,7 @@ fn an_output_feeds_its_coil_from_a_channel_at_the_top() {
 /// from above.
 #[test]
 fn an_input_channel_stands_above_the_zero_rail() {
-    let (doc, nets) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let terminal = bound_terminal(&nets, "B1");
     let (_, zero) = rails(control_body(&doc));
     let (_, top) = symbol_origin(&doc, "board", &format!("A1/{terminal}")).expect("канал");
@@ -809,7 +811,7 @@ kind = "sensor"
 bind = "sensor.out"
 of = "M1"
 "#;
-    let (doc, nets) = build_document(&pump(MOTOR), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(MOTOR), &library(), Lang::Ru).unwrap();
     let mut columns: Vec<(f32, String)> = nets
         .board_terminals
         .iter()
@@ -836,7 +838,7 @@ of = "M1"
         .logic
         .blocks
         .push(toml::from_str("id = \"out2\"\ntype = \"digital_out\"\npin = 27\n").unwrap());
-    let (doc, nets) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let mut columns: Vec<(f32, String)> = nets
         .board_terminals
         .iter()
@@ -857,7 +859,7 @@ of = "M1"
 /// Every column names its tag under the rails: a movable caption per device.
 #[test]
 fn column_captions_name_the_tags() {
-    let (doc, nets) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let body = control_body(&doc);
     let sheet = doc
         .sheets
@@ -879,7 +881,7 @@ fn column_captions_name_the_tags() {
 /// terminal, which is drawn in its column.
 #[test]
 fn a_hand_wire_from_a_terminal_joins_its_channel() {
-    let (_, nets) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (_, nets) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let terminal = bound_terminal(&nets, "K1");
     let mut project = pump(&format!(
         "{PUMP_PANEL}\n[[device]]\nid = \"K9\"\nkind = \"contactor\"\nfree = true\n\
@@ -947,7 +949,7 @@ fn the_rails_run_to_the_right_edge_of_the_sheet() {
 /// the top edge of an input and on the bottom edge of an output.
 #[test]
 fn channel_text_keeps_clear_of_its_terminal() {
-    let (doc, nets) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let mut checked = 0;
     for sheet in &doc.sheets {
         for item in &sheet.items {
@@ -1038,7 +1040,7 @@ fn series_contacts_fit_between_the_channel_and_the_coil() {
             "\n[[device]]\nid = \"K1_{i}\"\nkind = \"aux\"\nof = \"K1\"\nseries = \"K1\"\n"
         ));
     }
-    let (doc, nets) = build_document(&pump(&panel), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(&panel), &library(), Lang::Ru).unwrap();
     let terminal = bound_terminal(&nets, "K1");
     let (_, channel_top) = symbol_origin(&doc, "board", &format!("A1/{terminal}")).expect("канал");
     // The channel is 34 high: its terminal is on the bottom edge. A contact is 50 high.

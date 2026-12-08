@@ -146,6 +146,9 @@ pub fn mains(supply: Supply) -> &'static [&'static str] {
     }
 }
 
+/// Stored wire numbers above this are taken for garbage and renumbered.
+const MAX_WIRE_NUMBER: u32 = 100_000;
+
 /// What the name of a supply line's conductor gets for its supply side pin.
 pub const LINE_IN: &str = "_in";
 
@@ -748,10 +751,14 @@ pub fn build_nets(project: &Project, lib: &Library) -> Nets {
     // Protective earth to everything that has a body to earth and to the terminal blocks; it
     // comes from the nearest terminal block above the device, else from the feed.
     for t in devices.iter().filter(|d| {
-        matches!(
+        (matches!(
             d.kind,
             DeviceKind::Motor | DeviceKind::Load | DeviceKind::Psu | DeviceKind::Terminal
-        ) && in_chain(d)
+        ) || (d.kind == DeviceKind::Module
+            && panel
+                .element(&d.element)
+                .is_some_and(|e| e.terminals().any(|(_, t)| t == "PE"))))
+            && in_chain(d)
             && !(d.kind == DeviceKind::Terminal && d.no_pe)
     }) {
         let mut above = feeder.get(t.id.as_str()).copied();
@@ -1056,13 +1063,13 @@ pub fn build_nets(project: &Project, lib: &Library) -> Nets {
         let kept = members
             .iter()
             .filter_map(|&i| panel.wire_numbers.get(&wires[i].key()).copied())
-            .find(|n| *n > 0 && used.insert(*n));
+            .find(|n| (1..=MAX_WIRE_NUMBER).contains(n) && used.insert(*n));
         match kept {
             Some(number) => members.iter().for_each(|&i| wires[i].number = number),
             None => fresh.push(net),
         }
     }
-    let start = used.iter().copied().max().unwrap_or(0) + 1;
+    let start = used.iter().copied().max().unwrap_or(0).saturating_add(1);
     for (net, number) in fresh.into_iter().zip(start..) {
         nets[net].iter().for_each(|&i| wires[i].number = number);
     }

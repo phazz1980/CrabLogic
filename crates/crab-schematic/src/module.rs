@@ -259,7 +259,16 @@ pub fn feed_module(panel: &mut Panel, module: &str, source: Option<&str>) -> Res
         .copied()
         .filter(|l| *l != "PE")
         .collect();
-    for (i, end) in ends.iter().enumerate() {
+    // The pins pair with the sources by the name of the conductor (`L1`, `N`); the earth pin is
+    // wired by the earth wires of the nets, not here. A name that is no conductor goes by order.
+    let mut k = 0;
+    for end in &ends {
+        let pin = end.split_once(':').map_or("", |(_, p)| p);
+        if pin == "PE" {
+            continue;
+        }
+        let i = lines.iter().position(|l| *l == pin).unwrap_or(k);
+        k += 1;
         let to = match (outputs.get(i), lines.get(i)) {
             (Some(out), _) => format!("{source}:{out}"),
             (None, Some(line)) => format!("bus:{line}"),

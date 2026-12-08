@@ -1,6 +1,6 @@
 //! Designations with the number of the sheet (`K17.1`: the first device of its kind on sheet 17).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crab_core::{DeviceKind, Panel};
 
@@ -34,11 +34,27 @@ pub fn sheet_designations(doc: &Document, panel: &Panel) -> Vec<(String, String)
             .or_default()
             .push((column, index, &device.id));
     }
+    // The designations of devices that keep theirs must not be given again.
+    let renamed: HashSet<&str> = groups.values().flatten().map(|e| e.2).collect();
+    let mut taken: HashSet<String> = panel
+        .devices
+        .iter()
+        .filter(|d| !renamed.contains(d.id.as_str()))
+        .map(|d| d.id.clone())
+        .collect();
     let mut names = Vec::new();
     for ((sheet, letter), mut devices) in groups {
         devices.sort_unstable();
-        for (n, (_, _, id)) in devices.into_iter().enumerate() {
-            names.push((id.to_owned(), format!("{letter}{sheet}.{}", n + 1)));
+        let mut n = 0;
+        for (_, _, id) in devices {
+            let name = loop {
+                n += 1;
+                let name = format!("{letter}{sheet}.{n}");
+                if taken.insert(name.clone()) {
+                    break name;
+                }
+            };
+            names.push((id.to_owned(), name));
         }
     }
     names

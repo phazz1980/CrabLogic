@@ -325,13 +325,12 @@ pub(crate) struct Hand<'a> {
 
 /// Whether the item put on the sheet `at` is drawn on the sheet `on`: its own sheet, or, for a
 /// sheet past the last one of its kind (`last` is the number of the last sheet of the kind the
-/// generator makes), the last sheet of that kind. Free sheets are only drawn on their own.
+/// generator makes), the last sheet of that kind. A free sheet past the cap (`MAX_SHEETS`) lands on the last one.
 fn drawn_on(at: SheetId, on: SheetId, last: usize) -> bool {
     match (at, on) {
-        (SheetId::Free(k), SheetId::Free(n)) => k == n,
-        (SheetId::Power(k), SheetId::Power(n)) | (SheetId::Control(k), SheetId::Control(n)) => {
-            k == n || (n == last && k > last)
-        }
+        (SheetId::Power(k), SheetId::Power(n))
+        | (SheetId::Control(k), SheetId::Control(n))
+        | (SheetId::Free(k), SheetId::Free(n)) => k == n || (n == last && k > last),
         _ => false,
     }
 }
@@ -380,7 +379,12 @@ pub(crate) fn draw_hand(
             continue;
         }
         let (dx, dy) = layout.shift(&symbol_key("control", key));
-        let origin = (at.x + dx, at.y + dy);
+        // A coordinate from the file may be far off the page (or not a number).
+        let near = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
+        let origin = (
+            near(at.x + dx, page.x0() - 100.0, page.x1() + 100.0),
+            near(at.y + dy, page.y0() - 100.0, page.y1() + 100.0),
+        );
         draw_placed(c, hand, key, origin, sheet, pins);
         if let Some((name, xref)) = placed_xref(panel, key, origin, page, sheet) {
             found.insert(name, xref);
@@ -706,6 +710,7 @@ pub(crate) fn contact_table(
     device: &Device,
     power: &Xrefs,
     coils: &Xrefs,
+    nets: &Nets,
 ) -> ContactTable {
     if !panel.has_own_coil(device) {
         return ContactTable::default();
@@ -717,6 +722,11 @@ pub(crate) fn contact_table(
         .into_iter()
         .filter(|t| t != "A1" && t != "A2" && own_poles)
         .collect();
+    // The rows follow the conductors the device really gets (as the wires do), not its default poles.
+    let poles: Vec<String> = match nets.conductors.get(&device.id).filter(|c| !c.is_empty()) {
+        Some(c) => poles.into_iter().take(2 * c.len()).collect(),
+        None => poles,
+    };
     let pole_at = power.get(&device.id).map(|at| at.to_string());
     let mut rows: Vec<ContactRow> = poles
         .chunks(2)
@@ -920,7 +930,7 @@ pub(crate) fn draw_placed(
             draw_manual(c, panel, device, origin, leave_out, pins);
         }
         Some(COIL) if coil_device => {
-            let table = contact_table(panel, device, refs.power, refs.coils);
+            let table = contact_table(panel, device, refs.power, refs.coils, hand.nets);
             let shift = layout.shift(&symbol_key("control", &part_key(id, TABLE)));
             draw_coil(c, device, key, origin, (&table, shift), pins);
         }
@@ -1301,6 +1311,9 @@ fn step_out((x, y): (f32, f32), d: Dir) -> (f32, f32) {
     }
 }
 
+/// The most nodes the detour search grid may have.
+const MAX_DETOUR_NODES: f64 = 200_000.0;
+
 /// The coordinates of one axis of the search grid: the grid step from `start` over `lo..=hi`,
 /// with `goal` on it too.
 fn lattice(start: f32, goal: f32, lo: f32, hi: f32) -> Vec<f32> {
@@ -1337,6 +1350,12 @@ fn detour(
         (lo - DETOUR_MARGIN, hi + DETOUR_MARGIN)
     };
     let ((x0, x1), (y0, y1)) = (span(|p| p.0), span(|p| p.1));
+    // A grid of a far-off symbol would eat the memory: the plain route stays (also for NaN).
+    let nodes = (f64::from(x1 - x0) / f64::from(DETOUR_STEP) + 2.0)
+        * (f64::from(y1 - y0) / f64::from(DETOUR_STEP) + 2.0);
+    if nodes.is_nan() || nodes > MAX_DETOUR_NODES {
+        return None;
+    }
     let xs = lattice(start.0, goal.0, x0, x1);
     let ys = lattice(start.1, goal.1, y0, y1);
     let (nx, ny) = (xs.len(), ys.len());
@@ -1812,7 +1831,7 @@ fn draw_output(c: &mut Canvas, l: &Ladder, row: &Row, x: f32, pins: &mut Pins, p
     if coil_apart {
         return;
     }
-    let table = contact_table(l.panel, device, l.contacts, l.coils);
+    let table = contact_table(l.panel, device, l.contacts, l.coils, l.nets);
     let item = c.begin(ItemKind::Symbol {
         view: "control",
         device: device.id.clone(),

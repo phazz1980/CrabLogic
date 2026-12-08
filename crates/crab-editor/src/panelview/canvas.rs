@@ -118,17 +118,6 @@ fn label_rect_at(sheet: &Sheet, p: Pos2) -> Option<Rect> {
     hit::label_rect_at(sheet, at(p)).map(rect)
 }
 
-/// The wire whose middle segment is under a point of the page: its key and the height of the
-/// segment (see [`hit::bend_at`]).
-pub(super) fn bend_at(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<(&str, f32)> {
-    hit::bend_at(sheet, at(p), tolerance)
-}
-
-/// The vertical segment at an end of a wire under a point of the page (see [`hit::jog_at`]).
-fn jog_at(sheet: &Sheet, p: Pos2, tolerance: f32) -> Option<(&str, bool, bool)> {
-    hit::jog_at(sheet, at(p), tolerance)
-}
-
 /// What a frame on the sheet picks: the devices whose symbols touch it and the wires with a point
 /// in it (keys).
 fn group_in(sheet: &Sheet, frame: Rect) -> (Vec<String>, Vec<String>) {
@@ -692,17 +681,10 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             });
         } else if ref_at(sheet, p).is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        } else if let Some((key, _)) = bend_at(sheet, p, tolerance) {
-            // The wire that can be moved is lit.
-            light_wire(&painter, &view, sheet, key, accent);
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         } else if let Some(hit) = bus_hit(sheet, p, tolerance) {
             // The supply line that can be moved is lit.
             light_bus(&painter, &view, sheet, hit, accent);
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        } else if let Some((key, ..)) = jog_at(sheet, p, tolerance) {
-            light_wire(&painter, &view, sheet, key, accent);
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         } else if let Some(item) = symbol_at(sheet, p).filter(|i| movable(i).is_some()) {
             // The element that can be moved is framed.
             if let Some(r) = item_bounds(sheet, item) {
@@ -1074,25 +1056,7 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
         }
     }
     if resp.double_clicked() && !resp.interact_pointer_pos().is_some_and(in_title) {
-        if let Some((key, _)) = resp
-            .interact_pointer_pos()
-            .and_then(|pos| bend_at(sheet, page_at(pos), tolerance))
-        {
-            layout_edit = Some(LayoutEdit::ResetBend {
-                key: key.to_owned(),
-            });
-        } else if let Some((key, start, _)) = resp
-            .interact_pointer_pos()
-            .and_then(|pos| jog_at(sheet, page_at(pos), tolerance))
-        {
-            // A double click puts the wire back: both of its ends.
-            layout_edit = Some(LayoutEdit::Jog {
-                key: key.to_owned(),
-                start,
-                both: true,
-                x: None,
-            });
-        } else if let Some(device) = resp
+        if let Some(device) = resp
             .interact_pointer_pos()
             .and_then(|pos| symbol_at(sheet, page_at(pos)))
             .and_then(|item| item.device())
@@ -1303,8 +1267,7 @@ fn draw_sheet(app: &mut EditorApp, ui: &mut Ui, cache: &Cache) {
             view_state.highlight = Some((sheet_index, zone));
         }
     }
-    let reset_bend = matches!(layout_edit, Some(LayoutEdit::ResetBend { .. }));
-    if resp.double_clicked() && !reset_bend {
+    if resp.double_clicked() {
         view_state.zoom = 1.0;
         view_state.pan = Vec2::ZERO;
         view_state.highlight = None;
@@ -1552,9 +1515,6 @@ fn apply_layout_edit(doc: &mut crate::doc::Doc, edit: LayoutEdit) {
                     l.set_jog(&key, !start, x);
                 }
             });
-        }
-        LayoutEdit::ResetBend { key } => {
-            doc.edit_panel_layout(None, |l| l.set_bend(&key, None));
         }
         LayoutEdit::BusTo { index, k, to } => {
             doc.edit_panel_layout(Some(format!("busto:{index}:{k:?}")), |l| match k {

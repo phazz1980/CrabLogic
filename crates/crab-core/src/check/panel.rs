@@ -828,6 +828,70 @@ pub fn check_panel(project: &Project, lib: &Library) -> Report {
         }
     }
 
+    // The power feed graph (as the schematic builds it): a device hangs on its `from`, else on
+    // the device whose `load` names it, a supply line hangs on its `of`. A ring has no start.
+    let mut parent: HashMap<&str, &str> = HashMap::new();
+    for line in panel.devices.iter().filter(|d| d.kind == DeviceKind::Line) {
+        if panel.device(&line.of).is_some_and(|s| s.id != line.id) {
+            parent.insert(&line.id, &line.of);
+        }
+    }
+    for d in &panel.devices {
+        if d.load != d.id && panel.device(&d.load).is_some() {
+            parent.entry(&d.load).or_insert(&d.id);
+        }
+    }
+    for d in panel.devices.iter().filter(|d| !d.from.is_empty()) {
+        if d.from != d.id && panel.device(&d.from).is_some() {
+            parent.insert(&d.id, &d.from);
+        }
+    }
+    let mut reported: Vec<&str> = Vec::new();
+    for start in &panel.devices {
+        let mut path = vec![start.id.as_str()];
+        while let Some(&up) = path.last().and_then(|c| parent.get(c)) {
+            if let Some(i) = path.iter().position(|&p| p == up) {
+                let ring = &path[i..];
+                if !ring.iter().any(|r| reported.contains(r)) {
+                    reported.extend(ring);
+                    // Printed from the feeding side: the arrows follow the current.
+                    let names: Vec<&str> = ring
+                        .iter()
+                        .rev()
+                        .chain(ring.iter().rev().take(1))
+                        .copied()
+                        .collect();
+                    error(format!("кольцо питания: {}", names.join(" → ")));
+                }
+                break;
+            }
+            path.push(up);
+        }
+    }
+
+    // Two contacts of one coil with the same hand-set terminal merge into one wire.
+    for coil in &panel.devices {
+        let mut used: Vec<(&str, &str)> = Vec::new();
+        for contact in panel.aux_of(&coil.id) {
+            for pin in contact
+                .pins
+                .split('-')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                if let Some((other, _)) = used.iter().find(|(o, p)| *p == pin && *o != contact.id) {
+                    error(format!(
+                        "{}: клемма «{pin}» уже занята контактом {other} той же катушки {}",
+                        contact.designation(),
+                        coil.designation()
+                    ));
+                } else {
+                    used.push((&contact.id, pin));
+                }
+            }
+        }
+    }
+
     // Every input and output of the project needs a device.
     let unused = project.unused_tags(lib);
     let mut free: Vec<(&str, TagIo)> = tags

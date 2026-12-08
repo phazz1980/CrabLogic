@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crab_core::{Library, Panel, Project, SheetId};
-use crab_schematic::{build_document, build_nets, render_pdf, source, Error, Lang};
+use crab_schematic::{build_document_unchecked, build_nets, render_pdf, source, Error, Lang};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -71,7 +71,7 @@ fn quoted(text: &str) -> String {
 
 #[test]
 fn pump_panel_makes_a_title_sheet_a_power_sheet_and_a_control_sheet() {
-    let (doc, nets) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let titles: Vec<&str> = doc.sheets.iter().map(|s| s.title.as_str()).collect();
     assert_eq!(
         titles,
@@ -116,7 +116,7 @@ fn pump_panel_makes_a_title_sheet_a_power_sheet_and_a_control_sheet() {
 
 #[test]
 fn title_sheet_lists_the_sheets_and_says_what_the_controller_does_not_do() {
-    let (doc, _) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let title = &doc.sheets[0].body;
     for text in [
         "Электрическая документация щита",
@@ -140,7 +140,7 @@ fn title_sheet_lists_the_sheets_and_says_what_the_controller_does_not_do() {
 
 #[test]
 fn title_sheet_is_in_the_other_language_too() {
-    let (doc, _) = build_document(&pump(PUMP_PANEL), &library(), Lang::En).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::En).unwrap();
     assert_eq!(doc.sheets[0].title, "Title sheet");
     let title = &doc.sheets[0].body;
     assert!(title.contains(&quoted("Electrical documentation of the panel")));
@@ -150,7 +150,7 @@ fn title_sheet_is_in_the_other_language_too() {
 
 #[test]
 fn captions_follow_the_language() {
-    let (doc, _) = build_document(&pump(PUMP_PANEL), &library(), Lang::En).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::En).unwrap();
     assert_eq!(doc.sheets[1].title, "Power circuit");
     let text = source(&pump(PUMP_PANEL), &library(), Lang::En).unwrap();
     assert!(text.contains(&quoted("Project")));
@@ -173,7 +173,7 @@ fn many_branches_are_split_between_sheets() {
              [[device]]\nid = \"M{i}\"\nkind = \"motor\"\n"
         ));
     }
-    let (doc, _) = build_document(&pump(&panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(&panel), &library(), Lang::Ru).unwrap();
     let power: Vec<&str> = doc
         .sheets
         .iter()
@@ -214,7 +214,7 @@ fn chain_that_is_too_long_is_cut_and_the_cuts_are_marked() {
         ));
     }
     panel.push_str("[[device]]\nid = \"M1\"\nkind = \"motor\"\n");
-    let (doc, nets) = build_document(&pump(&panel), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(&panel), &library(), Lang::Ru).unwrap();
     // The first three breakers stand across the entering lines; the other 14 devices, 8 rows on a
     // sheet: two segments in two columns of one sheet.
     let power: Vec<_> = doc
@@ -268,7 +268,7 @@ fn zones_of_the_power_devices_are_the_zones_where_they_are_drawn() {
         ));
     }
     panel.push_str("[[device]]\nid = \"M1\"\nkind = \"motor\"\n");
-    let (doc, _) = build_document(&pump(&panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(&panel), &library(), Lang::Ru).unwrap();
     for id in ["Q1", "Q5", "Q6", "Q8", "M1"] {
         let place = &doc.power_at[id];
         let body = &doc.sheets[place.sheet - 1].body;
@@ -296,7 +296,7 @@ fn zones_of_the_power_devices_are_the_zones_where_they_are_drawn() {
 #[test]
 fn panel_without_power_circuits_has_no_power_sheet() {
     let panel = "[[device]]\nid = \"B1\"\nkind = \"sensor\"\nbind = \"sensor.out\"\n";
-    let (doc, _) = build_document(&pump(panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(panel), &library(), Lang::Ru).unwrap();
     let titles: Vec<&str> = doc.sheets.iter().map(|s| s.title.as_str()).collect();
     assert_eq!(
         titles,
@@ -313,7 +313,7 @@ fn panel_without_power_circuits_has_no_power_sheet() {
 #[test]
 fn nothing_to_draw_means_no_sheets_not_even_a_title() {
     let panel = "[[device]]\nid = \"X1\"\nkind = \"feed\"\n";
-    let (doc, _) = build_document(&pump(panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(panel), &library(), Lang::Ru).unwrap();
     assert!(doc.sheets.is_empty());
 }
 
@@ -321,7 +321,7 @@ fn nothing_to_draw_means_no_sheets_not_even_a_title() {
 fn panel_without_bound_devices_has_no_control_sheet() {
     let panel =
         "[[device]]\nid = \"X1\"\nkind = \"feed\"\n[[device]]\nid = \"M1\"\nkind = \"motor\"\n";
-    let (doc, _) = build_document(&pump(panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(panel), &library(), Lang::Ru).unwrap();
     assert!(doc.sheets.iter().all(|s| s.title != "Цепи управления"));
 }
 
@@ -403,7 +403,7 @@ load = "M1"
 id = "M1"
 kind = "motor"
 "#;
-    let (doc, nets) = build_document(&pump(panel), &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&pump(panel), &library(), Lang::Ru).unwrap();
     assert!(!doc.sheets.is_empty());
     assert!(nets.wires.iter().any(|w| w.key() == "X1.1:PE>M1:PE"));
 }
@@ -416,7 +416,7 @@ fn a_bus_refers_to_the_sheets_it_goes_on_to_and_comes_from() {
     for n in 1..=16 {
         panel.push_str(&format!("[[device]]\nid = \"Q{n}\"\nkind = \"breaker\"\n"));
     }
-    let (doc, _) = build_document(&pump(&panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(&panel), &library(), Lang::Ru).unwrap();
     let power: Vec<&crab_schematic::Sheet> = doc
         .sheets
         .iter()
@@ -482,7 +482,7 @@ kind = "motor"
 /// terminals with the sheet number, and the names of the conductors at the motor.
 #[test]
 fn auxiliary_contacts_terminals_and_motor_names_are_drawn() {
-    let (doc, _) = build_document(&pump(CONTACTS_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(CONTACTS_PANEL), &library(), Lang::Ru).unwrap();
     let body = &doc.sheets[1].body;
     for text in [
         "13", "14", "21", "22", "2.1", "2.4", "2.5PE", "U", "V", "W", "-X1.1",
@@ -506,7 +506,7 @@ fn the_sheets_with_contacts_and_terminals_make_a_pdf() {
 #[test]
 fn the_earth_of_a_motor_behind_a_terminal_block_runs_up() {
     use crab_schematic::scene::ItemKind;
-    let (doc, _) = build_document(&pump(CONTACTS_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(CONTACTS_PANEL), &library(), Lang::Ru).unwrap();
     let sheet = &doc.sheets[1];
     assert!(sheet.body.contains(&quoted("PE")));
     let wire = sheet
@@ -539,7 +539,9 @@ fn the_earth_of_a_motor_behind_a_terminal_block_runs_up() {
 /// The references of the sheets are links in the PDF: a click goes to the sheet they name.
 #[test]
 fn the_references_are_links_in_the_typst_source_and_in_the_pdf() {
-    let text = source(&pump(CONTACTS_PANEL), &library(), Lang::Ru).unwrap();
+    // The panel is unfinished (a sensor without a device): only the drawing is under test.
+    let (doc, _) = build_document_unchecked(&pump(CONTACTS_PANEL), &library(), Lang::Ru).unwrap();
+    let text = crab_schematic::doc::typst_source(&doc, Lang::Ru);
     assert!(text.contains("link((page: "), "no link in the source");
     // A link never names a page that is not there.
     let total = text.matches("#pagebreak()").count() + 1;
@@ -583,13 +585,13 @@ form = "no"
 id = "M1"
 kind = "motor"
 "#;
-    let (doc, _) = build_document(&pump(panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(panel), &library(), Lang::Ru).unwrap();
     let body = &doc.sheets[1].body;
     // No contact terminals `13` / `14` beside the contactor.
     assert!(!body.contains(&quoted("13")) && !body.contains(&quoted("14")));
     // The same contact on the breaker is drawn.
     let with_breaker = panel.replace("of = \"K1\"", "of = \"Q1\"");
-    let (doc, _) = build_document(&pump(&with_breaker), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(&with_breaker), &library(), Lang::Ru).unwrap();
     assert!(doc.sheets[1].body.contains(&quoted("13")));
 }
 
@@ -605,7 +607,7 @@ fn a_normally_closed_contact_has_the_hook_under_its_blade() {
              [[device]]\nid = \"Q1\"\nkind = \"breaker\"\n\
              [[device]]\nid = \"Q1_1\"\nkind = \"aux\"\nof = \"Q1\"\nform = \"{form}\"\n"
         );
-        let (doc, _) = build_document(&pump(&panel), &library(), Lang::Ru).unwrap();
+        let (doc, _) = build_document_unchecked(&pump(&panel), &library(), Lang::Ru).unwrap();
         doc.sheets[1]
             .ops
             .iter()
@@ -632,7 +634,7 @@ fn a_normally_closed_contact_has_the_hook_under_its_blade() {
 #[test]
 fn a_contactor_has_no_coil_beside_the_contacts() {
     use crab_schematic::Op;
-    let (doc, _) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let power = &doc.sheets[1];
     // The coil was a 20 x 40 rectangle next to the poles.
     assert!(
@@ -673,7 +675,7 @@ kind = \"sensor\"
 of = \"M1\"
 bind = \"pressure\"
 ";
-    let (doc, _) = build_document(&pump(panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(panel), &library(), Lang::Ru).unwrap();
     assert!(doc.sheets[1].body.contains(&quoted("-B1")));
     // Without the sensor nothing of the kind is drawn.
     let plain = "supply = \"ac230\"
@@ -685,7 +687,7 @@ load = \"M1\"
 id = \"M1\"
 kind = \"motor\"
 ";
-    let (doc, _) = build_document(&pump(plain), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(plain), &library(), Lang::Ru).unwrap();
     assert!(!doc.sheets[1].body.contains(&quoted("-B1")));
 }
 
@@ -719,7 +721,7 @@ id = "M1"
 kind = "motor"
 "#;
     let project = pump(panel);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let origin = |id: &str| {
         doc.sheets[1]
             .items
@@ -776,7 +778,7 @@ id = "M2"
 kind = "motor"
 "#;
     let project = pump(panel);
-    let (doc, nets) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     // K2 hangs on the output of K1 as well as M1 does.
     let wire = nets
         .wires
@@ -835,13 +837,13 @@ kind = "breaker"
 free = true
 "#;
     let mut project = pump(panel);
-    let (doc, nets) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     assert!(!doc.power_at.contains_key("Q2"));
     assert!(nets.wires.iter().all(|w| w.to.device != "Q2"));
     // Connected straight to the feed, it appears.
     project.panel.reconnect_power("Q2", None).unwrap();
     assert!(!project.panel.device("Q2").unwrap().free);
-    let (doc, nets) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     assert!(doc.power_at.contains_key("Q2"));
     assert!(nets.wires.iter().any(|w| w.to.device == "Q2"));
 }
@@ -886,7 +888,7 @@ kind = "motor"
 
 #[test]
 fn the_neutral_passes_a_three_pole_breaker_without_a_break() {
-    let (doc, _) = build_document(&pump(THREE_POLE), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(THREE_POLE), &library(), Lang::Ru).unwrap();
     let phase = bus_points(&doc, 0);
     let neutral = bus_points(&doc, 3);
     // The phase rises from the breaker, the neutral from the entry below it.
@@ -896,12 +898,12 @@ fn the_neutral_passes_a_three_pole_breaker_without_a_break() {
 #[test]
 fn a_supply_line_can_be_moved_up_and_down() {
     let mut project = pump(THREE_POLE);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let (before, other) = (bus_points(&doc, 0), bus_points(&doc, 1));
     project
         .panel_layout
         .set_shift(&crab_core::bus_key(0, 0), 0.0, 20.0);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let (after, other_after) = (bus_points(&doc, 0), bus_points(&doc, 1));
     assert_eq!(after[1].1, before[1].1 + 20.0);
     assert_eq!(other_after[1].1, other[1].1);
@@ -950,7 +952,7 @@ fn a_device_put_on_the_control_sheet_is_drawn_with_its_terminals_and_wires() {
     project
         .panel_layout
         .place("Q9", SheetId::Control(0), 300.0, 300.0);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let sheet = doc
         .sheets
         .iter()
@@ -1001,7 +1003,7 @@ fn a_device_put_on_the_power_sheet_is_drawn_there_not_on_the_control_sheet() {
     project
         .panel_layout
         .place("Q9", SheetId::Power(0), 300.0, 300.0);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let has_q9 = |title: &str| {
         doc.sheets
             .iter()
@@ -1020,7 +1022,7 @@ fn a_device_put_on_the_power_sheet_is_drawn_there_not_on_the_control_sheet() {
     project
         .panel_layout
         .place("Q2", SheetId::Power(0), 300.0, 300.0);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let manual_q2 = doc
         .sheets
         .iter()
@@ -1043,7 +1045,7 @@ fn a_coil_of_a_free_contactor_put_on_the_power_sheet_is_its_own_symbol() {
     project
         .panel_layout
         .place("K9/coil", SheetId::Power(0), 300.0, 300.0);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let drawn = doc
         .sheets
         .iter()
@@ -1067,7 +1069,7 @@ fn a_coil_put_by_hand_on_the_power_sheet_is_the_place_of_its_contactor() {
     project
         .panel_layout
         .place("K9/coil", SheetId::Power(0), 300.0, 300.0);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let coil = &doc.coil_at["K9"];
     assert!(doc.sheets[coil.sheet - 1]
         .title
@@ -1116,7 +1118,7 @@ fn earth_x(sheet: &crab_schematic::Sheet, id: &str) -> Option<f32> {
 
 #[test]
 fn power_columns_have_captions_with_the_load() {
-    let (doc, _) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let (index, texts) = caption_of(&doc, "M1").expect("подпись колонки -M1");
     let sheet = &doc.sheets[index];
     let x = earth_x(sheet, "M1").expect("земля двигателя");
@@ -1139,7 +1141,7 @@ const TEXT_HALF: f32 = 6.0;
 #[test]
 fn a_caption_stays_below_the_drawing() {
     use crab_schematic::{ItemKind, Op};
-    let (doc, _) = build_document(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(PUMP_PANEL), &library(), Lang::Ru).unwrap();
     let (index, caption) = caption_of(&doc, "M1").expect("подпись колонки -M1");
     let sheet = &doc.sheets[index];
     // The lowest point of the symbols and the wires of the sheet (the caption is not one of them).
@@ -1178,7 +1180,7 @@ fn a_long_caption_takes_three_lines_at_most() {
         r#"rating = "0,75 кВт""#,
         r#"rating = "0,75 кВт 1500 об/мин IP55 насос подачи воды""#,
     );
-    let (doc, _) = build_document(&pump(&panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(&panel), &library(), Lang::Ru).unwrap();
     let (_, caption) = caption_of(&doc, "M1").expect("подпись колонки -M1");
     assert_eq!(caption.len(), 3, "{caption:?}");
     assert!(caption[2].2.ends_with('…'), "{caption:?}");
@@ -1202,7 +1204,7 @@ kind = "terminal"
 id = "Q2"
 kind = "breaker"
 "#;
-    let (doc, _) = build_document(&pump(panel), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(panel), &library(), Lang::Ru).unwrap();
     for id in ["Q1", "X2", "Q2"] {
         assert!(caption_of(&doc, id).is_none(), "подпись у {id}");
     }
@@ -1356,7 +1358,7 @@ kind = "load"
 /// without a feeder or a load is not drawn there.
 #[test]
 fn a_relay_contact_with_a_load_is_drawn_on_the_power_sheet() {
-    let (doc, _) = build_document(&pump(RELAY_PANEL), &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&pump(RELAY_PANEL), &library(), Lang::Ru).unwrap();
     assert!(doc.power_at.contains_key("K2_1"));
     assert!(doc.power_at.contains_key("K2_2"));
     assert!(!doc.power_at.contains_key("K2_3"));
@@ -1378,7 +1380,8 @@ fn bound_relay_panel() -> String {
 /// Under the designation of a relay contact on the power sheet stands the place of the relay coil.
 #[test]
 fn a_relay_contact_on_the_power_sheet_refers_to_the_coil() {
-    let (doc, _) = build_document(&pump(&bound_relay_panel()), &library(), Lang::Ru).unwrap();
+    let (doc, _) =
+        build_document_unchecked(&pump(&bound_relay_panel()), &library(), Lang::Ru).unwrap();
     let coil = doc
         .coil_at
         .get("K2")
@@ -1409,7 +1412,8 @@ fn a_relay_contact_on_the_power_sheet_refers_to_the_coil() {
 /// the coil, with the place where it stands on the power sheet.
 #[test]
 fn a_relay_contact_with_a_load_stays_in_the_contact_table() {
-    let (doc, _) = build_document(&pump(&bound_relay_panel()), &library(), Lang::Ru).unwrap();
+    let (doc, _) =
+        build_document_unchecked(&pump(&bound_relay_panel()), &library(), Lang::Ru).unwrap();
     assert!(doc.coil_at.contains_key("K2"));
     for id in ["K2_1", "K2_2"] {
         assert!(
@@ -1439,7 +1443,7 @@ fn a_sensor_through_a_terminal_block_is_drawn_with_its_terminals() {
         "bind = \"sensor.out\"\nvia = \"X2\"",
     ) + "\n[[device]]\nid = \"X2\"\nkind = \"terminal\"\n";
     let project = pump(&panel);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let wires: Vec<String> = doc
         .sheets
         .iter()
@@ -1483,7 +1487,7 @@ load = "K9"
     project
         .panel_layout
         .place("K9/coil", SheetId::Free(0), 300.0, 300.0);
-    let (doc, _) = build_document(&project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(&project, &library(), Lang::Ru).unwrap();
     let wires: Vec<String> = doc
         .sheets
         .iter()
@@ -1535,7 +1539,7 @@ kind = "load"
 /// The wires from `K2.1` that are drawn as a stub (a short line only) on the power sheets.
 fn stubbed_wires_to_e1(project: &Project) -> Vec<String> {
     use crab_schematic::{ItemKind, Op};
-    let (doc, nets) = build_document(project, &library(), Lang::Ru).unwrap();
+    let (doc, nets) = build_document_unchecked(project, &library(), Lang::Ru).unwrap();
     let keys: Vec<_> = nets
         .wires
         .iter()

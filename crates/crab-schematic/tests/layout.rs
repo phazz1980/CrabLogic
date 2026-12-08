@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crab_core::{symbol_key, Library, Project};
 use crab_schematic::doc::typst_source;
-use crab_schematic::{build_document, Document, ItemKind, Lang, Nets, Op, WireClass};
+use crab_schematic::{build_document_unchecked, Document, ItemKind, Lang, Nets, Op, WireClass};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -20,7 +20,7 @@ fn setup() -> (Library, Project) {
 }
 
 fn build(project: &Project, lib: &Library) -> (Document, Nets) {
-    build_document(project, lib, Lang::Ru).unwrap()
+    build_document_unchecked(project, lib, Lang::Ru).unwrap()
 }
 
 /// The origin of the symbol of `device` on `view`.

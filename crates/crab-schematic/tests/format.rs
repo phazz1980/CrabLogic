@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crab_core::{Library, Panel, Project};
-use crab_schematic::{build_document_in, source_in, Format, Lang, Page};
+use crab_schematic::{build_document_unchecked_in, source_in, Format, Lang, Page};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -115,7 +115,7 @@ fn every_call_of_a_body_lies_inside_the_frame_on_both_formats() {
         (Format::A4, Lang::En),
     ] {
         let page = Page::new(format);
-        let (doc, _) = build_document_in(&project(PANEL), &lib, lang, format).unwrap();
+        let (doc, _) = build_document_unchecked_in(&project(PANEL), &lib, lang, format).unwrap();
         assert!(doc.sheets.len() >= 6);
         for sheet in &doc.sheets {
             for line in sheet.body.lines() {
@@ -144,12 +144,12 @@ fn a4_is_asked_for_in_the_paper_and_has_more_sheets_than_a3() {
     let a4 = source_in(&project(PANEL), &lib, Lang::Ru, Format::A4).unwrap();
     assert!(a3.contains("paper: \"a3\""));
     assert!(a4.contains("paper: \"a4\""));
-    let n3 = build_document_in(&project(PANEL), &lib, Lang::Ru, Format::A3)
+    let n3 = build_document_unchecked_in(&project(PANEL), &lib, Lang::Ru, Format::A3)
         .unwrap()
         .0
         .sheets
         .len();
-    let n4 = build_document_in(&project(PANEL), &lib, Lang::Ru, Format::A4)
+    let n4 = build_document_unchecked_in(&project(PANEL), &lib, Lang::Ru, Format::A4)
         .unwrap()
         .0
         .sheets
@@ -226,7 +226,8 @@ poles = 1
 from = "Q2.1"
 "#;
     let lib = library();
-    let (doc, _) = build_document_in(&project(panel), &lib, Lang::Ru, Format::A4).unwrap();
+    let (doc, _) =
+        build_document_unchecked_in(&project(panel), &lib, Lang::Ru, Format::A4).unwrap();
     // Q2.1..Q2.7 fill zones 1..7 on the first power sheet (sheet 2), leaving zone 8 for outgoing transfer.
     for (i, id) in ["Q2.1", "Q2.2", "Q2.3", "Q2.4", "Q2.5", "Q2.6", "Q2.7"]
         .iter()
@@ -273,7 +274,8 @@ id = "M1"
 kind = "motor"
 "#;
     let lib = library();
-    let (doc, _) = build_document_in(&project(panel), &lib, Lang::Ru, Format::A3).unwrap();
+    let (doc, _) =
+        build_document_unchecked_in(&project(panel), &lib, Lang::Ru, Format::A3).unwrap();
     let power = doc
         .sheets
         .iter()

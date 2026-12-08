@@ -252,14 +252,42 @@ pub fn bom_table(project: &Project, lang: Lang) -> Table {
     }
 }
 
-/// Cuts `text` to what fits in `width` units at the size of the table text.
-fn fit(text: &str, width: f32) -> String {
-    let room = ((width - 10.0) / CHAR_W).max(1.0) as usize;
-    if text.chars().count() <= room {
-        return text.to_owned();
+/// Breaks `text` into lines of at most `room` characters (at a space or a comma when there is one).
+fn wrap(text: &str, room: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest: Vec<char> = text.chars().collect();
+    while rest.len() > room {
+        let at = rest[..room]
+            .iter()
+            .rposition(|c| *c == ' ' || *c == ',')
+            .filter(|&i| i > 0)
+            .map_or(room, |i| i + 1);
+        lines.push(rest.drain(..at).collect::<String>().trim().to_owned());
     }
-    let cut: String = text.chars().take(room.saturating_sub(2)).collect();
-    format!("{cut}..")
+    lines.push(rest.into_iter().collect::<String>().trim().to_owned());
+    lines
+}
+
+/// The lines of a cell and their font size: the text is wrapped onto two lines, the size shrinks
+/// (to half at most) before anything is cut; only a cell that still does not fit ends in `..`.
+fn fit(text: &str, width: f32) -> (Vec<String>, f32) {
+    let mut size = FONT;
+    loop {
+        let room = ((width - 10.0) / (CHAR_W / FONT * size)).max(1.0) as usize;
+        let lines = wrap(text, room);
+        if lines.len() <= 2 {
+            return (lines, size);
+        }
+        if size <= FONT * 0.5 {
+            let mut lines = lines;
+            lines.truncate(2);
+            let last = lines.pop().unwrap_or_default();
+            let cut: String = last.chars().take(room.saturating_sub(2)).collect();
+            lines.push(format!("{cut}.."));
+            return (lines, size);
+        }
+        size = (size * 0.9).max(FONT * 0.5);
+    }
 }
 
 /// Rows of one sheet.
@@ -323,8 +351,13 @@ pub fn table_sheets(table: &Table, page: &Page) -> Vec<Sheet> {
         for (r, row) in rows.iter().enumerate() {
             let y = top + HEAD_H + r as f32 * ROW_H;
             for (i, cell) in row.iter().enumerate() {
-                let text = fit(cell, col_w(i));
-                c.text(xs[i] + 5.0, y + ROW_H / 2.0, &text, FONT, Align::Left, INK);
+                let (lines, size) = fit(cell, col_w(i));
+                let step = size * 1.1;
+                let top_line = y + ROW_H / 2.0 - step * (lines.len() - 1) as f32 / 2.0;
+                for (n, line) in lines.iter().enumerate() {
+                    let at = top_line + n as f32 * step;
+                    c.text(xs[i] + 5.0, at, line, size, Align::Left, INK);
+                }
             }
             c.line(
                 &[(page.x0(), y + ROW_H), (page.x1(), y + ROW_H)],
@@ -363,9 +396,17 @@ pub fn table_sheets(table: &Table, page: &Page) -> Vec<Sheet> {
 }
 
 /// The table as CSV: `;` between the cells (a spreadsheet in a Russian locale opens it as is),
-/// UTF-8 with a byte order mark, a cell with `;`, `"` or a line break in quotes.
+/// UTF-8 with a byte order mark, a cell that starts like a formula (`=`, `+`, `-`, `@`) gets a `'` in front, a cell with `;`, `"` or a line break in quotes.
 pub fn to_csv(table: &Table) -> String {
     fn cell(text: &str) -> String {
+        // A cell a spreadsheet would run as a formula is made a text.
+        let safe;
+        let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            safe = format!("'{text}");
+            safe.as_str()
+        } else {
+            text
+        };
         if text.contains([';', '"', '\n', '\r']) {
             format!("\"{}\"", text.replace('"', "\"\""))
         } else {

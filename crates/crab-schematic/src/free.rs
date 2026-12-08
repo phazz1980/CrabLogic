@@ -87,7 +87,7 @@ pub(crate) fn free_sheets(
             &mut c,
             &hand,
             id,
-            index,
+            count - 1,
             first + index,
             &mut pins,
             &mut places,

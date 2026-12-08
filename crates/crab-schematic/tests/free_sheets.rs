@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use crab_core::{Library, PanelLayout, Project, SheetId};
-use crab_schematic::{build_document, Document, ItemKind, Lang, Sheet};
+use crab_schematic::{build_document_unchecked, Document, ItemKind, Lang, Sheet};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -66,7 +66,9 @@ fn pump(panel: &str) -> Project {
 }
 
 fn document(project: &Project) -> Document {
-    build_document(project, &library(), Lang::Ru).unwrap().0
+    build_document_unchecked(project, &library(), Lang::Ru)
+        .unwrap()
+        .0
 }
 
 /// The number of the power sheets and of the control sheets of a document.

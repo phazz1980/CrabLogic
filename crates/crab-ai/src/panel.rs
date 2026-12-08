@@ -856,7 +856,9 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
                             .contains_key(&crab_core::part_key(&id, crab_core::COIL));
                     if !has_place {
                         let format = Format::from_code(&p.panel_layout.format).unwrap_or_default();
-                        if let Ok((doc, _)) = build_document_in(p, &lib, Lang::Ru, format) {
+                        if let Ok((doc, _)) =
+                            crab_schematic::build_document_unchecked_in(p, &lib, Lang::Ru, format)
+                        {
                             let found = doc
                                 .sheets
                                 .iter()

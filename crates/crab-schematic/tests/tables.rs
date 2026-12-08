@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crab_core::{Library, Panel, Project};
 use crab_schematic::tables::{table_sheets, to_csv};
-use crab_schematic::{build_document, Lang, Page, Table};
+use crab_schematic::{build_document_unchecked, Lang, Page, Table};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -70,7 +70,7 @@ fn pump(panel: &str) -> Project {
 }
 
 fn document(panel: &str, lang: Lang) -> (crab_schematic::Document, crab_schematic::Nets) {
-    build_document(&pump(panel), &library(), lang).unwrap()
+    build_document_unchecked(&pump(panel), &library(), lang).unwrap()
 }
 
 /// A reader of the CSV that `to_csv` writes: the BOM, `;`, quotes, line ends.
@@ -95,6 +95,12 @@ fn parse_csv(text: &str) -> Vec<Vec<String>> {
                 rows.push(std::mem::take(&mut row));
             }
             (false, c) => cell.push(c),
+        }
+    }
+    // The guard `'` in front of a formula-like cell is not part of the value.
+    for cell in rows.iter_mut().flatten() {
+        if cell.starts_with("'-") {
+            cell.remove(0);
         }
     }
     assert!(

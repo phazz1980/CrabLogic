@@ -394,7 +394,7 @@ pub fn keep_sheet_places(
         return;
     };
     let format = Format::from_code(&project.panel_layout.format).unwrap_or_default();
-    let Ok((doc, _)) = crate::build_document_in(project, lib, Lang::Ru, format) else {
+    let Ok((doc, _)) = crate::build_document_unchecked_in(project, lib, Lang::Ru, format) else {
         return;
     };
     let Some(sheet) = doc.sheets.iter().find(|s| s.id == Some(sheet_id)) else {

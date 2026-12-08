@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use crab_core::{Library, Project};
-use crab_schematic::{build_document, ItemKind, Lang};
+use crab_schematic::{build_document_unchecked, ItemKind, Lang};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -13,17 +13,17 @@ fn repo_path(rel: &str) -> PathBuf {
 }
 
 fn library() -> Library {
-    Library::load(&repo_path("library")).unwrap().0
+    Library::load(repo_path("library")).unwrap().0
 }
 
 fn project(panel: &str) -> Project {
-    let mut p = Project::load(&repo_path("examples/pump")).unwrap();
+    let mut p = Project::load(repo_path("examples/pump")).unwrap();
     p.panel = toml::from_str(panel).unwrap();
     p
 }
 
 fn origins(project: &Project) -> Vec<(String, (f32, f32))> {
-    let (doc, _) = build_document(project, &library(), Lang::Ru).unwrap();
+    let (doc, _) = build_document_unchecked(project, &library(), Lang::Ru).unwrap();
     let mut out = Vec::new();
     for sheet in &doc.sheets {
         for i in &sheet.items {

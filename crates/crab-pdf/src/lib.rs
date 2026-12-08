@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -28,6 +28,32 @@ const SHEET_HEADER: f32 = 40.0;
 const SHEET_MIN_BODY: f32 = 300.0;
 const SHEET_MIN_W: f32 = 1200.0;
 const SHEET_PAD: f32 = 60.0;
+
+/// Longest text that is shown; the rest is cut (a huge value must not blow up the page).
+const MAX_TEXT: usize = 500;
+/// Block coordinates beyond this are clamped when the page size is computed.
+const MAX_COORD: f32 = 1e6;
+/// Time the helper gets to build the PDF.
+const HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Largest PDF read back from the helper.
+const MAX_PDF_BYTES: u64 = 256 << 20;
+
+/// Cuts the text to [`MAX_TEXT`] characters with a trailing "…".
+fn clip(s: &str) -> std::borrow::Cow<'_, str> {
+    match s.char_indices().nth(MAX_TEXT) {
+        Some((i, _)) => format!("{}…", &s[..i]).into(),
+        None => s.into(),
+    }
+}
+
+/// NaN and infinity become 0, the rest is limited to ±[`MAX_COORD`].
+fn clamp_coord(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(-MAX_COORD, MAX_COORD)
+    } else {
+        0.0
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PdfError {
@@ -103,17 +129,46 @@ fn run_helper(helper: &Path, source: String) -> Result<Vec<u8>, PdfError> {
     let mut stdin = child.stdin.take().expect("stdin is piped");
     // Written from a thread: the helper may fill its stdout pipe before it has read everything.
     let writer = std::thread::spawn(move || stdin.write_all(source.as_bytes()));
-    let out = child
-        .wait_with_output()
-        .map_err(|e| PdfError::Spawn(e.to_string()))?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let out_t = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stdout).take(MAX_PDF_BYTES + 1).read_to_end(&mut buf);
+        // Keep draining so the helper never blocks on a full pipe.
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        buf
+    });
+    let err_t = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stderr).take(1 << 20).read_to_end(&mut buf);
+        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        buf
+    });
+    let deadline = std::time::Instant::now() + HELPER_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(PdfError::Typst("PDF не собран за 60 с".to_owned()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => return Err(PdfError::Spawn(e.to_string())),
+        }
+    };
     let _ = writer.join();
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        Err(PdfError::Typst(
-            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        ))
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
+    if !status.success() {
+        return Err(PdfError::Typst(
+            String::from_utf8_lossy(&stderr).trim().to_owned(),
+        ));
     }
+    if stdout.len() as u64 > MAX_PDF_BYTES {
+        return Err(PdfError::Typst("PDF слишком большой".to_owned()));
+    }
+    Ok(stdout)
 }
 
 /// The Typst markup of the whole document; see [`render`].
@@ -147,8 +202,8 @@ pub fn source(project: &Project, lib: &Library) -> String {
                 def,
                 sheet: pos.sheet,
                 rect: Bounds {
-                    x: pos.x as f32,
-                    y: pos.y as f32,
+                    x: clamp_coord(pos.x as f32),
+                    y: clamp_coord(pos.y as f32),
                     w,
                     h,
                 },
@@ -427,9 +482,9 @@ fn param_page(items: &[Item]) -> String {
 
 /// Typst string literal.
 pub fn quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+    let mut out = String::with_capacity(s.len().min(MAX_TEXT) + 2);
     out.push('"');
-    for ch in s.chars() {
+    for ch in clip(s).chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
@@ -479,7 +534,14 @@ pub fn save_project_with(
         .map(|(n, d)| (n.as_str(), d.as_slice()))
         .collect();
     extra.extend(more.iter().copied());
-    match render(project, lib) {
+    // A panic while laying out the sheets must not lose the save: the PDF is optional.
+    let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(project, lib)))
+        .unwrap_or_else(|_| {
+            Err(PdfError::Typst(
+                "внутренняя ошибка при сборке листов".to_owned(),
+            ))
+        });
+    match rendered {
         Ok(pdf) => {
             extra.push((BOARDS_PDF, &pdf));
             project.save_with(&extra).map(|()| None)
@@ -746,7 +808,7 @@ impl Canvas<'_> {
     /// Text vertically centred on `y`.
     fn text(&mut self, x: f32, y: f32, text: &str, size: f32, align: Align, rgb: Rgb8) {
         // The box is wide enough that the text never wraps.
-        let w = text.chars().count() as f32 * size + 40.0;
+        let w = text.chars().take(MAX_TEXT + 1).count() as f32 * size + 40.0;
         let (x, al) = match align {
             Align::Left => (x, "left"),
             Align::Center => (x - w * 0.5, "center"),
@@ -821,6 +883,16 @@ mod tests {
         assert_eq!(src.matches("Параметры блоков").count(), 1);
         let list = src.find("paper: \"a4\"").expect("portrait page");
         assert!(src.rfind("height: auto").unwrap() < list);
+    }
+
+    #[test]
+    fn clips_long_text_and_clamps_coords() {
+        let long = "я".repeat(2000);
+        assert_eq!(quote(&long).chars().count(), MAX_TEXT + 3);
+        assert!(quote(&long).ends_with("…\""));
+        assert_eq!(clamp_coord(f32::NAN), 0.0);
+        assert_eq!(clamp_coord(f32::INFINITY), 0.0);
+        assert_eq!(clamp_coord(1e9), MAX_COORD);
     }
 
     #[test]

@@ -46,8 +46,8 @@ pub use xref::{TerminalXrefs, Xref, Xrefs};
 /// Document number of the first drawing sheet: the title sheet is number 1.
 const FIRST_DRAWING_SHEET: usize = 2;
 
-/// The documents of a project: the sheets and the wires with their numbers. Run
-/// [`crab_core::check_panel`] first. The numbers are not stored in the project: call
+/// The documents of a project: the sheets and the wires with their numbers. Fails with
+/// [`Error::Panel`] when [`crab_core::check_panel`] finds errors. The numbers are not stored in the project: call
 /// [`Nets::store`] and save it to keep them.
 pub fn build_document(
     project: &Project,
@@ -57,12 +57,39 @@ pub fn build_document(
     build_document_in(project, lib, lang, Format::default())
 }
 
+/// [`build_document_unchecked_in`] on the default format: for tests of the drawing of unfinished
+/// panels.
+pub fn build_document_unchecked(
+    project: &Project,
+    lib: &Library,
+    lang: Lang,
+) -> Result<(Document, Nets), Error> {
+    build_document_unchecked_in(project, lib, lang, Format::default())
+}
+
 /// [`build_document`] on sheets of the given format.
 ///
 /// The drawing sheets follow the title sheet in this order: the power sheets, the control sheets,
 /// the free sheets. A device put by hand keeps its sheet name (`SheetId`) whatever the number of
 /// the sheets of the other kinds is.
 pub fn build_document_in(
+    project: &Project,
+    lib: &Library,
+    lang: Lang,
+    format: Format,
+) -> Result<(Document, Nets), Error> {
+    let report = crab_core::check_panel(project, lib);
+    let first: Vec<String> = report.errors().take(3).map(|d| d.message.clone()).collect();
+    if !first.is_empty() {
+        return Err(Error::Panel(first.join("; ")));
+    }
+    build_document_unchecked_in(project, lib, lang, format)
+}
+
+/// [`build_document_in`] without the panel check: for the live preview of a panel that is edited
+/// step by step only. A panel with errors may be drawn with wrong cross-references, so never use
+/// it for the PDF or any export.
+pub fn build_document_unchecked_in(
     project: &Project,
     lib: &Library,
     lang: Lang,

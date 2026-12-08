@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crab_core::{Library, Panel, Project};
-use crab_schematic::{build_document_in, Format, Lang};
+use crab_schematic::{build_document_unchecked_in, Format, Lang};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -98,7 +98,8 @@ fn the_english_documents_have_no_russian_words() {
         &PANEL.replace("ac400", "dc24"),
     ] {
         for format in [Format::A3, Format::A4] {
-            let (doc, nets) = build_document_in(&project(panel), &lib, Lang::En, format).unwrap();
+            let (doc, nets) =
+                build_document_unchecked_in(&project(panel), &lib, Lang::En, format).unwrap();
             assert!(doc.sheets.len() >= 5);
             for sheet in &doc.sheets {
                 assert!(!has_cyrillic(&sheet.title), "{}", sheet.title);
@@ -128,7 +129,8 @@ fn the_title_block_is_in_the_language_of_the_document() {
         (Lang::Ru, ["Проект", "Наименование", "Формат", "Лист"]),
         (Lang::En, ["Project", "Title", "Format", "Sheet"]),
     ] {
-        let (doc, _) = build_document_in(&project(PANEL), &lib, lang, Format::A3).unwrap();
+        let (doc, _) =
+            build_document_unchecked_in(&project(PANEL), &lib, lang, Format::A3).unwrap();
         let source = crab_schematic::doc::typst_source(&doc, lang);
         for word in words {
             assert!(source.contains(&format!("\"{word}\"")), "{lang:?}: {word}");
@@ -139,8 +141,10 @@ fn the_title_block_is_in_the_language_of_the_document() {
 #[test]
 fn both_languages_draw_the_same_sheets_with_the_same_wires() {
     let lib = library();
-    let (ru, ru_nets) = build_document_in(&project(PANEL), &lib, Lang::Ru, Format::A3).unwrap();
-    let (en, en_nets) = build_document_in(&project(PANEL), &lib, Lang::En, Format::A3).unwrap();
+    let (ru, ru_nets) =
+        build_document_unchecked_in(&project(PANEL), &lib, Lang::Ru, Format::A3).unwrap();
+    let (en, en_nets) =
+        build_document_unchecked_in(&project(PANEL), &lib, Lang::En, Format::A3).unwrap();
     // Only the words differ: the same number of sheets, rows and wires, the same places.
     assert_eq!(ru.sheets.len(), en.sheets.len());
     assert_eq!(ru_nets.wires, en_nets.wires);

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crab_core::{Library, Project, SheetId};
-use crab_schematic::{build_document, ItemKind, Lang, Op};
+use crab_schematic::{build_document_unchecked, ItemKind, Lang, Op};
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -31,7 +31,7 @@ kind = "motor"
 /// The lines of the free text `key` on the sheet with the id `id`: their texts and heights.
 fn lines(project: &Project, id: SheetId, key: &str) -> Vec<(String, f32)> {
     let (lib, _) = Library::load(repo_path("library")).unwrap();
-    let doc = build_document(project, &lib, Lang::Ru).unwrap().0;
+    let doc = build_document_unchecked(project, &lib, Lang::Ru).unwrap().0;
     let mut found = Vec::new();
     for sheet in &doc.sheets {
         for item in &sheet.items {

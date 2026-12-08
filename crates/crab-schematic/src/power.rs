@@ -251,7 +251,12 @@ pub fn power_sheets(
             }
         }
     }
-    if starts.is_empty() && branches.is_empty() {
+    // A device put by hand on a power sheet gets one even when the generator draws none.
+    let hand_placed = layout.placed.iter().any(|(key, at)| {
+        matches!(at.sheet, SheetId::Power(_))
+            && panel.device(crab_core::split_part(key).0).is_some()
+    });
+    if starts.is_empty() && branches.is_empty() && !hand_placed {
         return Ok((Vec::new(), Xrefs::new(), Xrefs::new(), TerminalXrefs::new()));
     }
     let mut chains: Vec<Vec<&Device>> = starts
@@ -417,7 +422,7 @@ pub fn power_sheets(
     let wanted = layout
         .bus_to
         .values()
-        .map(|to| (to + 1).saturating_sub(first_sheet))
+        .map(|to| to.saturating_add(1).saturating_sub(first_sheet))
         .max()
         .unwrap_or(0);
     let total = placed_sheets.max(wanted.min(placed_sheets + MAX_EXTRA));

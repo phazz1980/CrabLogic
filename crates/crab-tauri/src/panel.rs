@@ -12,7 +12,8 @@ use crab_core::{check_panel, DeviceKind, Library, Project, SheetId};
 use crab_schematic::edit;
 use crab_schematic::hit::{self, Bounds, Hit};
 use crab_schematic::{
-    build_document_in, element_preview, Align, Document, Format, Item, ItemKind, Lang, Op, Sheet,
+    build_document_unchecked_in, element_preview, Align, Document, Format, Item, ItemKind, Lang,
+    Op, Sheet,
 };
 use serde::Serialize;
 
@@ -174,10 +175,11 @@ pub fn sheet(p: &Project, lib: &Library, index: usize) -> Result<PanelSheet, Str
 
 /// The document of the project in the format stored in the project and in Russian. A drawing
 /// that fails must not take the program with it, so a panic is an error too (as in the editor).
+/// Unchecked: the view must show a panel that is still being drawn (PDF export checks).
 pub(crate) fn build(p: &Project, lib: &Library) -> Result<Document, String> {
     let format = Format::from_code(&p.panel_layout.format).unwrap_or_default();
     let built = catch_unwind(AssertUnwindSafe(|| {
-        build_document_in(p, lib, Lang::Ru, format)
+        build_document_unchecked_in(p, lib, Lang::Ru, format)
     }));
     match built {
         Ok(Ok((doc, _))) => Ok(doc),
