@@ -551,46 +551,55 @@ export function ProjectPanel({
   };
 
   /** A folded list of widgets, by page or screen. */
+  const widgetRow = (w: api.WidgetChoice) => (
+    <TreeRow
+      key={w.id}
+      name={w.title}
+      ty=""
+      detail=""
+      missing={!w.placed}
+      missingTitle={NOT_ON_SHEET}
+      onDragStart={(e) => {
+        // Placed on a sheet the same way as a tag.
+        e.dataTransfer.setData(TAG_DRAG_TYPE, w.id);
+        e.dataTransfer.effectAllowed = "copy";
+      }}
+      onClick={() => findWidget(w)}
+      onDoubleClick={() => onOpenProperties(w.id)}
+      onContextMenu={(x, y) =>
+        setMenu({
+          x,
+          y,
+          items: [
+            { label: "Найти на листе", onSelect: () => findWidget(w) },
+            { label: "Свойства…", onSelect: () => onOpenProperties(w.id) },
+            { label: "Удалить из проекта", onSelect: () => void removeWidget(w), danger: true },
+          ],
+        })
+      }
+    />
+  );
+
+  /** Rows by group; «display · screen N» folds the screens under their display. */
+  const widgetGroups = (list: api.WidgetChoice[], depth = 0): ReactNode => {
+    const part = (w: api.WidgetChoice) => w.group.split(" · ")[depth];
+    return [...new Set(list.map(part))].map((title) => {
+      const inside = list.filter((w) => part(w) === title);
+      return (
+        <SubGroup key={title} title={title ?? ""}>
+          {inside[0]?.group.split(" · ")[depth + 1] ? (
+            <div className="pl-3">{widgetGroups(inside, depth + 1)}</div>
+          ) : (
+            inside.map(widgetRow)
+          )}
+        </SubGroup>
+      );
+    });
+  };
+
   const widgetFolder = (title: string, list: api.WidgetChoice[]) => (
     <SubGroup card title={title} count={list.length} defaultOpen={false}>
-      {list.length === 0 ? (
-        <Empty text="нет: создайте в конструкторе" />
-      ) : (
-        [...new Set(list.map((w) => w.group))].map((group) => (
-          <SubGroup key={group} title={group}>
-            {list
-              .filter((w) => w.group === group)
-              .map((w) => (
-                <TreeRow
-                  key={w.id}
-                  name={w.title}
-                  ty=""
-                  detail=""
-                  missing={!w.placed}
-                  missingTitle={NOT_ON_SHEET}
-                  onDragStart={(e) => {
-                    // Placed on a sheet the same way as a tag.
-                    e.dataTransfer.setData(TAG_DRAG_TYPE, w.id);
-                    e.dataTransfer.effectAllowed = "copy";
-                  }}
-                  onClick={() => findWidget(w)}
-                  onDoubleClick={() => onOpenProperties(w.id)}
-                  onContextMenu={(x, y) =>
-                    setMenu({
-                      x,
-                      y,
-                      items: [
-                        { label: "Найти на листе", onSelect: () => findWidget(w) },
-                        { label: "Свойства…", onSelect: () => onOpenProperties(w.id) },
-                        { label: "Удалить из проекта", onSelect: () => void removeWidget(w), danger: true },
-                      ],
-                    })
-                  }
-                />
-              ))}
-          </SubGroup>
-        ))
-      )}
+      {list.length === 0 ? <Empty text="нет: создайте в конструкторе" /> : widgetGroups(list)}
     </SubGroup>
   );
 
