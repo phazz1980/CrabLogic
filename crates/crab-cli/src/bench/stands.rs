@@ -381,6 +381,7 @@ impl Builder {
                 project: ProjectInfo {
                     name: name.to_owned(),
                     description: String::new(),
+                    id: String::new(),
                     password: String::new(),
                     embed: false,
                 },

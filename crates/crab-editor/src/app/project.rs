@@ -238,6 +238,7 @@ impl EditorApp {
                 project: ProjectInfo {
                     name,
                     description: String::new(),
+                    id: String::new(),
                     password: String::new(),
                     embed: true,
                 },

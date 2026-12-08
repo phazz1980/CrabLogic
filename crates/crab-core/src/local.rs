@@ -25,6 +25,10 @@ pub const LOCAL_FILE: &str = "local.toml";
 /// Settings folder of the program: `%APPDATA%\CrabLogic` (or `~/.config/CrabLogic`).
 /// A folder left by the former name (`CrabLogic`) is moved there on first use.
 pub fn config_dir() -> Option<PathBuf> {
+    // Unit tests of this crate must not touch the real settings (project passwords).
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join("crab-core-test-config"));
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;

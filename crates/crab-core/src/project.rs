@@ -187,13 +187,62 @@ pub struct ProjectInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// Password of the project copy kept in the board's flash; empty means no protection.
-    /// The `.crab` file itself stays readable.
+    /// Random id of the project: the key of its password in the store of this computer
+    /// (`local.toml`, see [`crate::LocalValues`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Password of the project copy kept in the board's flash; empty means no protection.
+    /// Never written to `project.toml` (a passed-on `.crab` must not give it away): it lives
+    /// in `local.toml` under [`ProjectInfo::id`]. Older files that still hold it are read.
+    #[serde(default, skip_serializing)]
     pub password: String,
     /// Keep the project copy in the firmware (readable back from the board). On by default.
     #[serde(default = "embed_default", skip_serializing_if = "is_true")]
     pub embed: bool,
+}
+
+/// The [`ProjectInfo::id`] given to a project saved with a password for the first time:
+/// derived from its file, so saving again gives the same id; a copied file keeps the id.
+fn project_id_for(path: &Path) -> String {
+    use sha2::Digest;
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let digest = sha2::Sha256::digest(path.to_string_lossy().as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    hash_hex(&bytes)
+}
+
+/// Table of project passwords in `local.toml`.
+const PASSWORD_KIND: &str = "project";
+const PASSWORD_PARAM: &str = "password";
+
+impl ProjectInfo {
+    /// Takes the password from the store of this computer, unless the file itself still
+    /// holds one (older format).
+    fn fill_password(&mut self) {
+        if self.password.is_empty() && !self.id.is_empty() {
+            if let Ok(store) = crate::LocalValues::open_default() {
+                if let Some(p) = store.get(PASSWORD_KIND, PASSWORD_PARAM, &self.id) {
+                    self.password = p.to_owned();
+                }
+            }
+        }
+    }
+
+    /// Writes the password to the store of this computer (an empty one removes it).
+    fn store_password(&self) -> Result<()> {
+        let mut store = crate::LocalValues::open_default()?;
+        let stored = store.get(PASSWORD_KIND, PASSWORD_PARAM, &self.id);
+        if stored.unwrap_or("") == self.password {
+            return Ok(());
+        }
+        if self.password.is_empty() {
+            store.forget(PASSWORD_KIND, PASSWORD_PARAM, &self.id);
+        } else {
+            store.set(PASSWORD_KIND, PASSWORD_PARAM, &self.id, &self.password);
+        }
+        store.save()
+    }
 }
 
 fn embed_default() -> bool {
@@ -363,7 +412,12 @@ impl Project {
     /// Loads a project file, or a folder holding one. A folder in the old
     /// three-file format is read too; saving converts it to `<folder>/<folder>.crab`.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        let mut project = Self::load_any(path.as_ref())?;
+        project.config.project.fill_password();
+        Ok(project)
+    }
+
+    fn load_any(path: &Path) -> Result<Self> {
         if !path.is_dir() {
             return Self::load_file(path);
         }
@@ -536,7 +590,18 @@ impl Project {
     /// failed save never leaves a broken project. Comments in the TOML files
     /// are not preserved.
     pub fn save_with(&self, extra: &[(&str, &[u8])]) -> Result<()> {
-        let bytes = self.archive_bytes(extra)?;
+        let with_id;
+        let project =
+            if self.config.project.id.is_empty() && !self.config.project.password.is_empty() {
+                let mut copy = self.clone();
+                copy.config.project.id = project_id_for(&self.path);
+                with_id = copy;
+                &with_id
+            } else {
+                self
+            };
+        project.config.project.store_password()?;
+        let bytes = project.archive_bytes(extra)?;
         crate::fsutil::write_atomic(&self.path, &bytes).map_err(|source| Error::Write {
             path: self.path.clone(),
             source,
@@ -560,7 +625,10 @@ impl Project {
     /// The project read back from the copy on the board; `path` is where it will be saved.
     /// A sealed copy needs the project `password`.
     pub fn from_board_copy(data: &[u8], password: &str, path: impl AsRef<Path>) -> Result<Self> {
-        Self::from_archive_bytes(&crate::protect::open(data, password)?, path)
+        let mut project = Self::from_archive_bytes(&crate::protect::open(data, password)?, path)?;
+        // The copy does not hold the password (`ProjectInfo::password`): it is the one given.
+        project.config.project.password = password.to_owned();
+        Ok(project)
     }
 
     fn write_archive<W: Write + std::io::Seek>(
@@ -991,11 +1059,55 @@ fqbn = \"x:y:z\"
     }
 
     #[test]
+    fn password_lives_in_the_local_store_not_in_the_file() {
+        let dir = std::env::temp_dir().join(format!("crab-password-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // An older file still holds the password: it is read and moved out on save.
+        let config: ProjectConfig =
+            toml::from_str("[project]\nname = \"t\"\npassword = \"old\"\n[board]\nfqbn = \"x\"\n")
+                .unwrap();
+        let mut project = Project {
+            panel: Default::default(),
+            panel_layout: Default::default(),
+            path: dir.join("t.crab"),
+            config,
+            logic: Logic::default(),
+            layout: Layout::default(),
+        };
+        assert_eq!(project.config.project.password, "old");
+        project.save().unwrap();
+        let mut zip = ZipArchive::new(File::open(&project.path).unwrap()).unwrap();
+        let mut text = String::new();
+        zip.by_name(PROJECT_FILE)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(!text.contains("old") && text.contains("id = "), "{text}");
+        let again = Project::load(&project.path).unwrap();
+        assert_eq!(again.config.project.password, "old");
+        assert!(!again.config.project.id.is_empty());
+        project = again;
+        // An empty password removes it from the store.
+        project.config.project.password.clear();
+        project.save().unwrap();
+        assert_eq!(
+            Project::load(&project.path)
+                .unwrap()
+                .config
+                .project
+                .password,
+            ""
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn archive_roundtrip_keeps_extra_entries() {
         let dir = std::env::temp_dir().join(format!("crab-project-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config: ProjectConfig =
-            toml::from_str("[project]\nname = \"t\"\n[board]\nfqbn = \"x:y:z\"\n").unwrap();
+            toml::from_str("[project]\nname = \"t\"\nid = \"t1\"\n[board]\nfqbn = \"x:y:z\"\n")
+                .unwrap();
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
@@ -1017,7 +1129,8 @@ fqbn = \"x:y:z\"
         let dir = std::env::temp_dir().join(format!("crab-panel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config: ProjectConfig =
-            toml::from_str("[project]\nname = \"t\"\n[board]\nfqbn = \"x:y:z\"\n").unwrap();
+            toml::from_str("[project]\nname = \"t\"\nid = \"t1\"\n[board]\nfqbn = \"x:y:z\"\n")
+                .unwrap();
         let mut project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),

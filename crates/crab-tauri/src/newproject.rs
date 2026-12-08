@@ -427,6 +427,7 @@ fn blank_project(path: &Path, name: &str) -> Project {
             project: ProjectInfo {
                 name: name.to_owned(),
                 description: String::new(),
+                id: String::new(),
                 password: String::new(),
                 embed: true,
             },
