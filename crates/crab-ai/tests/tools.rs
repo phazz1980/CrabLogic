@@ -1803,3 +1803,67 @@ fn add_block_default_is_placed() {
     .unwrap();
     assert!(c.project.layout.blocks.contains_key("q"));
 }
+
+/// The model cannot send the modules to a board other than the one saved in the project.
+#[test]
+fn upload_goes_only_to_the_project_board() {
+    let mut c = ctx("upload-port");
+    c.project.config.board.port = Some("COM5".into());
+    c.project.config.board.host = Some("192.168.1.5".into());
+    let foreign = |c: &mut Mem, port: &str| run(c, "upload", json!({"port": port})).unwrap_err();
+    for port in ["10.0.0.9", "tcp:evil", "COM7"] {
+        assert!(
+            foreign(&mut c, port).contains("адрес платы берётся из проекта"),
+            "{port}"
+        );
+    }
+    // The saved link and no port reach the context.
+    for port in ["com5", "192.168.1.5", "tcp:192.168.1.5"] {
+        assert_eq!(foreign(&mut c, port), "заливка в тестах не нужна", "{port}");
+    }
+    assert_eq!(
+        run(&mut c, "upload", json!({})).unwrap_err(),
+        "заливка в тестах не нужна"
+    );
+}
+
+/// Commands that write the user library are not undone with the project: no batch for them.
+#[test]
+fn library_writes_stay_out_of_a_batch() {
+    let mut c = ctx("batch-outside");
+    for name in ["save_panel_element", "remove_panel_element"] {
+        let err = run(
+            &mut c,
+            "batch",
+            json!({"commands": [{"name": name, "args": {"id": "x"}}]}),
+        )
+        .unwrap_err();
+        assert!(err.contains("в пачку не входит"), "{name}: {err}");
+    }
+}
+
+/// Removing a user element moves it into `.trash` of the user library, not out of the disk.
+#[test]
+fn removed_panel_element_goes_to_the_trash() {
+    let mut c = ctx("elem_trash");
+    let r = run(
+        &mut c,
+        "save_panel_element",
+        json!({
+            "name": "Клеммник",
+            "prefix": "X",
+            "cols": 4,
+            "rows": 2,
+            "pins": [{"side": "top", "cell": 0, "kind": "power", "name": "L", "caption": ""}],
+        }),
+    )
+    .unwrap();
+    let id = r["id"].as_str().unwrap().to_owned();
+    let r = run(&mut c, "remove_panel_element", json!({"id": id})).unwrap();
+    let trash = PathBuf::from(r["trash"].as_str().unwrap());
+    assert!(trash.starts_with(c.lib_dir.join(".trash")));
+    assert!(trash.join(crab_core::panel_element::ELEMENT_FILE).is_file());
+    assert!(!crab_core::panel_element::elements_dir(&c.lib_dir)
+        .join(&id)
+        .exists());
+}

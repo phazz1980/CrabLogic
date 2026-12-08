@@ -57,9 +57,15 @@ fn entry(zip_path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
     let Ok(mut f) = zip.by_name(name) else {
         return Ok(None);
     };
+    const MAX: u64 = 64 << 20;
     let mut data = Vec::new();
-    f.read_to_end(&mut data)
+    (&mut f)
+        .take(MAX + 1)
+        .read_to_end(&mut data)
         .map_err(|e| format!("ошибка чтения {name} из архива: {e}"))?;
+    if data.len() as u64 > MAX {
+        return Err(format!("{name} в архиве больше 64 МБ: отчёт отклонён"));
+    }
     Ok(Some(data))
 }
 
@@ -188,8 +194,19 @@ pub fn run(zip_path: &Path, elf: Option<&Path>) -> Result<(), String> {
             if chip == Chip::Esp32 { "xtensa-esp-elf" } else { "riscv32-esp-elf" }
         ));
     };
-    let tmp = std::env::temp_dir().join(format!("crablogic-core-{}.elf", std::process::id()));
-    std::fs::write(&tmp, &core)
+    // Unpredictable name + create_new: a pre-planted file or link in %TEMP% is never followed.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = std::env::temp_dir().join(format!(
+        "crablogic-core-{}-{nanos:x}.elf",
+        std::process::id()
+    ));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &core))
         .map_err(|e| format!("не удалось записать {}: {e}", tmp.display()))?;
     let out = Command::new(python())
         .args(["-m", "esp_coredump", "--chip", chip.name(), "info_corefile"])

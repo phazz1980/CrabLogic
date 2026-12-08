@@ -29,6 +29,8 @@ use stands::{Chip, Family, Mode, Stand};
 /// Parameters of `crablogic bench`.
 pub struct BenchArgs {
     pub port: Option<String>,
+    /// Consent to delete all modules on the board and toggle its pins.
+    pub yes: bool,
     pub only: Vec<String>,
     pub out: PathBuf,
     pub secrets: PathBuf,
@@ -108,6 +110,13 @@ pub fn run(args: BenchArgs, library: Option<&Path>) -> ExitCode {
 }
 
 fn run_inner(args: BenchArgs, library: Option<&Path>) -> Result<(), String> {
+    let (Some(port_name), true) = (args.port.clone(), args.yes) else {
+        return Err(
+            "bench удаляет ВСЕ модули на плате и переключает до 10 выводов (GPIO). \
+             Укажите плату явно и подтвердите: crablogic bench --port COMx --yes"
+                .into(),
+        );
+    };
     let lib = load_library(library)?;
     let secrets = Secrets::load(&args.secrets)?;
     if secrets.is_none() {
@@ -125,7 +134,7 @@ fn run_inner(args: BenchArgs, library: Option<&Path>) -> Result<(), String> {
                 .map_err(|_| "--modbus-host: нужен IP-адрес, например 192.168.1.50".to_owned())
         })
         .transpose()?;
-    let (mut serial, port) = crate::open_master_port(args.port.clone())?;
+    let (mut serial, port) = crate::open_master_port(Some(port_name))?;
     let info =
         mm::wait_for_master_info(&mut serial, Duration::from_secs(8)).map_err(|e| e.to_string())?;
     let chip = match args.chip.as_deref() {

@@ -298,6 +298,43 @@ impl EditorApp {
         }
     }
 
+    /// Asks before the AI's upload request touches the board; the answer goes back to the AI.
+    pub(super) fn ai_upload_dialog(&mut self, ctx: &egui::Context) {
+        let Some((port, debug, _)) = &self.ai_upload else {
+            return;
+        };
+        let target = port.clone().unwrap_or_else(|| self.port.clone());
+        let debug = *debug;
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("ai_upload")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.heading(crate::i18n::tr("Заливка модулей по просьбе ИИ"));
+            ui.add_space(4.0);
+            ui.label(crate::i18n::fmt(
+                "ИИ просит залить модули на плату {0}. Залить?",
+                &[&target],
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if crate::md::filled(ui, crate::i18n::tr("Залить")).clicked() {
+                    answer = Some(true);
+                }
+                if crate::md::text(ui, crate::i18n::tr("Отмена")).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        let Some(go) = answer else { return };
+        let Some((port, _, reply)) = self.ai_upload.take() else {
+            return;
+        };
+        let _ = reply.send(go);
+        if go {
+            self.debug_firmware = debug;
+            self.start_job(JobKind::UploadModules { port }, ctx);
+        }
+    }
+
     /// «Do not ask again»: the sheets get the background speed, so the next upload puts them
     /// without acceleration silently.
     fn make_sheets_background(&mut self, sheets: &[u32]) {

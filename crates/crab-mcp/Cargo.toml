@@ -18,4 +18,5 @@ crab-build = { path = "../crab-build" }
 crab-codegen = { path = "../crab-codegen" }
 crab-core = { path = "../crab-core" }
 crab-debug = { path = "../crab-debug", features = ["serial"] }
+getrandom = "0.2"
 serde_json.workspace = true

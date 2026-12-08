@@ -1529,6 +1529,7 @@ dependencies = [
  "crab-codegen",
  "crab-core",
  "crab-debug",
+ "getrandom 0.2.17",
  "serde_json",
 ]
 

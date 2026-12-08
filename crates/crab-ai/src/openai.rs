@@ -37,6 +37,9 @@ impl OpenAiCompat {
             "не задан ключ: установите переменную окружения CRAB_AI_KEY и перезапустите программу",
         )?;
         let model = model.ok_or("не задана модель: установите переменную окружения CRAB_AI_MODEL (например, имя модели из личного кабинета роутера)")?;
+        if plain_http_to_remote(&base_url) {
+            return Err("CRAB_AI_BASE_URL: адрес http:// годится только для своего компьютера (localhost); для сервиса в сети нужен https://, иначе ключ уйдёт открытым".into());
+        }
         Ok(Self {
             api_key,
             model,
@@ -68,6 +71,21 @@ impl OpenAiCompat {
         }
         body
     }
+}
+
+/// `http://` to a host other than this computer: the key would go unencrypted.
+fn plain_http_to_remote(base_url: &str) -> bool {
+    let url = base_url.trim();
+    if url.len() < 7 || !url[..7].eq_ignore_ascii_case("http://") {
+        return false;
+    }
+    let authority = url[7..].split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    !(host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1")
 }
 
 fn non_empty(name: &str) -> Option<String> {
@@ -181,9 +199,11 @@ impl Provider for OpenAiCompat {
             .set("content-type", "application/json")
             .send_json(self.request_body(system, messages, tools));
         let body: Value = match response {
-            Ok(r) => r
-                .into_json()
-                .map_err(|e| format!("ответ модели не прочитан: {e}"))?,
+            Ok(r) => serde_json::from_reader(std::io::Read::take(
+                r.into_reader(),
+                crate::provider::MAX_RESPONSE_BYTES,
+            ))
+            .map_err(|e| format!("ответ модели не прочитан: {e}"))?,
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
                 let message = serde_json::from_str::<Value>(&text)
@@ -221,6 +241,19 @@ mod tests {
         assert!(OpenAiCompat::with_settings("u".into(), None, Some("m".into())).is_err());
         assert!(OpenAiCompat::with_settings("u".into(), Some("k".into()), None).is_err());
         assert_eq!(provider().base_url, "https://h/v1");
+    }
+
+    #[test]
+    fn plain_http_only_to_this_computer() {
+        let with =
+            |url: &str| OpenAiCompat::with_settings(url.into(), Some("k".into()), Some("m".into()));
+        assert!(with("http://localhost:11434/v1").is_ok());
+        assert!(with("http://127.0.0.1:8080/v1").is_ok());
+        assert!(with("http://[::1]:8080/v1").is_ok());
+        assert!(with("https://router.example/v1").is_ok());
+        assert!(with("http://router.example/v1").is_err());
+        assert!(with("HTTP://192.168.1.5:8080/v1").is_err());
+        assert!(with("http://localhost@evil.example/v1").is_err());
     }
 
     #[test]

@@ -37,6 +37,7 @@ enum Msg {
     UploadModules {
         port: Option<String>,
         debug: bool,
+        reply: Sender<bool>,
     },
     /// Session id of the external client, to continue the conversation.
     Session(String),
@@ -51,10 +52,12 @@ pub enum Request {
     /// The edited schema, its layout, the panel and the manual layout of the panel sheets.
     Apply(Box<Logic>, Layout, Box<Panel>, Box<PanelLayout>),
     ReloadLibrary,
-    /// Upload the modules of the sheets (an editor job, its progress is in the log).
+    /// Upload the modules of the sheets (an editor job, its progress is in the log). The
+    /// editor asks the user first and answers the worker through `reply`.
     UploadModules {
         port: Option<String>,
         debug: bool,
+        reply: Sender<bool>,
     },
 }
 
@@ -97,7 +100,7 @@ impl AiChat {
         }
         self.input.clear();
         self.entries.push(Entry::User(text.clone()));
-        let provider = match crab_ai::provider::from_env() {
+        let provider = match crate::aiconf::provider(&crate::theme::ai_settings()) {
             Ok(p) => p,
             Err(e) => {
                 self.entries.push(Entry::Error(e));
@@ -216,8 +219,8 @@ impl AiChat {
                     ))
                 }
                 Msg::ReloadLibrary => requests.push(Request::ReloadLibrary),
-                Msg::UploadModules { port, debug } => {
-                    requests.push(Request::UploadModules { port, debug })
+                Msg::UploadModules { port, debug, reply } => {
+                    requests.push(Request::UploadModules { port, debug, reply })
                 }
                 Msg::Finished { history, error } => {
                     if !history.is_empty() {
@@ -280,9 +283,16 @@ impl Context for WorkerContext {
     }
 
     fn upload_modules(&mut self, port: Option<String>, debug: bool) -> Result<String, String> {
-        // The editor runs the upload as its own job and frees the serial port for it.
-        let _ = self.tx.send(Msg::UploadModules { port, debug });
+        // The editor asks the user, then runs the upload as its own job and frees the port.
+        let (reply, answer) = mpsc::channel();
+        let _ = self.tx.send(Msg::UploadModules { port, debug, reply });
         self.wake.request_repaint();
+        if !answer.recv().unwrap_or(false) {
+            return Err(crate::i18n::tr(
+                "пользователь отказался заливать модули на плату: не повторяйте без его просьбы",
+            )
+            .to_owned());
+        }
         Ok(crate::i18n::tr(
             "Заливка модулей запущена в редакторе: ход и результат — в журнале внизу",
         )
@@ -403,7 +413,9 @@ mod external {
 
     use super::{Event, Msg};
 
-    const TOOLS_OFF: &str = "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch,Task,NotebookEdit";
+    // `mcp__crablogic__upload` is off: `--allowedTools mcp__crablogic` would approve it, and the
+    // server would flash the board without asking the user (the chat's own upload asks first).
+    const TOOLS_OFF: &str = "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch,Task,NotebookEdit,mcp__crablogic__upload";
     const INTRO: &str = "Ты помощник CrabLogic. Работай только через инструменты MCP-сервера crablogic \
         с проектом, открытым в редакторе: начни с get_schema и list_block_types, после правок смотри поле check. \
         Отвечай по-русски.\n\nЗадача: ";

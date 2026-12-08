@@ -306,7 +306,7 @@ pub fn tools() -> Vec<Tool> {
             name: "upload",
             description: "Собрать модули листов и залить их на плату, на которой уже стоит мастер-прошивка.",
             input_schema: json!({"type": "object", "properties": {
-                "port": {"type": "string", "description": "например COM3"},
+                "port": {"type": "string", "description": "только порт или адрес из настроек платы проекта; обычно не нужен"},
                 "debug": {"type": "boolean", "description": "модули сообщают значения всех выходов (для отладки)"}
             }}),
         },
@@ -924,7 +924,8 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
         }
         "upload" => {
             let debug = args.get("debug").and_then(Value::as_bool).unwrap_or(false);
-            let port = args.get("port").and_then(Value::as_str).map(str::to_owned);
+            let port =
+                folder::project_port(ctx.project(), args.get("port").and_then(Value::as_str))?;
             Ok(json!({"result": ctx.upload_modules(port, debug)?}))
         }
         "read_live_values" => {
@@ -1002,10 +1003,12 @@ impl Context for BatchContext {
 /// is changed. Returns the results of the commands in order.
 fn batch(ctx: &mut dyn Context, commands: Option<&Value>) -> Result<Value, String> {
     // Commands that write files or talk to the board cannot be undone with the project.
-    const OUTSIDE: [&str; 5] = [
+    const OUTSIDE: [&str; 7] = [
         "batch",
         "create_block_type",
         "build_panel",
+        "save_panel_element",
+        "remove_panel_element",
         "upload",
         "read_live_values",
     ];

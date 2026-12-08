@@ -1220,8 +1220,15 @@ fn run(ctx: &mut dyn Context, name: &str, args: &Map<String, Value>) -> Result<V
             if !dir.join(crab_core::panel_element::ELEMENT_FILE).is_file() {
                 return Err(format!("нет своего элемента «{id}»"));
             }
-            std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-            Ok(json!({"ok": true}))
+            // Into the trash, not deleted: the user can get the element back by hand.
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let trash = root.join(".trash");
+            std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
+            let to = trash.join(format!("{id}-{stamp}"));
+            std::fs::rename(&dir, &to).map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "trash": to.display().to_string()}))
         }
         "build_panel" => build(ctx, &lib, args),
         _ => unreachable!("checked by NAMES"),
@@ -1249,15 +1256,11 @@ fn build(ctx: &mut dyn Context, lib: &Library, args: &Map<String, Value>) -> Res
             Ok(())
         })?;
     }
+    let p = ctx.project();
+    let folder = p.path.parent().unwrap_or_else(|| std::path::Path::new("."));
     let out = match text(args, "out")?.filter(|s| !s.is_empty()) {
-        Some(path) => std::path::PathBuf::from(path),
-        None => {
-            let p = ctx.project();
-            p.path
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .join(format!("{}_panel.pdf", p.display_name()))
-        }
+        Some(name) => folder.join(pdf_name(&name)?),
+        None => folder.join(format!("{}_panel.pdf", p.display_name())),
     };
     let pdf = crab_pdf::compile(crab_schematic::doc::typst_source(&doc, lang))
         .map_err(|e| e.to_string())?;
@@ -1268,6 +1271,21 @@ fn build(ctx: &mut dyn Context, lib: &Library, args: &Map<String, Value>) -> Res
         "wires": nets.wires.len(),
         "check": report(ctx.project(), lib),
     }))
+}
+
+/// `out` of `build_panel`: only a file name in the project folder, `.pdf` added when missing.
+fn pdf_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') {
+        return Err(format!(
+            "«{name}»: укажите только имя файла, без папок; PDF ляжет рядом с проектом"
+        ));
+    }
+    Ok(if name.to_ascii_lowercase().ends_with(".pdf") {
+        name.to_owned()
+    } else {
+        format!("{name}.pdf")
+    })
 }
 
 /// `set_panel_text`: a new free text, a change of one, or its removal.
@@ -1374,4 +1392,27 @@ fn set_text(ctx: &mut dyn Context, args: &Map<String, Value>) -> Result<Value, S
         .into_iter()
         .find(|t| t["text_id"] == json!(id));
     Ok(json!({"text_id": id, "text": shown}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pdf_name;
+
+    #[test]
+    fn pdf_goes_only_to_the_project_folder() {
+        assert_eq!(pdf_name("щит").unwrap(), "щит.pdf");
+        assert_eq!(pdf_name("щит.PDF").unwrap(), "щит.PDF");
+        for bad in [
+            "../x.pdf",
+            "..",
+            r"C:\x.pdf",
+            r"\\host\share\x",
+            "/etc/x",
+            "a/b.pdf",
+            "",
+            ".pdf",
+        ] {
+            assert!(pdf_name(bad).is_err(), "{bad}");
+        }
+    }
 }

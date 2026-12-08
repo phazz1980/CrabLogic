@@ -250,6 +250,8 @@ pub struct EditorApp {
     job: Option<Job>,
     /// The upload of modules waits for this answer; the flag is «do not ask again for these sheets».
     upload_question: Option<(UploadQuestion, bool)>,
+    /// The AI asked to upload the modules: port, debug firmware, the worker's reply channel.
+    ai_upload: Option<(Option<String>, bool, std::sync::mpsc::Sender<bool>)>,
     /// Warnings about the sheets that would not go accelerated on the remembered board.
     board_check: Option<BoardCheck>,
     /// When the project last changed and when the memo file was last looked at.
@@ -368,6 +370,7 @@ impl EditorApp {
             ai_live: Default::default(),
             job: None,
             upload_question: None,
+            ai_upload: None,
             pending: None,
             allow_close: false,
             autosave_minutes: theme::autosave_minutes(),
@@ -436,7 +439,6 @@ impl EditorApp {
             app.start_update_check(&cc.egui_ctx, false);
         }
         app.lib_dir = find_library(project.as_deref());
-        crate::aiconf::apply(&theme::ai_settings());
         app.reload_library();
         app.report.check_crash();
         // A block or board file given on the command line goes to the import window.
@@ -538,7 +540,7 @@ impl eframe::App for EditorApp {
         if let Some(doc) = &mut self.doc {
             doc.locked = locked;
         }
-        self.poll_ai(&ctx);
+        self.poll_ai();
         self.poll_console(&ctx);
         self.poll_ports();
         self.poll_net_key();
@@ -675,6 +677,7 @@ impl eframe::App for EditorApp {
         }
         self.unsaved_dialog(&ctx);
         self.upload_question_dialog(&ctx);
+        self.ai_upload_dialog(&ctx);
         crate::textmenu::show(&ctx);
     }
 }

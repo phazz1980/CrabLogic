@@ -40,6 +40,9 @@ pub struct Claude {
     base_url: String,
 }
 
+/// Larger replies are cut off (and fail to parse) rather than filling the memory.
+pub(crate) const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 
 impl Claude {
@@ -106,9 +109,10 @@ impl Provider for Claude {
             .set("content-type", "application/json")
             .send_json(self.request_body(system, messages, tools));
         let body: Value = match response {
-            Ok(r) => r
-                .into_json()
-                .map_err(|e| format!("ответ Claude не прочитан: {e}"))?,
+            Ok(r) => {
+                serde_json::from_reader(std::io::Read::take(r.into_reader(), MAX_RESPONSE_BYTES))
+                    .map_err(|e| format!("ответ Claude не прочитан: {e}"))?
+            }
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
                 let message = serde_json::from_str::<Value>(&text)

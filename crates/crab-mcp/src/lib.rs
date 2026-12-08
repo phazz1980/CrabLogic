@@ -26,6 +26,7 @@ remove_panel_device, set_panel_supply, build_panel (документация щ�
 
 const LIST_EDITORS: &str = "list_editors";
 const SELECT_EDITOR: &str = "select_editor";
+const UPLOAD: &str = "upload";
 
 /// Server state: the open project (if any) and the library override.
 pub struct Server {
@@ -39,6 +40,9 @@ pub struct Server {
     followed: Option<PathBuf>,
     /// Editor window (pid) chosen with `select_editor` when several are running.
     selected: Option<u32>,
+    /// `upload` changes a running plant: offered only when the user started the server
+    /// with `--allow-upload`.
+    allow_upload: bool,
 }
 
 impl Server {
@@ -51,7 +55,17 @@ impl Server {
             follow_editor,
             followed: None,
             selected: None,
+            allow_upload: false,
         }
+    }
+
+    /// Offers the `upload` command (`--allow-upload`).
+    pub fn allow_upload(&mut self, allow: bool) {
+        self.allow_upload = allow;
+    }
+
+    fn offers(&self, tool: &str) -> bool {
+        self.allow_upload || tool != UPLOAD
     }
 
     /// Sets the project served by the editor itself (HTTP mode): opens it when it
@@ -158,6 +172,12 @@ impl Server {
             let project = self.followed.as_ref().map(|p| p.display().to_string());
             return Ok(json!({"selected": pid, "project": project}));
         }
+        if !self.offers(name) {
+            return Err(
+                "заливка на плату через MCP выключена: пользователь может запустить crablogic-mcp с флагом --allow-upload"
+                    .into(),
+            );
+        }
         if self.follow_editor {
             self.follow_editor_project()?;
         }
@@ -229,7 +249,7 @@ pub fn handle(server: &mut Server, line: &str) -> Option<Value> {
         "ping" => json!({}),
         "tools/list" => {
             let tools: Vec<Value> = editor_tools().into_iter()
-                .chain(crab_ai::tools().into_iter().map(|t| {
+                .chain(crab_ai::tools().into_iter().filter(|t| server.offers(t.name)).map(|t| {
                     json!({"name": t.name, "description": t.description, "inputSchema": t.input_schema})
                 }))
                 .collect();
@@ -283,6 +303,7 @@ mod tests {
             follow_editor: false,
             followed: None,
             selected: None,
+            allow_upload: false,
         };
         s.open(&root().join("examples/pump")).unwrap();
         s
@@ -310,6 +331,7 @@ mod tests {
             follow_editor: true,
             followed: None,
             selected: None,
+            allow_upload: false,
         };
         let r = call(&mut s, SELECT_EDITOR, json!({"pid": 4_000_000_000u64}));
         assert_eq!(r["isError"], true);
@@ -341,6 +363,26 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "get_schema"));
         assert!(tools.iter().any(|t| t["name"] == LIST_EDITORS));
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
+        assert!(!tools.iter().any(|t| t["name"] == UPLOAD));
+    }
+
+    #[test]
+    fn upload_needs_the_flag() {
+        let mut c = ctx();
+        let r = call(&mut c, UPLOAD, json!({}));
+        assert_eq!(r["isError"], true);
+        assert!(r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("--allow-upload"));
+        c.allow_upload(true);
+        let list = rpc(
+            &mut c,
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        )
+        .unwrap();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == UPLOAD));
     }
 
     #[test]

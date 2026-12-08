@@ -1,6 +1,6 @@
 //! AI provider settings window: which service the chat uses and its key, instead of
-//! environment variables. Saved in `editor.toml`; applied to the process environment,
-//! which the provider (`crab_ai::provider::from_env`) and the `claude` child read.
+//! environment variables. Saved in `editor.toml`; put into the environment only while the
+//! provider (`crab_ai::provider::from_env`) is built, never left there for child processes.
 
 use eframe::egui;
 
@@ -65,7 +65,6 @@ impl AiConf {
             });
         if save {
             theme::save_ai_settings(&self.draft);
-            apply(&self.draft);
             open = false;
         }
         self.open = open;
@@ -98,9 +97,22 @@ fn row(ui: &mut egui::Ui, label: &str, value: &mut String, secret: bool, hint: &
     ui.end_row();
 }
 
-/// Puts the saved settings into the environment the provider reads. Empty fields
+const PROVIDER_VARS: [&str; 4] = [
+    "CRAB_AI_BASE_URL",
+    "CRAB_AI_KEY",
+    "ANTHROPIC_API_KEY",
+    "CRAB_AI_MODEL",
+];
+
+/// Builds the provider from the saved settings. The provider can only read the environment,
+/// so the settings are put there just for this call and the previous values are restored:
+/// the key never stays in the environment that child processes inherit. Empty fields
 /// leave the existing environment untouched.
-pub fn apply(s: &AiSettings) {
+pub fn provider(s: &AiSettings) -> Result<Box<dyn crab_ai::provider::Provider>, String> {
+    let saved: Vec<_> = PROVIDER_VARS
+        .iter()
+        .map(|n| (*n, std::env::var_os(n)))
+        .collect();
     let set = |name: &str, value: &str| {
         if !value.trim().is_empty() {
             std::env::set_var(name, value.trim());
@@ -114,6 +126,14 @@ pub fn apply(s: &AiSettings) {
         set("ANTHROPIC_API_KEY", &s.api_key);
     }
     set("CRAB_AI_MODEL", &s.model);
+    let result = crab_ai::provider::from_env();
+    for (name, value) in saved {
+        match value {
+            Some(v) => std::env::set_var(name, v),
+            None => std::env::remove_var(name),
+        }
+    }
+    result
 }
 
 /// Environment for the `claude` child that serves the chat in MCP mode.

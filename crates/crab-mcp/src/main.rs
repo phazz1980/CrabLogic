@@ -1,6 +1,6 @@
 //! `crablogic-mcp` — MCP server over stdio, one JSON-RPC message per line.
 //!
-//! Usage: `crablogic-mcp [project file] [--library <dir>]`. Without a project it works
+//! Usage: `crablogic-mcp [project file] [--library <dir>] [--allow-upload]`. Without a project it works
 //! with the project of a running editor window (`list_editors` / `select_editor`).
 //! Only JSON-RPC goes to stdout; diagnostics go to stderr.
 
@@ -14,14 +14,18 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let mut project = None;
     let mut library = std::env::var_os("CRAB_LIBRARY").map(PathBuf::from);
+    let mut allow_upload = false;
     while let Some(a) = args.next() {
-        if a == "--library" {
+        if a == "--allow-upload" {
+            allow_upload = true;
+        } else if a == "--library" {
             library = args.next().map(PathBuf::from);
         } else {
             project = Some(PathBuf::from(a));
         }
     }
     let mut server = Server::new(library, project.is_none());
+    server.allow_upload(allow_upload);
     match project {
         Some(project) => {
             if let Err(e) = server.open(&project) {

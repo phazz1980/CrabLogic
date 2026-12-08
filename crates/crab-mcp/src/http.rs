@@ -1,6 +1,6 @@
 //! MCP over HTTP on localhost, served by the editor: `POST /mcp` with one JSON-RPC
 //! message, the response is the JSON-RPC answer (or `202` for notifications).
-//! Every request must carry the token, as `Authorization: Bearer <token>` or `?token=`.
+//! Every request must carry the token as `Authorization: Bearer <token>`.
 //! The server works on the project the editor has open (shared with the editor).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -16,6 +16,9 @@ use crate::{handle, Server};
 /// Port of the editor's MCP server; fixed so the client config does not change.
 pub const PORT: u16 = 47821;
 const MAX_BODY: usize = 4 << 20;
+/// Request line and headers together, read before the token is checked.
+const MAX_HEAD: u64 = 64 << 10;
+const MAX_HEADERS: usize = 100;
 const TOKEN_FILE: &str = "mcp_token.txt";
 
 /// Project the editor has open, updated by the editor, read by the server.
@@ -92,18 +95,9 @@ fn token() -> String {
 }
 
 fn random_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut out = String::new();
-    for i in 0..4u32 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u32(i);
-        h.write_u32(std::process::id());
-        if let Ok(t) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-            h.write_u128(t.as_nanos());
-        }
-        out.push_str(&format!("{:016x}", h.finish()));
-    }
-    out
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("no random source in the OS");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn serve(
@@ -136,18 +130,40 @@ struct Request {
     body: Vec<u8>,
 }
 
-fn read_request(stream: &TcpStream) -> io::Result<Request> {
+/// One line of the request head; `None` when the head went over [`MAX_HEAD`].
+fn head_line(
+    reader: &mut impl BufRead,
+    left: &mut u64,
+    line: &mut String,
+) -> io::Result<Option<usize>> {
+    line.clear();
+    let n = reader.take(*left).read_line(line)?;
+    *left -= n as u64;
+    Ok((line.ends_with('\n') || *left > 0).then_some(n))
+}
+
+/// The request, or the status to refuse it with when its head is too large.
+fn read_request(stream: &TcpStream) -> io::Result<Result<Request, &'static str>> {
+    const TOO_LARGE: &str = "431 Request Header Fields Too Large";
     let mut reader = BufReader::new(stream);
+    let mut left = MAX_HEAD;
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    if head_line(&mut reader, &mut left, &mut line)?.is_none() {
+        return Ok(Err(TOO_LARGE));
+    }
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("").to_string();
     let (mut auth, mut length) = (None, 0usize);
-    loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
-            break;
+    let mut ended = false;
+    for _ in 0..=MAX_HEADERS {
+        match head_line(&mut reader, &mut left, &mut line)? {
+            None => return Ok(Err(TOO_LARGE)),
+            Some(n) if n == 0 || line.trim().is_empty() => {
+                ended = true;
+                break;
+            }
+            Some(_) => {}
         }
         if let Some((name, value)) = line.split_once(':') {
             let value = value.trim();
@@ -158,36 +174,47 @@ fn read_request(stream: &TcpStream) -> io::Result<Request> {
             }
         }
     }
+    if !ended {
+        return Ok(Err(TOO_LARGE));
+    }
     if length > MAX_BODY {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    Ok(Request {
+    Ok(Ok(Request {
         method,
         target,
         auth,
         body,
-    })
+    }))
+}
+
+/// Constant time, so the answer time tells nothing about the token.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 fn authorized(req: &Request, token: &str) -> bool {
-    let bearer = req
-        .auth
+    req.auth
         .as_deref()
         .and_then(|a| a.strip_prefix("Bearer "))
-        .is_some_and(|t| t == token);
-    let query = req
-        .target
-        .split_once('?')
-        .is_some_and(|(_, q)| q.split('&').any(|kv| kv == format!("token={token}")));
-    bearer || query
+        .is_some_and(|t| same(t.as_bytes(), token.as_bytes()))
 }
 
 fn connection(mut stream: TcpStream, server: &mut Server, token: &str) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let req = read_request(&stream)?;
+    let req = match read_request(&stream)? {
+        Ok(req) => req,
+        Err(status) => {
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+            return stream.flush();
+        }
+    };
     let path = req.target.split('?').next().unwrap_or("");
     let (status, body) = if !authorized(&req, token) {
         ("401 Unauthorized", String::new())
@@ -230,6 +257,21 @@ mod tests {
         out
     }
 
+    fn raw(addr: SocketAddr, request: &str) -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        let _ = s.write_all(request.as_bytes());
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    #[test]
+    fn tokens_are_compared_whole() {
+        assert!(same(b"abc", b"abc"));
+        assert!(!same(b"abc", b"abd"));
+        assert!(!same(b"abc", b"ab"));
+    }
+
     #[test]
     fn token_required_and_project_followed() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -244,6 +286,17 @@ mod tests {
 
         let check = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"check","arguments":{}}}"#;
         assert!(post(http.addr, Some(&http.token), check).contains("\\\"order\\\""));
+        let query = format!(
+            "POST /mcp?token={} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{ping}",
+            http.token,
+            ping.len()
+        );
+        assert!(raw(http.addr, &query).starts_with("HTTP/1.1 401"));
+        let huge = format!("POST /mcp HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(70_000));
+        assert!(raw(http.addr, &huge).starts_with("HTTP/1.1 431"));
+        let many = format!("POST /mcp HTTP/1.1\r\n{}\r\n", "X: 1\r\n".repeat(150));
+        assert!(raw(http.addr, &many).starts_with("HTTP/1.1 431"));
+
         *shared.lock().unwrap() = None;
         assert!(post(http.addr, Some(&http.token), check).contains("\"isError\":true"));
     }

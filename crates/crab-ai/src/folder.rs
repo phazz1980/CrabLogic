@@ -172,7 +172,7 @@ pub fn read_live_values(
 
 /// The board address when `port` is a network one (`tcp:` prefix, or a dot as in `192.168.1.5`),
 /// `None` for a serial port like `COM3`.
-fn network_address(port: &str) -> Option<&str> {
+pub(crate) fn network_address(port: &str) -> Option<&str> {
     let port = port.trim();
     if let Some(host) = port.strip_prefix("tcp:") {
         return Some(host.trim());
@@ -187,6 +187,48 @@ fn quiet(command: &mut std::process::Command) -> &mut std::process::Command {
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
+/// The model may name only the link saved in the project: a port or address taken from data it
+/// read (a prompt injection) must not reach another controller. `None` lets the command line
+/// choose by the project.
+pub(crate) fn project_port(
+    project: &Project,
+    port: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(port) = port.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    let board = &project.config.board;
+    fn saved(v: &Option<String>) -> Option<&str> {
+        v.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    }
+    if saved(&board.port).is_some_and(|p| p.eq_ignore_ascii_case(port)) {
+        return Ok(Some(port.to_owned()));
+    }
+    if let Some(host) = saved(&board.host) {
+        if port == host || network_address(port) == Some(host) {
+            return Ok(Some(format!("tcp:{host}")));
+        }
+    }
+    Err(format!(
+        "адрес платы берётся из проекта: «{port}» не совпадает с портом или адресом в настройках платы; вызовите заливку без port"
+    ))
+}
+
+/// A command of the program that does not see the keys of the AI services.
+fn cli_command(cli: PathBuf) -> std::process::Command {
+    let mut command = std::process::Command::new(cli);
+    quiet(&mut command);
+    for key in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "CRAB_AI_KEY",
+    ] {
+        command.env_remove(key);
     }
     command
 }
@@ -232,8 +274,7 @@ pub fn upload_project(
     let cli = cli_program().ok_or(
         "рядом с программой нет crablogic: залейте модули командой crablogic gen-wasm --upload",
     )?;
-    let mut command = std::process::Command::new(cli);
-    quiet(&mut command);
+    let mut command = cli_command(cli);
     command.arg("gen-wasm").arg(&project.path).arg("--upload");
     if debug {
         command.arg("--watch");
@@ -249,8 +290,9 @@ pub fn upload_project(
 }
 
 /// Arguments of `crablogic pull`: the output file (always replaced: the save dialog asked),
-/// the link (a network address or a serial port, none for the only USB port) and the password.
-fn pull_args(output: &Path, link: Option<&str>, password: &str) -> Vec<String> {
+/// and the link (a network address or a serial port, none for the only USB port). The password
+/// goes in `CRAB_PASSWORD`, not on the command line where other programs can read it.
+fn pull_args(output: &Path, link: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "pull".to_owned(),
         output.to_string_lossy().into_owned(),
@@ -261,9 +303,6 @@ fn pull_args(output: &Path, link: Option<&str>, password: &str) -> Vec<String> {
             Some(host) => args.extend(["--host".to_owned(), host.to_owned()]),
             None => args.extend(["--port".to_owned(), link.to_owned()]),
         }
-    }
-    if !password.is_empty() {
-        args.extend(["--password".to_owned(), password.to_owned()]);
     }
     args
 }
@@ -279,13 +318,12 @@ pub fn pull_project(output: &Path, link: Option<String>, password: &str) -> Resu
     }
     let cli =
         cli_program().ok_or("рядом с программой нет crablogic: проект с платы не прочитать")?;
-    let args = pull_args(output, link, password);
-    cli_result(
-        quiet(&mut std::process::Command::new(cli))
-            .args(args)
-            .output()
-            .map_err(|e| e.to_string())?,
-    )
+    let mut command = cli_command(cli);
+    command.args(pull_args(output, link));
+    if !password.is_empty() {
+        command.env("CRAB_PASSWORD", password);
+    }
+    cli_result(command.output().map_err(|e| e.to_string())?)
 }
 
 #[cfg(test)]
@@ -306,14 +344,14 @@ mod pull_tests {
     use super::{pull_args, pull_project};
     use std::path::Path;
 
-    fn args(link: Option<&str>, password: &str) -> Vec<String> {
-        pull_args(Path::new("D:/proj/с платы.crab"), link, password)
+    fn args(link: Option<&str>) -> Vec<String> {
+        pull_args(Path::new("D:/proj/с платы.crab"), link)
     }
 
     #[test]
     fn serial_link_is_a_port_argument() {
         assert_eq!(
-            args(Some("COM5"), ""),
+            args(Some("COM5")),
             ["pull", "D:/proj/с платы.crab", "--force", "--port", "COM5"]
         );
     }
@@ -321,47 +359,37 @@ mod pull_tests {
     #[test]
     fn tcp_link_is_a_host_argument() {
         assert_eq!(
-            args(Some("tcp:board"), "секрет"),
-            [
-                "pull",
-                "D:/proj/с платы.crab",
-                "--force",
-                "--host",
-                "board",
-                "--password",
-                "секрет"
-            ]
+            args(Some("tcp:board")),
+            ["pull", "D:/proj/с платы.crab", "--force", "--host", "board"]
         );
     }
 
     #[test]
     fn bare_ip_is_a_host_argument() {
         assert_eq!(
-            args(Some("192.168.1.5"), "p"),
+            args(Some("192.168.1.5")),
             [
                 "pull",
                 "D:/proj/с платы.crab",
                 "--force",
                 "--host",
-                "192.168.1.5",
-                "--password",
-                "p"
+                "192.168.1.5"
             ]
         );
     }
 
     #[test]
     fn no_link_and_no_password_is_only_the_output() {
-        assert_eq!(args(None, ""), ["pull", "D:/proj/с платы.crab", "--force"]);
+        assert_eq!(args(None), ["pull", "D:/proj/с платы.crab", "--force"]);
         assert_eq!(
-            args(Some("  "), ""),
+            args(Some("  ")),
             ["pull", "D:/proj/с платы.crab", "--force"]
         );
     }
 
     #[test]
     fn output_path_with_spaces_stays_one_argument() {
-        let all = args(None, "");
+        let all = args(None);
         assert_eq!(all[1], "D:/proj/с платы.crab");
     }
 

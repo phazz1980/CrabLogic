@@ -196,7 +196,7 @@ impl EditorApp {
         );
     }
 
-    pub(super) fn poll_ai(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll_ai(&mut self) {
         for request in self.ai.poll() {
             match request {
                 crate::ai::Request::Apply(logic, layout, panel, panel_layout) => {
@@ -230,9 +230,9 @@ impl EditorApp {
                     self.take_local();
                 }
                 crate::ai::Request::ReloadLibrary => self.reload_library(),
-                crate::ai::Request::UploadModules { port, debug } => {
-                    self.debug_firmware = debug;
-                    self.start_job(JobKind::UploadModules { port }, ctx);
+                crate::ai::Request::UploadModules { port, debug, reply } => {
+                    // Flashing the board needs the user's yes: see `ai_upload_dialog`.
+                    self.ai_upload = Some((port, debug, reply));
                 }
             }
         }

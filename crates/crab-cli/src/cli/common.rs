@@ -11,6 +11,8 @@ pub(crate) const EXIT_LOAD_FAILED: u8 = 2;
 pub(crate) const EXIT_GEN_FAILED: u8 = 3;
 /// Exit code when an upload to the board fails.
 pub(crate) const EXIT_BUILD_FAILED: u8 = 4;
+/// Exit code when the modules are up but the project copy could not be written to the board.
+pub(crate) const EXIT_COPY_FAILED: u8 = 5;
 
 /// Session folder of the blocks a project brings (see `load_library`).
 pub(crate) fn session_blocks_dir() -> PathBuf {

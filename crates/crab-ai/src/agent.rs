@@ -45,6 +45,10 @@ pub enum Event {
 /// Upper bound on model calls per user message, against runaway loops.
 const MAX_STEPS: usize = 40;
 
+/// Upper bound on tool calls per user message: one reply can hold any number of them.
+const MAX_TOOL_CALLS: usize = 100;
+const TOO_MANY_CALLS: &str = "слишком много действий за один ход, остановлено";
+
 /// Tool results older than the last `KEEP_RECENT_RESULTS` are cut to
 /// `OLD_RESULT_CHARS`: the whole history is re-sent on every step, and free
 /// tiers cap the request size.
@@ -88,6 +92,7 @@ pub fn run_turn(
 ) -> Result<(), String> {
     history.push(json!({"role": "user", "content": user_text}));
     let tools = tools();
+    let mut calls = 0;
     for _ in 0..MAX_STEPS {
         trim_old_results(history);
         let reply = provider.complete(SYSTEM_PROMPT, history, &tools)?;
@@ -105,6 +110,17 @@ pub fn run_turn(
                 Some("tool_use") => {
                     let name = block["name"].as_str().unwrap_or("").to_owned();
                     let input = block["input"].clone();
+                    calls += 1;
+                    if calls > MAX_TOOL_CALLS {
+                        // Not run, but answered: every tool_use needs its tool_result.
+                        results.push(json!({
+                            "type": "tool_result",
+                            "tool_use_id": block["id"],
+                            "content": TOO_MANY_CALLS,
+                            "is_error": true,
+                        }));
+                        continue;
+                    }
                     on_event(Event::ToolCall {
                         name: name.clone(),
                         input: input.clone(),
@@ -127,6 +143,10 @@ pub fn run_turn(
                 }
                 _ => {}
             }
+        }
+        if calls > MAX_TOOL_CALLS {
+            history.push(json!({"role": "user", "content": results}));
+            return Err(TOO_MANY_CALLS.into());
         }
         match reply.stop_reason.as_str() {
             "tool_use" => {
@@ -257,5 +277,39 @@ mod tests {
         assert!(matches!(events.last(), Some(Event::Text(t)) if t == "Схема в порядке."));
         // The second call saw the tool result.
         assert_eq!(script.1.lock().unwrap()[1].len(), 3);
+    }
+
+    #[test]
+    fn tool_calls_per_turn_are_capped() {
+        let calls: Vec<Value> = (0..MAX_TOOL_CALLS + 5)
+            .map(|i| json!({"type": "tool_use", "id": format!("t{i}"), "name": "check", "input": {}}))
+            .collect();
+        let script = Script(
+            Mutex::new(vec![Reply {
+                content: calls,
+                stop_reason: "tool_use".into(),
+            }]),
+            Mutex::new(Vec::new()),
+        );
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut ctx = NoCtx(
+            crab_core::Project::load(root.join("examples/button")).unwrap(),
+            crab_core::Library::load(root.join("library")).unwrap().0,
+        );
+        let mut history = Vec::new();
+        let mut ran = 0;
+        let err = run_turn(&script, &mut ctx, &mut history, "много", &mut |e| {
+            if matches!(e, Event::ToolCall { .. }) {
+                ran += 1;
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err, TOO_MANY_CALLS);
+        assert_eq!(ran, MAX_TOOL_CALLS);
+        // Every tool_use got a result, so the history stays valid for the next turn.
+        assert_eq!(
+            history[2]["content"].as_array().unwrap().len(),
+            MAX_TOOL_CALLS + 5
+        );
     }
 }

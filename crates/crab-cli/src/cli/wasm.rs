@@ -7,7 +7,8 @@ use crab_core::logic::SheetSpeed;
 use crab_core::Project;
 
 use super::common::{
-    load, print_diagnostics, EXIT_BUILD_FAILED, EXIT_GEN_FAILED, EXIT_SCHEMA_ERRORS,
+    load, print_diagnostics, EXIT_BUILD_FAILED, EXIT_COPY_FAILED, EXIT_GEN_FAILED,
+    EXIT_SCHEMA_ERRORS,
 };
 use super::link::{explicit_link, open_link, project_link_spec, LinkSpec};
 
@@ -58,11 +59,13 @@ pub(crate) fn run_upload_wasm(
         .unwrap_or_default();
     let allow = allow.unwrap_or_else(|| manifest.map(|m| m.allow).unwrap_or_default());
     let cache = file.parent().unwrap_or(Path::new("."));
-    push_module(&name, &wasm, &allow, &[], link, cache, None)
+    // The chip is known only with --project (already loaded once by `explicit_link`).
+    let project = project.and_then(|p| Project::load(p).ok());
+    push_module(&name, &wasm, &allow, &[], link, cache, project.as_ref())
 }
 
 /// Sends one module to the master firmware over serial: as an AOT image when the master runs AOT
-/// (built into `cache`, copied to `aot_copy` if given), otherwise as `.wasm` with a warning.
+/// (built into `cache`), otherwise as `.wasm` with a warning.
 fn push_module(
     name: &str,
     wasm: &[u8],
@@ -70,7 +73,7 @@ fn push_module(
     needs: &[String],
     link: LinkSpec,
     cache: &Path,
-    aot_copy: Option<&Path>,
+    project: Option<&Project>,
 ) -> ExitCode {
     let failed = |message: String| {
         eprintln!("ошибка: {message}");
@@ -87,6 +90,11 @@ fn push_module(
         Ok(info) => info,
         Err(e) => return failed(e.to_string()),
     };
+    if let Some(message) =
+        project.and_then(|p| crab_core::pins::master_chip_mismatch(&p.config.board, &info.caps))
+    {
+        return failed(message);
+    }
     let missing = info.missing_caps(needs);
     if !missing.is_empty() {
         return failed(crab_build::mcu_module::missing_caps_message(name, &missing));
@@ -96,6 +104,13 @@ fn push_module(
             "предупреждение: {}",
             crab_build::mcu_module::OLD_STORAGE_MESSAGE
         );
+    }
+    if info.takes_aot() {
+        if let Ok(Some(space)) = upload_plan::read_crabmod_space(&mut serial) {
+            if space.areas.iter().any(|a| a.name == name) {
+                println!("Модуль «{name}» уже есть на плате и будет заменён");
+            }
+        }
     }
     // No cancelling from the command line: Ctrl+C ends the process.
     let never_cancelled = std::sync::atomic::AtomicBool::new(false);
@@ -128,11 +143,6 @@ fn push_module(
             image.bytes.len(),
             wasm.len()
         );
-        if let Some(path) = aot_copy {
-            if let Err(e) = std::fs::write(path, &image.bytes) {
-                return failed(format!("не записан {}: {e}", path.display()));
-            }
-        }
         match crab_build::mcu_module::module_memory(wasm) {
             Some(mem) => {
                 crab_build::mcu_module::upload_image(&mut serial, name, &image.bytes, mem, allow)
@@ -376,6 +386,7 @@ fn upload_sheets(
             Err(e) => return failed(e.to_string()),
         }
     }
+    let mut copy_failed = false;
     if let Some(copy) = &copy {
         match mm::upload_project_copy(&mut serial, copy) {
             Ok(()) => {
@@ -386,7 +397,10 @@ fn upload_sheets(
                     );
                 }
             }
-            Err(e) => eprintln!("предупреждение: копия проекта на плату не записана: {e}"),
+            Err(e) => {
+                eprintln!("ошибка: копия проекта на плату не записана: {e}");
+                copy_failed = true;
+            }
         }
     }
     // The project name for the network search; an old master that does not know it is skipped.
@@ -413,6 +427,9 @@ fn upload_sheets(
         if let Err(e) = remembered {
             eprintln!("предупреждение: не удалось запомнить состояние платы: {e}");
         }
+    }
+    if copy_failed {
+        return ExitCode::from(EXIT_COPY_FAILED);
     }
     ExitCode::SUCCESS
 }
