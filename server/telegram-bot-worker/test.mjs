@@ -15,7 +15,9 @@ const DB = {
 const sent = [];
 globalThis.fetch = async (url, init) => {
   sent.push([url.split("/").pop(), JSON.parse(init.body)]);
-  return new Response("{}");
+  // getChatMember: user 9 is a group admin, everyone else a plain member.
+  const status = JSON.parse(init.body).user_id === 9 ? "administrator" : "member";
+  return new Response(JSON.stringify({ result: { status } }));
 };
 const post = async (path, body) => {
   const req = new Request(`http://x${path}`, {
@@ -74,10 +76,11 @@ const text = "Файл — сохранить всегда не активно";
 assert.deepEqual(await hook({ message: { chat, message_id: 3, from: { id: 7 }, text } }), ["sendMessage"]);
 assert.equal(sent[0][1].reply_markup.inline_keyboard[0][0].callback_data, "t:bug:3");
 const press = (id) => ({ callback_query: { id: "q", data: "t:bug:3", from: { id }, message: { chat, message_id: 4 } } });
-assert.deepEqual(await hook(press(8)), ["answerCallbackQuery"]);
+assert.deepEqual(await hook(press(8)), ["getChatMember", "answerCallbackQuery"]);
 assert.equal(created, 0);
 assert.deepEqual(await hook(press(7)), ["editMessageText", "answerCallbackQuery"]);
 assert.equal(created, 1);
+assert.deepEqual(await hook(press(9)), ["getChatMember", "editMessageText", "answerCallbackQuery"]);
 const anon = { chat, message_id: 6, from: { id: 1, is_bot: true }, sender_chat: chat, text };
 assert.deepEqual(await hook({ message: anon }), ["sendMessage"]);
 assert.deepEqual(await hook({ message: { ...anon, sender_chat: undefined } }), []);

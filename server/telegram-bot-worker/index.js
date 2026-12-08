@@ -293,6 +293,16 @@ async function offerTicket(env, chatId, messageId, text) {
   });
 }
 
+async function isChatAdmin(env, chatId, userId) {
+  const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getChatMember`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, user_id: userId }),
+  });
+  const body = await res.json().catch(() => null);
+  return ["creator", "administrator"].includes(body?.result?.status);
+}
+
 async function handleButton(env, q) {
   const data = String(q.data || "").match(/^t:(bug|wish|no):(\d+)$/);
   const chatId = q.message?.chat?.id;
@@ -302,7 +312,11 @@ async function handleButton(env, q) {
   const msg = await env.DB.prepare("SELECT user_id FROM messages WHERE chat_id=? AND message_id=?")
     .bind(chatId, Number(id))
     .first();
-  if (q.from.id !== msg?.user_id && !parseIdSet(env.ADMIN_USER_IDS).has(q.from.id)) {
+  const allowed =
+    q.from.id === msg?.user_id ||
+    parseIdSet(env.ADMIN_USER_IDS).has(q.from.id) ||
+    (await isChatAdmin(env, chatId, q.from.id));
+  if (!allowed) {
     return answer("Ответить может автор сообщения или администратор.");
   }
   const target = { chat_id: chatId, message_id: q.message.message_id };
