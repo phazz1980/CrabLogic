@@ -3,6 +3,7 @@ import * as api from "@crab/shared/api";
 import type { FoundBoard } from "@crab/shared/api";
 import { FIND_EMPTY_HINT, foundKey, foundTitle } from "@crab/shared/netfind";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 interface Props {
   /** Current value of the address field: tried first. */
@@ -75,7 +76,9 @@ export function FindBoardPanel({ host, port, onPick }: Props) {
               className="flex items-center justify-between gap-2 px-2 py-0.5 text-left text-xs hover:bg-accent/60"
             >
               <span>{foundTitle(f)}</span>
-              <span className="text-[11px] text-muted-foreground">{foundKey(f)}</span>
+              <span className={cn("text-[11px]", !f.only_port && !f.has_key ? "text-(--md-warning)" : "text-muted-foreground")}>
+                {foundKey(f)}
+              </span>
             </button>
           ))}
         </div>

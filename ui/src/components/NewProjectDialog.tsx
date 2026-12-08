@@ -388,13 +388,15 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps) 
             )}
           </div>
 
-          <Field label="Папка">
-            <input
-              value={form.folder}
-              onChange={(e) => update({ folder: e.target.value })}
-              className={FIELD_CLASS}
-            />
-          </Field>
+          {!api.isServer() && (
+            <Field label="Папка">
+              <input
+                value={form.folder}
+                onChange={(e) => update({ folder: e.target.value })}
+                className={FIELD_CLASS}
+              />
+            </Field>
+          )}
 
           {error && (
             <div role="alert" className="text-sm text-destructive">

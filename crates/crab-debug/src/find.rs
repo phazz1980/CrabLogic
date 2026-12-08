@@ -328,6 +328,7 @@ mod tests {
             master: "2.0.1".into(),
             hash: Some("0badf00d".into()),
             has_key: true,
+            open: false,
             port: 4040,
             name: name.into(),
         }

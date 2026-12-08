@@ -196,6 +196,10 @@ pub struct ProjectInfo {
     /// in `local.toml` under [`ProjectInfo::id`]. Older files that still hold it are read.
     #[serde(default, skip_serializing)]
     pub password: String,
+    /// Allow a network connection without a key (debugging and uploads over the network).
+    /// Off by default: a board with no password refuses the network.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_network: bool,
     /// Keep the project copy in the firmware (readable back from the board). On by default.
     #[serde(default = "embed_default", skip_serializing_if = "is_true")]
     pub embed: bool,

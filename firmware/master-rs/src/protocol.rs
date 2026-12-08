@@ -143,6 +143,9 @@ pub enum Command {
     /// `netkey <64 hex>` stores the key of the network command server, `netkey -` removes it
     /// (`specs/ota`). Accepted over USB only.
     NetKey(Option<[u8; 32]>),
+    /// `netopen 1|0`: the network server also serves a board without a key (`specs/net-key`).
+    /// Accepted over USB only.
+    NetOpen(bool),
     /// `name <text>` sets the name the board shows in the network search (the project name),
     /// `name -` clears it. Kept in NVS; accepted over USB and from a logged-in network client.
     Name(Option<String>),
@@ -473,6 +476,15 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
                 crate::netauth::from_hex(hex).ok_or(ParseError::InvalidNumber)?,
             )),
         },
+        "netopen" => {
+            let on = match one(&mut args)? {
+                "1" => true,
+                "0" => false,
+                _ => return Err(ParseError::InvalidNumber),
+            };
+            no_more(&mut args)?;
+            Command::NetOpen(on)
+        }
         "tin" => {
             let hex = one(&mut args)?;
             no_more(&mut args)?;
@@ -777,10 +789,7 @@ mod core_tests {
             proj_chunk_line(Some(10), 10, never),
             Err("err offset past the end")
         );
-        assert_eq!(
-            proj_chunk_line(Some(10), 0, |_, _| false),
-            Err("err flash")
-        );
+        assert_eq!(proj_chunk_line(Some(10), 0, |_, _| false), Err("err flash"));
     }
 
     #[test]
@@ -824,6 +833,11 @@ mod core_tests {
             Ok(Command::NetKey(Some([0x0f; 32])))
         );
         assert!(parse_command("netkey 0f").is_err());
+        assert_eq!(parse_command("netopen 1"), Ok(Command::NetOpen(true)));
+        assert_eq!(parse_command("netopen 0"), Ok(Command::NetOpen(false)));
+        assert!(parse_command("netopen 2").is_err());
+        assert!(parse_command("netopen").is_err());
+        assert!(parse_command("netopen 1 1").is_err());
         assert_eq!(
             parse_command("name Pump  station"),
             Ok(Command::Name(Some("Pump station".into())))

@@ -130,11 +130,18 @@ pub fn section(ui: &mut egui::Ui, state: &mut NetFind, host: &mut String) {
             if ui.selectable_label(false, row_text(f)).clicked() {
                 *host = host_text(f.ip, f.board.as_ref().map_or(4040, |b| b.port));
             }
-            if f.board.as_ref().is_some_and(|b| !b.has_key) {
-                ui.colored_label(ui.visuals().warn_fg_color, tr("ключа нет"))
-                    .on_hover_text(tr(
-                        "На плате нет ключа для сети: её видно, но войти по сети нельзя. Запишите ключ по USB (Проект → Записать ключ для заливки по сети)",
-                    ));
+            if let Some(b) = f.board.as_ref() {
+                if b.open {
+                    ui.colored_label(ui.visuals().warn_fg_color, tr("открыто без ключа"))
+                        .on_hover_text(tr(
+                            "Сеть платы открыта без пароля: войти может любой в этой сети. Небезопасно.",
+                        ));
+                } else if !b.has_key {
+                    ui.colored_label(ui.visuals().warn_fg_color, tr("ключа нет"))
+                        .on_hover_text(tr(
+                            "На плате нет ключа для сети: её видно, но войти по сети нельзя. Запишите ключ по USB (Проект → Записать ключ для заливки по сети)",
+                        ));
+                }
             }
         });
     }
@@ -154,6 +161,7 @@ mod tests {
                 master: "2.0.1".into(),
                 hash: None,
                 has_key: true,
+                open: false,
                 port,
                 name: name.into(),
             }),

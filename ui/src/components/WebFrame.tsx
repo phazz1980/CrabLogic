@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { isTauri } from "@crab/shared/api";
+import { isServer, isTauri } from "@crab/shared/api";
 import { onSimFrame, simFrame } from "@/logic/simStore";
 import { currentPageBase } from "@crab/shared/webbase";
 import {
@@ -36,7 +36,7 @@ export interface WebFrameProps {
  */
 export function WebFrame({ path, designer = false, revision = 0, onSet }: WebFrameProps) {
   const url = currentPageBase() + path + (designer ? "?embed=1" : "");
-  const browser = !isTauri();
+  const browser = !isTauri() && !isServer();
   const [reach, setReach] = useState<Reach>(browser ? "checking" : "ok");
   const [attempt, setAttempt] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);

@@ -240,6 +240,7 @@ impl EditorApp {
                     description: String::new(),
                     id: String::new(),
                     password: String::new(),
+                    open_network: false,
                     embed: true,
                 },
                 board: BoardConfig {

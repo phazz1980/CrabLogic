@@ -383,6 +383,7 @@ impl Builder {
                     description: String::new(),
                     id: String::new(),
                     password: String::new(),
+                    open_network: false,
                     embed: false,
                 },
                 board: BoardConfig {

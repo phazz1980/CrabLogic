@@ -22,6 +22,7 @@ mod flow;
 mod graph;
 mod lora;
 mod modbus;
+mod network;
 mod panel;
 mod retain;
 #[cfg(test)]
@@ -36,6 +37,7 @@ use self::cycle::check_cycle;
 pub use self::display::{screen_size, LCD_CYRILLIC_LIMIT};
 pub use self::flow::*;
 use self::graph::*;
+use self::network::check_network_key;
 pub use self::panel::{check_panel, panel_binding, panel_tags, PanelTag};
 use self::retain::check_retain_fast;
 pub use self::types::*;
@@ -97,6 +99,7 @@ pub fn check_project(project: &Project, lib: &Library) -> Report {
             ),
         );
     }
+    check_network_key(project, &mut report);
     // An unused tag waits in the project tree: neither its inputs nor its parameters
     // (like `pin`) need to be filled until it is placed on a sheet.
     let unused = project.unused_tags(lib);

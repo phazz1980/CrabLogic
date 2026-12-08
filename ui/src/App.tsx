@@ -149,6 +149,8 @@ function CentreArea({
 }
 
 export default function App() {
+  const demoMode = api.isServer();
+  const demoFileInput = useRef<HTMLInputElement>(null);
   const theme = useTheme();
   /** Pinned (docked) or auto-hiding state of the two side panels. */
   const { leftPinned, rightPinned, setLeftPinned, setRightPinned } = usePanelPins();
@@ -526,7 +528,7 @@ export default function App() {
 
   /** Runs a backend action, stores the new status and reports the result. */
   const runAction = useCallback(
-    async (label: string, action: () => Promise<Status>, reloadTree: boolean) => {
+    async (label: string, action: () => Promise<Status>, reloadTree: boolean, rethrow = false) => {
       const id = ++seq.current;
       try {
         const next = await action();
@@ -536,6 +538,7 @@ export default function App() {
         setRevision((r) => r + 1);
         showInfo(label);
       } catch (e) {
+        if (rethrow) throw e;
         showError(e);
       }
     },
@@ -629,8 +632,12 @@ export default function App() {
     [sheet, reload, showError],
   );
 
-  /** «Открыть»: the system file dialog in the app; in a browser the path is typed. */
+  /** «Открыть»: the system file dialog in the app; file picker in browser demo; path dialog in mocks. */
   const requestOpen = useCallback(async () => {
+    if (demoMode) {
+      demoFileInput.current?.click();
+      return;
+    }
     if (!api.isTauri()) {
       setOpenDialogVisible(true);
       return;
@@ -641,7 +648,40 @@ export default function App() {
     } catch (e) {
       showError(e);
     }
-  }, [openProject, showError]);
+  }, [demoMode, openProject, showError]);
+
+  /** Loads a built-in example into the current browser demo session. */
+  const openDemoExample = useCallback(
+    async (id: string) => {
+      if (status?.dirty && !window.confirm("Есть несохранённые изменения. Открыть выбранный пример?")) {
+        return;
+      }
+      setPropertiesBlock(null);
+      setReport(null);
+      if (simUnsub.current) await stopSim();
+      await runAction(`Пример «${id}» открыт`, () => api.openDemoExample(id), true);
+      setSheet(1);
+    },
+    [runAction, status?.dirty, stopSim],
+  );
+
+  /** Uploads a local `.crab` file into the current browser demo session. */
+  const onDemoFilePicked = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      if (status?.dirty && !window.confirm("Есть несохранённые изменения. Загрузить выбранный файл?")) {
+        return;
+      }
+      setPropertiesBlock(null);
+      setReport(null);
+      if (simUnsub.current) await stopSim();
+      await runAction(`Файл «${file.name}» загружен`, () => api.uploadDemoProject(file), true);
+      setSheet(1);
+    },
+    [runAction, status?.dirty, stopSim],
+  );
 
   /** Opens the «Новый проект» dialog; unsaved changes are asked about first, as for opening. */
   const requestNewProject = useCallback(() => {
@@ -663,7 +703,24 @@ export default function App() {
     [reload, showInfo, stopSim],
   );
 
-  const save = useCallback(() => runAction("Сохранено", () => api.saveProject(), false), [runAction]);
+  const save = useCallback(async () => {
+    if (demoMode) {
+      api.downloadDemoProject();
+      showInfo("Файл проекта .crab скачивается");
+      return;
+    }
+    try {
+      await runAction("Сохранено", () => api.saveProject(), false, true);
+    } catch (e) {
+      if (!String(e instanceof Error ? e.message : e).startsWith(api.CHANGED_ON_DISK)) return showError(e);
+      // Another program (e.g. the AI over MCP) rewrote the file. window.confirm has two buttons only, so two questions.
+      if (window.confirm("Файл проекта изменён другой программой (например, ИИ через MCP).\nПерезаписать его вашей версией?\n(«Отмена» — предложит перечитать с диска.)")) {
+        await runAction("Сохранено", () => api.saveProject(true), false);
+      } else if (status?.path && window.confirm("Перечитать с диска? Ваши несохранённые правки пропадут.")) {
+        await runAction("Проект перечитан", () => api.openProject(status.path!), true);
+      }
+    }
+  }, [demoMode, runAction, showError, showInfo, status?.path]);
   // Autosave only refreshes the status: no revision bump, no toast.
   const autosave = useCallback(() => {
     const id = ++seq.current;
@@ -694,21 +751,22 @@ export default function App() {
   const dirtyRef = useRef(false);
   dirtyRef.current = status?.dirty ?? false;
   useEffect(() => {
+    if (demoMode) return;
     const un = getCurrentWindow().onCloseRequested((e) => {
       if (dirtyRef.current && !window.confirm("Есть несохранённые изменения. Закрыть без сохранения?")) {
         e.preventDefault();
       }
     });
     return () => void un.then((f) => f());
-  }, []);
+  }, [demoMode]);
 
   useEffect(() => {
-    if (autosaveMinutes <= 0 || !status?.dirty || status?.path == null) return;
+    if (demoMode || autosaveMinutes <= 0 || !status?.dirty || status?.path == null) return;
     const id = window.setInterval(() => {
       autosave();
     }, autosaveMinutes * 60_000);
     return () => window.clearInterval(id);
-  }, [autosaveMinutes, status?.dirty, status?.path, autosave]);
+  }, [demoMode, autosaveMinutes, status?.dirty, status?.path, autosave]);
 
   // Keyboard shortcuts: Ctrl+S save, Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+O open.
   useEffect(() => {
@@ -721,7 +779,7 @@ export default function App() {
           void check();
           break;
         case "upload":
-          if (!busy && status?.name != null) void upload(null, false);
+          if (!demoMode && !busy && status?.name != null) void upload(null, false);
           break;
         case "fullscreen":
           void api.toggleFullscreen();
@@ -733,7 +791,7 @@ export default function App() {
           requestNewProject();
           break;
         case "open":
-          setOpenDialogVisible(true);
+          void requestOpen();
           break;
         case "pinLeft":
           setLeftPinned(!leftPinned);
@@ -751,11 +809,21 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [save, undo, redo, check, upload, busy, status?.name, requestNewProject, leftPinned, rightPinned, setLeftPinned, setRightPinned]);
+  }, [demoMode, save, undo, redo, check, upload, busy, status?.name, requestNewProject, requestOpen, leftPinned, rightPinned, setLeftPinned, setRightPinned]);
 
   return (
     <div className="flex h-full flex-col">
+      {demoMode && (
+        <input
+          ref={demoFileInput}
+          type="file"
+          accept=".crab"
+          className="hidden"
+          onChange={(e) => void onDemoFilePicked(e)}
+        />
+      )}
       <AppBar
+        demoMode={demoMode}
         status={status}
         boardName={tree?.board_name ?? null}
         port={selectedPort}
@@ -767,6 +835,7 @@ export default function App() {
         theme={theme}
         onNew={requestNewProject}
         onOpen={requestOpen}
+        onOpenExample={(id) => void openDemoExample(id)}
         onSave={save}
         onUndo={undo}
         onRedo={redo}

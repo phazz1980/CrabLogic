@@ -142,6 +142,14 @@ fn handle(event: Event, from_net: bool) {
                     println!("err nvs")
                 };
             }
+            Ok(Command::NetOpen(_)) if from_net => return println!("err netopen only over USB"),
+            Ok(Command::NetOpen(on)) => {
+                return if super::netcmd::set_open(on) {
+                    println!("ok")
+                } else {
+                    println!("err nvs")
+                };
+            }
             Ok(Command::Name(name)) => {
                 return if super::netfind::set_name(name.as_deref()) {
                     println!("ok")

@@ -26,7 +26,7 @@ const LINE_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoginError {
-    #[error("у проекта нет пароля: работа по сети требует пароль ([project] password)")]
+    #[error("плата просит пароль, а у проекта его нет")]
     NoPassword,
     #[error("плата {host} не отвечает: {reason}")]
     Connect { host: String, reason: String },
@@ -142,16 +142,18 @@ fn read_line<P: Read>(port: &mut P) -> Result<String, LoginError> {
     }
 }
 
-/// The login on an opened link.
+/// The login on an opened link. An open board (no key, `netopen 1`) answers `ok` at once, and then
+/// the password is not needed. A keyed board sends the challenge, which needs the password.
 pub fn login<P: Read + Write>(port: &mut P, password: &str) -> Result<(), LoginError> {
-    if password.is_empty() {
-        return Err(LoginError::NoPassword);
-    }
     let line = read_line(port)?;
     match line.as_str() {
+        "ok" => return Ok(()),
         "err busy" => return Err(LoginError::Busy),
         "err busy usb" => return Err(LoginError::BusyUsb),
         _ => {}
+    }
+    if password.is_empty() {
+        return Err(LoginError::NoPassword);
     }
     let nonce = line
         .strip_prefix("auth ")
@@ -177,9 +179,6 @@ pub fn connect(
     password: &str,
     read_timeout: Duration,
 ) -> Result<TcpStream, LoginError> {
-    if password.is_empty() {
-        return Err(LoginError::NoPassword);
-    }
     let fail = |reason: String| LoginError::Connect {
         host: host.to_owned(),
         reason,
@@ -387,10 +386,22 @@ mod tests {
     }
 
     #[test]
+    fn open_board_accepts_empty_password() {
+        assert!(connect(&one_line("ok"), "", T).is_ok());
+    }
+
+    #[test]
+    fn keyed_board_with_empty_password_is_no_password() {
+        let addr = fake_master("secret", |_| {});
+        assert!(matches!(connect(&addr, "", T), Err(LoginError::NoPassword)));
+    }
+
+    #[test]
     fn empty_password_and_dead_host() {
+        // The password is asked only when the board asks for it: a dead host is a connect error.
         assert!(matches!(
             connect("127.0.0.1:1", "", T),
-            Err(LoginError::NoPassword)
+            Err(LoginError::Connect { .. })
         ));
         let (l, addr) = listener();
         drop(l);
@@ -438,7 +449,9 @@ mod tests {
         let addr = fake_master("secret", |_| {});
         let e = tcp(&addr, "wrong")().err().unwrap();
         assert!(e.to_string().contains("неверный пароль"), "{e}");
+        // The fake master takes one connection: the empty password needs its own.
+        let addr = fake_master("secret", |_| {});
         let e = tcp(&addr, "")().err().unwrap();
-        assert!(e.to_string().contains("нет пароля"), "{e}");
+        assert!(e.to_string().contains("плата просит пароль"), "{e}");
     }
 }

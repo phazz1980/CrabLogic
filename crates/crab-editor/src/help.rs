@@ -64,6 +64,7 @@ pub fn error_anchor(kind: DiagKind) -> &'static str {
         DiagKind::StepOverPeriod => crate::i18n::tr("шаг-листа-больше-периода"),
         DiagKind::Array => crate::i18n::tr("массив-или-структура"),
         DiagKind::NetworkOff => crate::i18n::tr("сеть-выключена"),
+        DiagKind::NetworkKey => crate::i18n::tr("ключ-сети"),
         DiagKind::Panel => crate::i18n::tr("щит"),
         DiagKind::Geometry => crate::i18n::tr("тесно-на-листе"),
         DiagKind::OrderAmbiguous => crate::i18n::tr("порядок-задан-только-порядком-строк"),

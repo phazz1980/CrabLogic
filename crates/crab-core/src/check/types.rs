@@ -80,6 +80,8 @@ pub enum DiagKind {
     /// Two blocks share a tag, variable, array or structure (one writing) and only the order of
     /// lines decides which runs first (specs/canvas-rules).
     OrderAmbiguous,
+    /// A Wi-Fi or Ethernet block with no project password, or an open network without one.
+    NetworkKey,
 }
 
 impl DiagKind {
@@ -132,6 +134,7 @@ impl DiagKind {
         DiagKind::Panel,
         DiagKind::Geometry,
         DiagKind::OrderAmbiguous,
+        DiagKind::NetworkKey,
     ];
 
     /// Stable machine-readable id, kebab-case.
@@ -185,6 +188,7 @@ impl DiagKind {
             DiagKind::Panel => "panel",
             DiagKind::Geometry => "geometry",
             DiagKind::OrderAmbiguous => "order-ambiguous",
+            DiagKind::NetworkKey => "network-key",
         }
     }
 }

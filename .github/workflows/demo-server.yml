@@ -1,0 +1,50 @@
+# Builds the Linux x86_64 archive of the website + browser demo server for Ubuntu VPS.
+name: Demo Server (Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build Tauri web UI (ui/dist)
+        run: |
+          npm ci
+          npm --prefix ui run build
+
+      - name: Build crablogic-server (release)
+        run: cargo build --release -p crab-server --bin crablogic-server
+
+      - name: Pack deployment archive
+        run: |
+          mkdir -p stage/deploy
+          cp target/release/crablogic-server stage/
+          chmod +x stage/crablogic-server
+          cp -r docs stage/docs
+          cp -r ui/dist stage/ui
+          cp -r library stage/library
+          cp -r examples stage/examples
+          cp deploy/Caddyfile deploy/crablogic-demo.service deploy/install-ubuntu.sh deploy/README.md stage/deploy/
+          chmod +x stage/deploy/install-ubuntu.sh
+          tar -czf crablogic-demo-linux-x86_64.tar.gz -C stage .
+          ls -lh crablogic-demo-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crablogic-demo-linux-x86_64
+          path: crablogic-demo-linux-x86_64.tar.gz
+          retention-days: 30

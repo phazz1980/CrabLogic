@@ -7,8 +7,11 @@ export function foundTitle(f: FoundBoard): string {
   return parts.filter(Boolean).join(" · ");
 }
 
+/** Key state of a found board: with a key, open without one, or no key (refused). */
 export function foundKey(f: FoundBoard): string {
-  return f.only_port ? "" : f.has_key ? "ключ есть" : "ключа нет";
+  if (f.only_port) return "";
+  if (f.has_key) return "ключ есть";
+  return f.open ? "открыто без ключа" : "ключа нет";
 }
 
 export const FIND_EMPTY_HINT =

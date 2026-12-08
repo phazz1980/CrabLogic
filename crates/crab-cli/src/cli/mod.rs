@@ -130,6 +130,17 @@ enum Command {
         #[arg(long)]
         remove: bool,
     },
+    /// Открыть по USB сеть без пароля на плате (или закрыть её флагом --off)
+    Netopen {
+        /// Файл проекта .crab (или папка с ним)
+        project: PathBuf,
+        /// Порт платы, например COM3 (по умолчанию единственный найденный)
+        #[arg(long, short)]
+        port: Option<String>,
+        /// Закрыть сеть без пароля (вход по сети только с ключом)
+        #[arg(long)]
+        off: bool,
+    },
     /// Залить один WASM-модуль на плату с мастер-прошивкой (без сброса выходов и соседних модулей); если мастер умеет AOT, модуль компилируется в .aot. Модуль с тем же именем на плате заменяется
     UploadWasm {
         /// Файл модуля .wasm; рядом может лежать module.toml с именем и правами
@@ -361,6 +372,7 @@ pub(crate) fn run() -> ExitCode {
             port,
             remove,
         } => net::run_netkey(&project, port, remove),
+        Command::Netopen { project, port, off } => net::run_netopen(&project, port, off),
         Command::Find {
             project,
             usb,
@@ -566,6 +578,21 @@ mod tests {
         .is_err());
         let cli = Cli::try_parse_from(["crablogic", "netkey", "p.crab", "--remove"]).unwrap();
         assert!(matches!(cli.command, Command::Netkey { remove: true, .. }));
+    }
+
+    #[test]
+    fn netopen_parses() {
+        let cli = Cli::try_parse_from(["crablogic", "netopen", "p.crab", "--off"]).unwrap();
+        assert!(matches!(cli.command, Command::Netopen { off: true, .. }));
+        let cli = Cli::try_parse_from(["crablogic", "netopen", "p.crab", "-p", "COM3"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Netopen {
+                off: false,
+                port: Some(_),
+                ..
+            }
+        ));
     }
 
     #[test]

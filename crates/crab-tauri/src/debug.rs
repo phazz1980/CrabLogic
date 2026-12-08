@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::{json, Value as Json};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::state::EditLock;
+use crab_app::state::EditLock;
 
 /// Name of the Tauri event with the debug frame.
 pub const DEBUG_EVENT: &str = "debug";
@@ -391,13 +391,8 @@ fn connector(project: &Project, chosen: &Chosen) -> Result<Connector, String> {
     match chosen {
         Chosen::Serial(port) => Ok(crab_debug::transport::serial(port)),
         Chosen::Net(host) => {
+            // An open board takes an empty password; a keyed one answers NoPassword at login.
             let password = &project.config.project.password;
-            if password.is_empty() {
-                return Err(
-                    "отладка по сети требует пароль проекта: задайте его в меню проекта и запишите ключ на плату по USB"
-                        .to_owned(),
-                );
-            }
             Ok(crab_debug::transport::tcp(host, password))
         }
     }

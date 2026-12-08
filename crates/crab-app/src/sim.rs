@@ -11,7 +11,6 @@ use crab_core::{Library, ParamValue, Project, SignalType};
 use crab_sim::{BenchInput, Computed, Simulation};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
 
 /// Event with the values of the simulation.
 pub const SIM_EVENT: &str = "sim";
@@ -147,11 +146,11 @@ impl Drop for SimHandle {
 
 impl SimHandle {
     /// Builds the simulation of the project on a new thread; the first frame comes back, or the
-    /// error of the build.
+    /// error of the build. Subsequent frames are delivered through `emit`.
     pub fn start(
-        app: AppHandle,
         project: Project,
         lib: Library,
+        emit: impl Fn(SimFrame) + Send + 'static,
     ) -> Result<(Self, SimFrame), String> {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -160,7 +159,7 @@ impl SimHandle {
             .spawn(move || match Runner::new(project, lib) {
                 Ok(mut runner) => {
                     let _ = ready_tx.send(Ok(runner.frame()));
-                    runner.run(&app, &rx);
+                    runner.run(&emit, &rx);
                 }
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -297,7 +296,7 @@ impl Runner {
     /// The loop of the thread. Frames go out on a fixed schedule: waiting on the channel follows
     /// the coarse Windows timer (~15.6 ms steps) and made frames come 31 or 47 ms apart, which
     /// showed fast signals as stutter. `thread::sleep` uses the high-resolution timer instead.
-    fn run(&mut self, app: &AppHandle, rx: &Receiver<Cmd>) {
+    fn run(&mut self, emit: &(impl Fn(SimFrame) + Send), rx: &Receiver<Cmd>) {
         let start = Instant::now();
         let mut last_tick = start;
         let mut next_frame = start + FRAME_EVERY;
@@ -331,7 +330,7 @@ impl Runner {
             if due || (changed && now - last_frame >= FRAME_MIN_GAP) {
                 last_frame = now;
                 changed = false;
-                let _ = app.emit(SIM_EVENT, self.frame());
+                emit(self.frame());
                 if due {
                     next_frame += FRAME_EVERY;
                     // Behind by more than a frame (a slow scan): restart the beat, do not burst.

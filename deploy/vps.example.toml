@@ -1,0 +1,9 @@
+# Скопируйте этот файл в deploy/vps.local.toml и подставьте свои данные (vps.local.toml в git не попадает).
+host = "1.2.3.4"
+user = "root"
+port = 22
+domain = "your-tech-domain.example"
+# Необязательно: путь к приватному SSH-ключу, если используется не ключ по умолчанию
+key = ""
+# Ветка GitHub, из которой workflow Demo Server (Linux) собирает архив
+ref = "main"

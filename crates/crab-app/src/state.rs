@@ -232,6 +232,15 @@ pub struct DeviceItem {
     pub kind: String,
 }
 
+/// Start of the error `save` returns when the project file was changed by another program; the front end matches it.
+pub const CHANGED_ON_DISK: &str = "changed-on-disk:";
+
+/// Modification time and length of a project file; `None` for a folder or a missing file.
+fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 /// Open project, undo history and block library.
 pub struct AppState {
     project: Option<Project>,
@@ -242,6 +251,8 @@ pub struct AppState {
     dirty: bool,
     /// Counts the edits of the project (AI commands that change it); the front end is told when it moves.
     revision: u64,
+    /// Modification time and length of the project file as last read or written here; `None` for a folder project.
+    disk_stamp: Option<(std::time::SystemTime, u64)>,
     /// Session folder of the user blocks the open project brought (`packed::add_project_blocks`).
     session_blocks: Option<PathBuf>,
     /// Shared with the debug and simulation slots of the window (see [`EditLock`]).
@@ -275,11 +286,29 @@ impl AppState {
             redo: Vec::new(),
             dirty: false,
             revision: 0,
+            disk_stamp: None,
             session_blocks: None,
             edit_lock: Arc::new(EditLock::default()),
         };
         state.reload_library_blocks();
         state
+    }
+
+    /// Empty state using an already-loaded library (used by the web demo server to avoid
+    /// re-reading the library directory for every guest session).
+    pub fn new_with_library(library_dir: PathBuf, library: Library) -> Self {
+        Self {
+            project: None,
+            library,
+            library_dir,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            dirty: false,
+            revision: 0,
+            disk_stamp: None,
+            session_blocks: None,
+            edit_lock: Arc::new(EditLock::default()),
+        }
     }
 
     /// The edit lock, for the slots that set it.
@@ -302,18 +331,85 @@ impl AppState {
         let project = Project::load(path).map_err(|e| format!("Не удалось открыть проект: {e}"))?;
         self.attach_project_blocks(path);
         self.project = Some(project);
+        self.disk_stamp = file_stamp(path);
         self.undo.clear();
         self.redo.clear();
         self.dirty = false;
         Ok(())
     }
 
-    /// Writes the open project to its file.
-    pub fn save(&mut self) -> Result<(), String> {
+    /// Opens an in-memory project (no disk stamp; used by the web demo server).
+    pub fn open_project_obj(&mut self, project: Project) -> Result<(), String> {
+        self.check_editable()?;
+        self.project = Some(project);
+        self.disk_stamp = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.dirty = false;
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Opens a `.crab` archive from bytes in memory without writing it to disk.
+    pub fn open_archive_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.check_editable()?;
+        let clean = name
+            .rsplit(['/', '\\'])
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("project.crab");
+        let file = if clean.ends_with(".crab") {
+            clean.to_owned()
+        } else {
+            format!("{clean}.crab")
+        };
+        let mut project = Project::from_archive_bytes(bytes, PathBuf::from(file))
+            .map_err(|e| format!("Не удалось открыть файл проекта: {e}"))?;
+        project.config.board.port = None;
+        self.open_project_obj(project)
+    }
+
+    /// Exports the currently open project as `.crab` archive bytes in memory.
+    pub fn export_archive_bytes(&self) -> Result<(String, Vec<u8>), String> {
         let project = self.project.as_ref().ok_or(NO_PROJECT)?;
+        let bytes = project
+            .archive_bytes(&[])
+            .map_err(|e| format!("Не удалось упаковать проект: {e}"))?;
+        let stem = project
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if project.config.project.name.trim().is_empty() {
+                    "project"
+                } else {
+                    project.config.project.name.trim()
+                }
+            });
+        let filename = format!("{stem}.crab");
+        Ok((filename, bytes))
+    }
+
+    /// Writes the open project to its file; refused when another program changed the file since
+    /// it was opened or saved here (see [`CHANGED_ON_DISK`]).
+    pub fn save(&mut self) -> Result<(), String> {
+        self.save_with(false)
+    }
+
+    /// Like [`save`](Self::save); `force` writes over a file changed on disk.
+    pub fn save_with(&mut self, force: bool) -> Result<(), String> {
+        let project = self.project.as_ref().ok_or(NO_PROJECT)?;
+        if !force && self.disk_stamp.is_some() && file_stamp(&project.path) != self.disk_stamp {
+            return Err(format!(
+                "{CHANGED_ON_DISK} файл проекта изменён другой программой"
+            ));
+        }
         project
             .save()
             .map_err(|e| format!("Не удалось сохранить проект: {e}"))?;
+        self.disk_stamp = file_stamp(&project.path);
         self.dirty = false;
         Ok(())
     }
@@ -326,6 +422,7 @@ impl AppState {
             project.path = previous;
             return Err(format!("Не удалось сохранить проект: {e}"));
         }
+        self.disk_stamp = file_stamp(path);
         self.dirty = false;
         Ok(())
     }
@@ -2097,6 +2194,26 @@ mod tests {
             current(&state),
             "reopened project equals the saved one"
         );
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn save_is_refused_after_the_file_changed_on_disk() {
+        let mut state = open_pump();
+        let path = temp_file("changed");
+        state.save_as(&path).expect("save_as");
+        state.save().expect("save after own save");
+        state.save().expect("second own save");
+
+        let mut other = AppState::new();
+        other.open(&path).expect("other opens");
+        other.save_with(true).expect("other writes");
+        std::fs::write(&path, b"changed by another program").expect("external write");
+
+        let err = state.save().expect_err("refused");
+        assert!(err.starts_with(CHANGED_ON_DISK), "{err}");
+        state.save_with(true).expect("forced save");
+        state.save().expect("own save after forced one");
         std::fs::remove_dir_all(path.parent().expect("parent")).ok();
     }
 

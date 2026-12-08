@@ -476,6 +476,9 @@ impl Master {
             Some(i) => self.slots[i] = slot,
             None => self.slots.push(slot),
         }
+        // Loaded and `init` done: after a restart this version wins over older ones. Before the
+        // mark, a reset (a new version that crashes in its start) brings the old version back.
+        self.storage.mark_started(at);
         self.layout = self.layout.wrapping_add(1);
         Ok(())
     }
@@ -1044,6 +1047,7 @@ impl Master {
             Ok(Command::SelfTestPanic) => println!("err selftest is not in this build"),
             // Handled by `crab-io` (USB only); here only if handed over anyway.
             Ok(Command::NetKey(_)) => println!("err netkey only over USB"),
+            Ok(Command::NetOpen(_)) => println!("err netopen only over USB"),
             // Handled by `crab-io`; here only if handed over anyway.
             Ok(Command::Name(_)) => println!("err name is handled by the io thread"),
             Ok(Command::ConsoleIn(_)) => println!("err tin is handled by the io thread"),
@@ -1059,7 +1063,11 @@ impl Master {
             }
             #[cfg(not(feature = "selftest"))]
             Ok(
-                Command::SelfTestHang | Command::SelfTestPwm { .. } | Command::SelfTestDac { .. },
+                Command::SelfTestHang
+                | Command::SelfTestPwm { .. }
+                | Command::SelfTestDac { .. }
+                | Command::PulseTest { .. }
+                | Command::PulseBench { .. },
             ) => {
                 println!("err selftest is not in this build")
             }

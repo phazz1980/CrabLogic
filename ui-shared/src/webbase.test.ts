@@ -12,4 +12,9 @@ describe("page base", () => {
     expect(pageBase(false, "Win32")).toBe("http://127.0.0.1:8080");
     expect(pageBase(false, "Linux")).toBe("http://127.0.0.1:8080");
   });
+
+  it("uses the same-origin root when running on the demo server", () => {
+    expect(pageBase(false, "Linux", true)).toBe("");
+    expect(pageBase(false, "Win32", true)).toBe("");
+  });
 });

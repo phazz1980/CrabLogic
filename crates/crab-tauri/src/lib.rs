@@ -1,40 +1,31 @@
 //! Tauri shell of CrabLogic: commands for the front end over the shared project model and the
 //! AI command set. The front end is in `ui/`.
 
-mod boards;
-mod buses;
 mod debug;
 mod diag;
 mod jobs;
-mod libview;
 mod monitor;
 mod netfind;
-mod network;
-mod newproject;
-mod panel;
 mod preview;
 mod recent;
 mod scheme;
-mod settings;
-mod sim;
-mod state;
 mod stats;
 mod update;
-mod view;
 mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crab_app::{boards, buses, libview, network, newproject, settings, state, view};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::jobs::{Jobs, Kind, PortItem};
-use crate::newproject::{CreateArgs, NewProjectOptions};
-use crate::panel::{HitJson, PaletteGroupJson, PanelGroup, PanelSheet, PanelSheets};
-use crate::sim::{Action as SimAction, SimFrame, SimHandle};
-use crate::state::{AppState, EditLock, PanelEdit, PanelSheetEdit, SheetEdit, Status, Tree};
-use crate::view::{BlockInfo, LogicView};
+use crab_app::newproject::{CreateArgs, NewProjectOptions};
+use crab_app::panel::{HitJson, PaletteGroupJson, PanelGroup, PanelSheet, PanelSheets};
+use crab_app::sim::{Action as SimAction, SimFrame, SimHandle, SIM_EVENT};
+use crab_app::state::{AppState, EditLock, PanelEdit, PanelSheetEdit, SheetEdit, Status, Tree};
+use crab_app::view::{BlockInfo, LogicView};
 
 type Shared<'a> = State<'a, Mutex<AppState>>;
 
@@ -126,9 +117,9 @@ async fn pick_save_project_file() -> Option<String> {
 }
 
 #[tauri::command]
-fn save_project(state: Shared<'_>) -> Result<Status, String> {
+fn save_project(state: Shared<'_>, force: Option<bool>) -> Result<Status, String> {
     let mut app = lock(&state)?;
-    app.save()?;
+    app.save_with(force.unwrap_or(false))?;
     Ok(app.status())
 }
 
@@ -470,6 +461,36 @@ fn flash_master(
     Ok(json!({}))
 }
 
+/// Makes the board on USB match the project's network settings: the key of the password, or an
+/// open or closed network when there is none. `port` null means the only USB port.
+#[tauri::command]
+async fn write_net_key(
+    app: AppHandle,
+    state: Shared<'_>,
+    running: State<'_, Jobs>,
+    mon: State<'_, monitor::MonitorSlot>,
+    port: Option<String>,
+) -> Result<String, String> {
+    let guard = running.begin()?;
+    mon.release(&app);
+    debug::stop_session(&app);
+    let project = lock(&state)?.project_copy()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let port = match port {
+            Some(port) if crab_build::net_link::looks_like_address(&port) => {
+                return Err("Ключ записывается по USB — выберите COM-порт".to_owned());
+            }
+            Some(port) => port,
+            None => crab_build::flash::single_usb_port().map_err(|e| e.to_string())?,
+        };
+        let state = jobs::set_net_state(&port, &project)?;
+        Ok(format!("Плата на {port}: {}", jobs::net_state_text(state)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// A change of the logic sheets: name and flags, swap, delete with the blocks.
 #[tauri::command]
 fn sheet_edit(state: Shared<'_>, edit: SheetEdit) -> Result<Status, String> {
@@ -566,7 +587,10 @@ async fn sim_start(
     // Locked before the build starts: the simulation runs on this copy of the project.
     let edit_lock = app.state::<Arc<EditLock>>().inner().clone();
     edit_lock.set_sim(true);
-    let started = SimHandle::start(app, project, lib);
+    let emit_app = app.clone();
+    let started = SimHandle::start(project, lib, move |frame| {
+        let _ = emit_app.emit(SIM_EVENT, frame);
+    });
     let (handle, frame) = match started {
         Ok(started) => started,
         Err(e) => {
@@ -675,9 +699,47 @@ async fn pick_wamrc_file() -> Option<String> {
     None
 }
 
+#[cfg(windows)]
 #[tauri::command]
 fn register_file_assoc() -> Result<(), String> {
-    settings::register_file_assoc()
+    use crab_core::project::PROJECT_EXT;
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    const PROG_ID: &str = "CrabLogic.Project";
+    const BLOCK_PROG_ID: &str = "CrabLogic.BlockPack";
+    const BLOCK_EXT: &str = crab_core::pack::EXTENSION;
+    const BOARD_PROG_ID: &str = "CrabLogic.Board";
+    const BOARD_EXT: &str = crab_core::boardfile::EXTENSION;
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe.display();
+    let classes = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(r"Software\Classes", winreg::enums::KEY_ALL_ACCESS)
+        .map_err(|e| e.to_string())?;
+    let set = |path: &str, value: &str| -> std::io::Result<()> {
+        let (key, _) = classes.create_subkey(path)?;
+        key.set_value("", &value)
+    };
+    let class = |ext: &str, prog_id: &str, title: &str| -> std::io::Result<()> {
+        set(&format!(".{ext}"), prog_id)?;
+        set(prog_id, title)?;
+        set(&format!(r"{prog_id}\DefaultIcon"), &format!("\"{exe}\",0"))?;
+        set(
+            &format!(r"{prog_id}\shell\open\command"),
+            &format!("\"{exe}\" \"%1\""),
+        )
+    };
+    class(PROJECT_EXT, PROG_ID, "Проект CrabLogic")
+        .and_then(|()| class(BLOCK_EXT, BLOCK_PROG_ID, "Набор блоков CrabLogic"))
+        .and_then(|()| class(BOARD_EXT, BOARD_PROG_ID, "Плата CrabLogic"))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn register_file_assoc() -> Result<(), String> {
+    Err("Регистрация ассоциаций доступна только на Windows".to_owned())
 }
 
 #[tauri::command]
@@ -911,6 +973,7 @@ pub fn run() {
             upload,
             pull_project,
             flash_master,
+            write_net_key,
             new_project_options,
             create_project,
             sheet_edit,

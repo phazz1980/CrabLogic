@@ -127,6 +127,47 @@ pub(crate) fn run_netkey(project_dir: &Path, port: Option<String>, remove: bool)
     ExitCode::SUCCESS
 }
 
+/// `netopen`: opens network logins without a key on the board over USB (`--off` closes them). With
+/// a key on the board the key decides, so the flag works only while no key is written.
+pub(crate) fn run_netopen(project_dir: &Path, port: Option<String>, off: bool) -> ExitCode {
+    let failed = |message: String| {
+        eprintln!("ошибка: {message}");
+        ExitCode::from(EXIT_BUILD_FAILED)
+    };
+    let project = match Project::load(project_dir) {
+        Ok(project) => project,
+        Err(e) => {
+            eprintln!("ошибка: {e}");
+            return ExitCode::from(EXIT_LOAD_FAILED);
+        }
+    };
+    let (mut serial, _) = match open_master_port(port) {
+        Ok(opened) => opened,
+        Err(message) => return failed(message),
+    };
+    if let Err(e) =
+        crab_build::mcu_module::wait_for_master(&mut serial, std::time::Duration::from_secs(8))
+    {
+        return failed(e.to_string());
+    }
+    if let Err(e) = crab_build::net_link::set_net_open(&mut serial, !off) {
+        return failed(e.to_string());
+    }
+    if off {
+        println!("сеть без пароля на плате закрыта");
+    } else {
+        println!(
+            "сеть без пароля на плате открыта: небезопасно, плата принимает вход по сети без пароля"
+        );
+        if !project.config.project.password.is_empty() {
+            println!(
+                "у проекта есть пароль: пока на плате записан ключ, сеть открывает ключ, а не этот режим"
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 #[cfg(test)]
 mod find_tests {
     use super::*;

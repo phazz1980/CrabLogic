@@ -143,6 +143,22 @@ export function SettingsDialog({
     }
   };
 
+  /** Saves the project settings, then writes the network key to the board on the selected COM port. */
+  const writeKey = async () => {
+    if (!projectForm) return;
+    setProjectBusy(true);
+    setProjectError(null);
+    try {
+      onProjectSaved(await api.saveProjectSettings(projectForm));
+      const port = projectForm.port && /^COM\d+$/i.test(projectForm.port) ? projectForm.port : null;
+      onNotice(await api.writeNetKey(port));
+    } catch (e) {
+      setProjectError(errorText(e));
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
   const saveProject = async () => {
     if (!projectForm) return;
     setProjectBusy(true);
@@ -480,6 +496,39 @@ export function SettingsDialog({
                       className={FIELD_CLASS}
                     />
                   </label>
+
+                  {/* Сеть без пароля */}
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <span title="Плата принимает сетевой вход без пароля (только если пароль не задан)">
+                        Разрешить сеть без пароля
+                      </span>
+                      <Switch
+                        label="Разрешить сеть без пароля"
+                        checked={projectForm.open_network}
+                        onChange={(on) => setProjectForm({ ...projectForm, open_network: on })}
+                      />
+                    </div>
+                    {projectForm.open_network && (
+                      <p className="text-xs text-(--md-warning)">
+                        Небезопасно: любой в сети сможет управлять платой
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Ключ по USB */}
+                  <div className="flex flex-col gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-fit"
+                      title="Сохранить настройки и записать сетевой ключ проекта в плату по USB"
+                      disabled={projectBusy}
+                      onClick={() => void writeKey()}
+                    >
+                      Записать ключ по USB
+                    </Button>
+                  </div>
 
                   {/* Сохранение во флеш */}
                   <div className="flex flex-col gap-2">

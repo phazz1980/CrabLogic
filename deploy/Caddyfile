@@ -1,0 +1,21 @@
+# Caddyfile для визитки и веб-демо CrabLogic (Ubuntu VPS).
+# Замените demo.example.com на ваш технический домен (или задайте через install-ubuntu.sh).
+# Caddy автоматически получит и продлит TLS-сертификат Let's Encrypt на портах 80/443.
+
+demo.example.com {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+	}
+
+	request_body {
+		max_size 4MB
+	}
+
+	reverse_proxy 127.0.0.1:8090 {
+		# WebSocket (/demo/ws) поддерживается Caddy автоматически.
+		flush_interval -1
+	}
+}

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::scheme::{route, Reply};
-use crate::state::AppState;
+use crab_app::scheme::{route, Reply};
+use crab_app::state::AppState;
 
 /// Commands a viewer may run: they read the project and never change it.
 const READ_ONLY: [&str; 2] = ["/api/get_schema", "/api/list_block_types"];
@@ -111,21 +111,19 @@ fn check(method: &str, path: &str, host: &str, port: u16) -> Option<Reply> {
 }
 
 fn text(status: u16, body: &str) -> Reply {
-    Reply {
-        status: tauri::http::StatusCode::from_u16(status)
-            .unwrap_or(tauri::http::StatusCode::BAD_REQUEST),
-        content_type: "text/plain; charset=utf-8".to_owned(),
-        body: body.as_bytes().to_vec(),
-        changed: false,
-    }
+    Reply::text(status, body)
 }
 
 fn answer(mut stream: TcpStream, reply: &Reply) -> std::io::Result<()> {
+    let reason = tauri::http::StatusCode::from_u16(reply.status)
+        .ok()
+        .and_then(|s| s.canonical_reason())
+        .unwrap_or("");
     write!(
         stream,
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        reply.status.as_u16(),
-        reply.status.canonical_reason().unwrap_or(""),
+        reply.status,
+        reason,
         reply.content_type,
         reply.body.len()
     )?;

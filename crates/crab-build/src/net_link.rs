@@ -115,6 +115,21 @@ pub fn set_net_key<P: Read + Write>(
     };
     port.write_all(command.as_bytes())?;
     port.flush()?;
+    wait_ok(port, "netkey")
+}
+
+/// Opens (`true`) or closes (`false`) network logins without a key (`netopen 1|0`). A key on the
+/// board decides first, so the flag matters only without one.
+pub fn set_net_open<P: Read + Write>(port: &mut P, open: bool) -> Result<(), NetLinkError> {
+    let command: &[u8] = if open { b"netopen 1\n" } else { b"netopen 0\n" };
+    port.write_all(command)?;
+    port.flush()?;
+    wait_ok(port, "netopen")
+}
+
+/// The answer to `netopen`/`netkey` after [`set_net_open`] or [`set_net_key`]: a board without the
+/// command answers `err`, which means old firmware.
+fn wait_ok<P: Read + Write>(port: &mut P, command: &str) -> Result<(), NetLinkError> {
     // The board may print log lines before it answers.
     for _ in 0..16 {
         let line = read_line(port)?;
@@ -125,7 +140,38 @@ pub fn set_net_key<P: Read + Write>(
             return Err(NetLinkError::Unsupported);
         }
     }
-    Err(NetLinkError::Protocol("нет ответа на netkey".into()))
+    Err(NetLinkError::Protocol(format!("нет ответа на {command}")))
+}
+
+/// What network access the board was left with by [`ensure_net_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetKeyState {
+    /// The key of the password is on the board: network logins need it.
+    KeyWritten,
+    /// No key and open mode: network logins need no password.
+    OpenSet,
+    /// No key and closed: the board refuses network logins.
+    Closed,
+}
+
+/// Makes the board match the project: the key of a non-empty `password`; without a password the
+/// network is open (`open_network`) or closed, and any old key is removed.
+pub fn ensure_net_key<P: Read + Write>(
+    port: &mut P,
+    password: &str,
+    open_network: bool,
+) -> Result<NetKeyState, NetLinkError> {
+    if !password.is_empty() {
+        set_net_key(port, Some(password))?;
+        return Ok(NetKeyState::KeyWritten);
+    }
+    set_net_key(port, None)?;
+    set_net_open(port, open_network)?;
+    Ok(if open_network {
+        NetKeyState::OpenSet
+    } else {
+        NetKeyState::Closed
+    })
 }
 
 #[cfg(test)]
@@ -226,9 +272,10 @@ mod tests {
 
     #[test]
     fn empty_password_and_dead_host() {
+        // The password is asked only when the board asks for it: a dead host is a connect error.
         assert!(matches!(
             connect("127.0.0.1:1", ""),
-            Err(NetLinkError::NoPassword)
+            Err(NetLinkError::Connect { .. })
         ));
         let free = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = free.local_addr().unwrap().to_string();
@@ -323,5 +370,47 @@ mod tests {
             set_net_key(&mut Fake::new("ok\n"), Some("")),
             Err(NetLinkError::NoPassword)
         ));
+    }
+
+    #[test]
+    fn netopen_command_waits_for_ok() {
+        let mut on = Fake::new("ok\r\n");
+        set_net_open(&mut on, true).unwrap();
+        assert_eq!(on.written, b"netopen 1\n");
+        let mut off = Fake::new("ok\r\n");
+        set_net_open(&mut off, false).unwrap();
+        assert_eq!(off.written, b"netopen 0\n");
+        let mut old = Fake::new("err unknown command\r\n");
+        assert!(matches!(
+            set_net_open(&mut old, true),
+            Err(NetLinkError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn ensure_net_key_follows_the_project() {
+        let mut keyed = Fake::new("ok\r\n");
+        assert_eq!(
+            ensure_net_key(&mut keyed, "secret", false).unwrap(),
+            NetKeyState::KeyWritten
+        );
+        assert_eq!(
+            String::from_utf8(keyed.written).unwrap(),
+            format!("netkey {}\n", to_hex(&net_key("secret")))
+        );
+
+        let mut open = Fake::new("ok\r\n");
+        assert_eq!(
+            ensure_net_key(&mut open, "", true).unwrap(),
+            NetKeyState::OpenSet
+        );
+        assert_eq!(open.written, b"netkey -\nnetopen 1\n");
+
+        let mut closed = Fake::new("ok\r\n");
+        assert_eq!(
+            ensure_net_key(&mut closed, "", false).unwrap(),
+            NetKeyState::Closed
+        );
+        assert_eq!(closed.written, b"netkey -\nnetopen 0\n");
     }
 }

@@ -51,7 +51,7 @@
 | `i2c_open(sda, scl, hz)` | открыть I²C (`hz` 0 — 100 кГц); звать в `init` или до первого обмена |
 | `i2c_write(addr, ptr, len)`, `i2c_read(addr, ptr, len)` | передать / принять до 256 байт |
 | `i2c_write_read(addr, wptr, wlen, rptr, rlen)` | записать номер регистра и прочитать |
-| `uart_open(port, tx, rx, baud)`, `uart_write`, `uart_read(port, ptr, cap)`, `uart_available(port)` | UART1/UART2, 8N1 |
+| `uart_open(port, tx, rx, baud)`, `uart_write` (never waits: all or nothing — 0 when the 512-byte TX buffer has no room for all `len` bytes, retry next step), `uart_read(port, ptr, cap)`, `uart_available(port)` | UART1/UART2, 8N1 |
 | `spi_open(sck, mosi, miso, hz)`, `spi_transfer(cs, ptr, len, mode)` | SPI; принятое кладётся на место отправленного |
 | `ow_reset(pin)`, `ow_write`, `ow_read`, `ow_read_bit`, `ow_write_bit` | 1-Wire |
 | `pulse_read(pin, start_us, ptr, count)` | стартовый импульс и замер длин уровней аппаратным RMT, до 128 уровней, уровень дольше 300 мкс заканчивает замер (DHT22) |

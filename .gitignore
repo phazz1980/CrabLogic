@@ -40,3 +40,5 @@ node_modules/
 # Python cache and local UI build output
 __pycache__/
 /ui/dist-artifact/
+# Local VPS publish settings
+/deploy/vps.local.toml
