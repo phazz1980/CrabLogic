@@ -71,6 +71,39 @@ pub fn check(logic: &Logic, lib: &Library, layout: Option<&Layout>) -> Report {
     report
 }
 
+/// An input that is wired, but from a block the build leaves out (a web widget with the network or
+/// the web page off, a switched-off sheet): «nothing is fed» would send the user to the wire.
+fn explain_left_out(whole: &Project, built: &Project, report: &mut Report) {
+    let kept = |id: &str| built.logic.block(id).is_some();
+    for d in &mut report.diagnostics {
+        let Some(block) = d
+            .block
+            .as_deref()
+            .filter(|_| d.kind == DiagKind::InputEmpty)
+        else {
+            continue;
+        };
+        let Some(link) = whole
+            .logic
+            .links
+            .iter()
+            .find(|l| l.to.block == block && !kept(&l.from.block))
+        else {
+            continue;
+        };
+        let source = &link.from.block;
+        let why = if whole.network_off() && whole.network_blocks().contains(&source.as_str()) {
+            "в проекте нет сети: включите Wi-Fi или Ethernet в разделе «Сеть»"
+        } else {
+            "он выключен (веб-интерфейс или его плата)"
+        };
+        d.message = format!(
+            "блок «{block}»: вход «{}» подключён к «{source}», но тот не собирается — {why}",
+            link.to.port
+        );
+    }
+}
+
 /// [`check`] with the layout plus what depends on the board: pins the chip lacks
 /// or that do not fit the block, and the UART settings.
 pub fn check_project(project: &Project, lib: &Library) -> Report {
@@ -85,6 +118,7 @@ pub fn check_project(project: &Project, lib: &Library) -> Report {
     } else {
         Vec::new()
     };
+    let whole = project;
     let project = &project.without_disabled();
     let mut report = check(&project.logic, lib, Some(&project.layout));
     if !skipped_network.is_empty() {
@@ -99,6 +133,7 @@ pub fn check_project(project: &Project, lib: &Library) -> Report {
             ),
         );
     }
+    explain_left_out(whole, project, &mut report);
     check_network_key(project, &mut report);
     // An unused tag waits in the project tree: neither its inputs nor its parameters
     // (like `pin`) need to be filled until it is placed on a sheet.

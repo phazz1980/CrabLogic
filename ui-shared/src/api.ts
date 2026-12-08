@@ -925,6 +925,16 @@ function mockCreate(args: CreateProjectArgs): Promise<CreateOutcome> {
 }
 
 /** Creates a project as a new file in the folder, then opens it; a taken name answers `exists`. */
+/** Desktop only: opens another window for a new project (from an example when given). */
+export function openNewWindow(example: string | null): Promise<void> {
+  return callBackend<void>("new_window", { example });
+}
+
+/** Desktop only: what this window was opened for, `null` for an ordinary start. */
+export function newRequest(): Promise<{ example: string | null } | null> {
+  return callBackend<{ example: string | null } | null>("new_request");
+}
+
 export function createProject(args: CreateProjectArgs): Promise<CreateOutcome> {
   if (!hasBackend()) return mockCreate(args);
   return callBackend<CreateOutcome>("create_project", { args });

@@ -56,6 +56,39 @@ fn open_board_page(ip: String) -> Result<(), String> {
     preview::open(&format!("http://{ip}/"))
 }
 
+/// Started by `new_window`: `--new`, with `--example=<id>` to start from an example.
+#[derive(serde::Serialize)]
+struct NewRequest {
+    example: Option<String>,
+}
+
+#[tauri::command]
+fn new_request() -> Option<NewRequest> {
+    request_of(std::env::args().skip(1))
+}
+
+fn request_of(args: impl Iterator<Item = String>) -> Option<NewRequest> {
+    let args: Vec<String> = args.collect();
+    args.iter().any(|a| a == "--new").then(|| NewRequest {
+        example: args
+            .iter()
+            .find_map(|a| a.strip_prefix("--example=").map(str::to_owned)),
+    })
+}
+
+/// A new project or an example opens in a window of its own: another process, so the project open
+/// here, its simulation and its board connection stay as they are.
+#[tauri::command]
+fn new_window(example: Option<String>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .arg("--new")
+        .args(example.map(|id| format!("--example={id}")))
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("не удалось открыть новое окно: {e}"))
+}
+
 #[tauri::command]
 fn open_project(handle: AppHandle, state: Shared<'_>, path: String) -> Result<Status, String> {
     release_board(&handle)?;
@@ -920,7 +953,8 @@ fn monitor_send(
 /// Starts the application window with the project that was open at closing.
 pub fn run() {
     let mut state = AppState::new();
-    if let Some(path) = recent::last_project() {
+    // A window opened for a new project starts empty.
+    if let Some(path) = recent::last_project().filter(|_| new_request().is_none()) {
         // A project that no longer opens: start empty, the user picks another.
         let _ = state.open(&path);
     }
@@ -985,6 +1019,8 @@ pub fn run() {
             flash_master,
             write_net_key,
             new_project_options,
+            new_request,
+            new_window,
             create_project,
             sheet_edit,
             library_view,

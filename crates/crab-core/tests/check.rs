@@ -1246,3 +1246,31 @@ before = \"w1\"
     );
     assert!(ambiguous(&check_src(&ordered)).is_empty());
 }
+
+#[test]
+fn an_input_fed_by_a_left_out_widget_says_why() {
+    let lib = Library::load(repo_path("library")).unwrap().0;
+    let mut project = Project::load(repo_path("examples/pump")).unwrap();
+    let pos = project.free_position(1);
+    let switch = project.add_block(&lib, "web_switch", pos).unwrap();
+    let not = project.add_block(&lib, "not", pos).unwrap();
+    project
+        .connect(
+            &lib,
+            crab_core::PortRef::new(&switch, "out"),
+            crab_core::PortRef::new(&not, "in"),
+        )
+        .unwrap();
+    let said = |p: &Project| {
+        crab_core::check_project(p, &lib)
+            .diagnostics
+            .into_iter()
+            .find(|d| d.kind == DiagKind::InputEmpty && d.block.as_deref() == Some(not.as_str()))
+            .map(|d| d.message)
+    };
+    assert!(project.network_off());
+    assert!(said(&project).unwrap().contains("нет сети"));
+    let pos = project.free_position(1);
+    project.add_block(&lib, "wifi", pos).unwrap();
+    assert_eq!(said(&project), None);
+}

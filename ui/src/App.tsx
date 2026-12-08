@@ -555,6 +555,7 @@ export default function App() {
       }
       setOpenDialogVisible(false);
       setPropertiesBlock(null);
+      setReport(null);
       if (simUnsub.current) await stopSim();
       await runAction("Проект открыт", () => api.openProject(path), true);
     },
@@ -688,18 +689,36 @@ export default function App() {
 
   /** Opens the «Новый проект» dialog; unsaved changes are asked about first, as for opening. */
   const requestNewProject = useCallback((example?: string) => {
+    // With a project open the desktop editor leaves it be and works in another window.
+    if (!demoMode && api.isTauri() && status?.name) {
+      void api.openNewWindow(example ?? null).catch(showError);
+      return;
+    }
     if (status?.dirty && !window.confirm("Есть несохранённые изменения. Создать новый проект?")) {
       return;
     }
     setNewProjectExample(example ?? null);
     setNewProjectVisible(true);
-  }, [status?.dirty]);
+  }, [demoMode, showError, status?.dirty, status?.name]);
+
+  useEffect(() => {
+    if (!api.isTauri()) return;
+    void api
+      .newRequest()
+      .then((asked) => {
+        if (!asked) return;
+        setNewProjectExample(asked.example);
+        setNewProjectVisible(true);
+      })
+      .catch(showError);
+  }, [showError]);
 
   /** The new project is open: the status, tree and canvas are read again. */
   const onProjectCreated = useCallback(
     (next: Status) => {
       setNewProjectVisible(false);
       setPropertiesBlock(null);
+      setReport(null);
       if (simUnsub.current) void stopSim();
       showInfo(`Проект «${next.name ?? ""}» открыт`);
       void reload();
