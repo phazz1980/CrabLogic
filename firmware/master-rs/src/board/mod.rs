@@ -476,9 +476,6 @@ impl Master {
             Some(i) => self.slots[i] = slot,
             None => self.slots.push(slot),
         }
-        // Loaded and `init` done: after a restart this version wins over older ones. Before the
-        // mark, a reset (a new version that crashes in its start) brings the old version back.
-        self.storage.mark_started(at);
         self.layout = self.layout.wrapping_add(1);
         Ok(())
     }
