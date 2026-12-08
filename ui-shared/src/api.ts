@@ -779,6 +779,18 @@ export function projectTree(): Promise<Tree> {
   return invoke<Tree>("project_tree");
 }
 
+/** Runs commands in order as one undo step; any error restores the project (desktop only). */
+export function runCommands(cmds: { name: string; args: unknown }[]): Promise<unknown[]> {
+  if (!isTauri()) {
+    return (async () => {
+      const out: unknown[] = [];
+      for (const c of cmds) out.push(await runCommand(c.name, c.args));
+      return out;
+    })();
+  }
+  return invoke<unknown[]>("run_commands", { cmds });
+}
+
 /** Edits and library queries: the backend runs the shared command set of `crab-ai`. */
 export function runCommand(name: string, args: unknown): Promise<unknown> {
   if (!isTauri()) {

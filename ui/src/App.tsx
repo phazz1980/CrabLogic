@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "@crab/shared/api";
 import type { DebugFrame, DebugText, DebugValue, DiagInfo, JobEvent, Status, Tree } from "@crab/shared/api";
 import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@crab/shared/checkreport";
@@ -394,11 +395,17 @@ export default function App() {
 
   const onFocusMissed = useCallback(() => showInfo("Не стоит на листе"), [showInfo]);
 
-  const refreshTree = useCallback(async () => {
+  // Request sequence: only the newest response may set the status and the tree.
+  const seq = useRef(0);
+
+  const refreshTree = useCallback(async (id = ++seq.current) => {
     try {
-      setTree(await api.projectTree());
+      const t = await api.projectTree();
+      if (id !== seq.current) return;
+      setTree(t);
       setTreeError(null);
     } catch (e) {
+      if (id !== seq.current) return;
       setTree(null);
       setTreeError(errorText(e));
     }
@@ -406,12 +413,14 @@ export default function App() {
 
   /** Re-reads status and the project tree, then every view of the project. */
   const reload = useCallback(async () => {
+    const id = ++seq.current;
     try {
-      setStatus(await api.status());
+      const st = await api.status();
+      if (id === seq.current) setStatus(st);
     } catch (e) {
       showError(e);
     }
-    await refreshTree();
+    await refreshTree(id);
     setRevision((r) => r + 1);
   }, [refreshTree, showError]);
 
@@ -461,6 +470,11 @@ export default function App() {
   const upload = useCallback(
     async (port: string | null, debug: boolean) => {
       try {
+        if (port === null) {
+          const s = await api.projectSettings();
+          const target = s.host ?? s.port;
+          if (target && !window.confirm(`Залить модули на ${target}?`)) return;
+        }
         await api.upload(port, debug);
       } catch (e) {
         showError(e);
@@ -513,10 +527,12 @@ export default function App() {
   /** Runs a backend action, stores the new status and reports the result. */
   const runAction = useCallback(
     async (label: string, action: () => Promise<Status>, reloadTree: boolean) => {
+      const id = ++seq.current;
       try {
         const next = await action();
+        if (id !== seq.current) return;
         setStatus(next);
-        if (reloadTree) await refreshTree();
+        if (reloadTree) await refreshTree(id);
         setRevision((r) => r + 1);
         showInfo(label);
       } catch (e) {
@@ -648,26 +664,51 @@ export default function App() {
   );
 
   const save = useCallback(() => runAction("Сохранено", () => api.saveProject(), false), [runAction]);
+  // Autosave only refreshes the status: no revision bump, no toast.
+  const autosave = useCallback(() => {
+    const id = ++seq.current;
+    api
+      .saveProject()
+      .then((next) => {
+        if (id === seq.current) setStatus(next);
+      })
+      .catch(showError);
+  }, [showError]);
   const undo = useCallback(() => runAction("Отменено", () => api.undo(), true), [runAction]);
   const redo = useCallback(() => runAction("Повторено", () => api.redo(), true), [runAction]);
 
   useEffect(() => {
     let alive = true;
-    void api.editorSettings().then((s) => {
-      if (alive) setAutosaveMinutes(s.autosave_minutes);
-    });
+    api
+      .editorSettings()
+      .then((s) => {
+        if (alive) setAutosaveMinutes(s.autosave_minutes);
+      })
+      .catch(showError);
     return () => {
       alive = false;
     };
+  }, [showError]);
+
+  // Closing the window with unsaved changes asks first.
+  const dirtyRef = useRef(false);
+  dirtyRef.current = status?.dirty ?? false;
+  useEffect(() => {
+    const un = getCurrentWindow().onCloseRequested((e) => {
+      if (dirtyRef.current && !window.confirm("Есть несохранённые изменения. Закрыть без сохранения?")) {
+        e.preventDefault();
+      }
+    });
+    return () => void un.then((f) => f());
   }, []);
 
   useEffect(() => {
     if (autosaveMinutes <= 0 || !status?.dirty || status?.path == null) return;
     const id = window.setInterval(() => {
-      void save();
+      autosave();
     }, autosaveMinutes * 60_000);
     return () => window.clearInterval(id);
-  }, [autosaveMinutes, status?.dirty, status?.path, save]);
+  }, [autosaveMinutes, status?.dirty, status?.path, autosave]);
 
   // Keyboard shortcuts: Ctrl+S save, Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+O open.
   useEffect(() => {

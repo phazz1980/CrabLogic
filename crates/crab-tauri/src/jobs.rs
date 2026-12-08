@@ -53,6 +53,14 @@ pub struct JobGuard {
 }
 
 impl Jobs {
+    /// Refuses while a job runs: the port must not be opened under a flash.
+    pub fn ensure_idle(&self) -> Result<(), String> {
+        if self.busy.load(Ordering::Acquire) {
+            return Err("Идёт заливка — дождитесь окончания".to_owned());
+        }
+        Ok(())
+    }
+
     /// Takes the flag, or refuses with «Уже идёт заливка».
     pub fn begin(&self) -> Result<JobGuard, String> {
         self.busy

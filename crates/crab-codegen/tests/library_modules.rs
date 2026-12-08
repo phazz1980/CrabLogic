@@ -127,6 +127,44 @@ fn web_layout_follows_the_layers() {
     assert!(at("Шкала") < at("Управление"), "layer 5 is on top");
 }
 
+/// Colours go into page styles and SVG attributes: markup or `url()` in them is refused.
+#[test]
+fn web_colours_are_validated() {
+    let lib = library();
+    let build = |param: &str, value: &str| {
+        let mut project = Project::load(repo("examples/web_wasm")).unwrap();
+        let (block, name) = if param == "bg" {
+            ("page", "bg")
+        } else {
+            ("line", param)
+        };
+        project
+            .logic
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == block)
+            .unwrap()
+            .params
+            .insert(name.into(), crab_core::ParamValue::Text(value.into()));
+        modules(&project, &lib)
+    };
+    for good in ["#ff0000", "rgb(1,2,3)", "red", ""] {
+        for p in ["color", "back", "bg"] {
+            build(p, good).unwrap_or_else(|e| panic!("{p}={good}: {e}"));
+        }
+    }
+    for bad in [
+        "x\"/><img src=x onerror=alert(1)>",
+        "red;background:url(//e)",
+        "url(x)",
+    ] {
+        for p in ["color", "back", "bg"] {
+            let e = build(p, bad).expect_err(bad);
+            assert!(e.contains("недопустимый цвет"), "{p}={bad}: {e}");
+        }
+    }
+}
+
 /// The «Система» page carries the network form when the page has a password, the board Wi-Fi and
 /// no form widget; without the password the form is left out.
 #[test]

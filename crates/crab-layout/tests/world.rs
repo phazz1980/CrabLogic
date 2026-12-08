@@ -89,3 +89,23 @@ fn parameter_inputs_are_ports() {
     let port: crab_core::PortRef = "delay.time".parse().unwrap();
     assert!(w.port(&port, false).is_some());
 }
+
+#[test]
+fn hostile_coordinates_do_not_overflow() {
+    let (mut p, lib) = pump();
+    for (i, pos) in p.layout.blocks.values_mut().enumerate() {
+        pos.x = [i32::MAX, i32::MIN, 0][i % 3];
+        pos.y = [i32::MIN, i32::MAX, 5][i % 3];
+        pos.sheet = [u32::MAX, 2, 1][i % 3];
+    }
+    for (i, r) in p.layout.wires.values_mut().enumerate() {
+        r.bend = Some([1e30, f32::NAN, -1e30][i % 3]);
+    }
+    let w = world(&p, &lib);
+    let routes = crab_layout::route(&w);
+    let _ = crab_layout::violations(&w, &routes);
+    let ids: Vec<String> = p.layout.blocks.keys().cloned().collect();
+    for id in ids {
+        crab_layout::place_free(&mut p, &lib, &id);
+    }
+}

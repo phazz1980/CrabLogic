@@ -129,7 +129,8 @@ fn save_in(dir: &Path, settings: &EditorSettings) -> Result<EditorSettings, Stri
         toml::Value::String(normalized.language.clone()),
     );
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    fs::write(dir.join(FILE), table.to_string()).map_err(|e| e.to_string())?;
+    crab_core::fsutil::write_atomic(&dir.join(FILE), table.to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok(normalized)
 }
 

@@ -2,7 +2,7 @@
 
 use crab_core::{Library, Project};
 
-use crate::world::{world, Rect, World, SHEET_STRIDE};
+use crate::world::{clamp_coord, sheet_x, world, Rect, World};
 use crate::{CLEAR_BLOCK, GRID};
 
 /// How far (in grid steps) the free place is looked for before the wanted one is kept.
@@ -58,10 +58,9 @@ pub fn place_free(project: &mut Project, lib: &Library, id: &str) {
     let Some(pos) = project.layout.blocks.get(id).copied() else {
         return;
     };
-    let sheet_x = i32::try_from(pos.sheet.saturating_sub(1))
-        .unwrap_or(0)
-        .saturating_mul(SHEET_STRIDE);
-    let (x, y) = free_spot(&world(project, lib), id, (sheet_x + pos.x, pos.y));
+    let sheet_x = sheet_x(pos.sheet);
+    let want = (sheet_x + clamp_coord(pos.x), clamp_coord(pos.y));
+    let (x, y) = free_spot(&world(project, lib), id, want);
     if let Some(p) = project.layout.blocks.get_mut(id) {
         p.x = x - sheet_x;
         p.y = y;
@@ -188,9 +187,7 @@ pub fn untangle(world: &World) -> Vec<(String, (i32, i32))> {
 
 /// Applies [`untangle`] to one sheet of the project; returns how many blocks moved.
 pub fn untangle_sheet(project: &mut Project, lib: &Library, sheet: u32) -> usize {
-    let sheet_x = i32::try_from(sheet.saturating_sub(1))
-        .unwrap_or(0)
-        .saturating_mul(SHEET_STRIDE);
+    let sheet_x = sheet_x(sheet);
     let w = world(project, lib);
     let mut moved = 0;
     for (id, (x, y)) in untangle(&w) {

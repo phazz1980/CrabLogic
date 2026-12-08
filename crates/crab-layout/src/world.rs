@@ -81,6 +81,21 @@ impl World {
     }
 }
 
+/// Project files carry any i32/f32, so everything is clamped once, here, to keep all downstream
+/// sums inside i32: coordinates to ±`COORD_MAX` of their sheet, sheet numbers to `MAX_SHEETS`
+/// (sheets past it share the last sheet's x). 2000 * 1e6 + 400k + sizes < i32::MAX.
+const COORD_MAX: i32 = 400_000;
+const MAX_SHEETS: u32 = 2000;
+
+pub(crate) fn sheet_x(sheet: u32) -> i32 {
+    // `MAX_SHEETS - 1` fits i32; the cast cannot truncate.
+    (sheet.clamp(1, MAX_SHEETS) as i32 - 1) * SHEET_STRIDE
+}
+
+pub(crate) fn clamp_coord(v: i32) -> i32 {
+    v.clamp(-COORD_MAX, COORD_MAX)
+}
+
 /// The canvas of the project: blocks with a place on a sheet (service blocks that live only in
 /// the left panel are left out) and the links between blocks of the same sheet.
 pub fn world(project: &Project, lib: &Library) -> World {
@@ -95,12 +110,9 @@ pub fn world(project: &Project, lib: &Library) -> World {
             continue;
         }
         let (w, h) = block_size(block, def);
-        let sheet_x = i32::try_from(pos.sheet.saturating_sub(1))
-            .unwrap_or(0)
-            .saturating_mul(SHEET_STRIDE);
         let rect = Rect {
-            x: sheet_x.saturating_add(pos.x),
-            y: pos.y,
+            x: sheet_x(pos.sheet) + clamp_coord(pos.x),
+            y: clamp_coord(pos.y),
             w,
             h,
         };
@@ -133,11 +145,11 @@ pub fn world(project: &Project, lib: &Library) -> World {
             .get(&crab_core::Layout::wire_key(&link.to))
             .copied()
             .unwrap_or_default();
-        let sheet_x = i32::try_from(a.saturating_sub(1))
-            .unwrap_or(0)
-            .saturating_mul(SHEET_STRIDE);
+        // `as` saturates and maps NaN to 0.
         #[allow(clippy::cast_possible_truncation)]
-        let bend = route.bend.map(|v| v.round() as i32 + sheet_x);
+        let bend = route
+            .bend
+            .map(|v| sheet_x(a) + clamp_coord(v.round() as i32));
         nets.entry(link.from.clone()).or_default().push(Sink {
             port: link.to.clone(),
             bend,

@@ -166,9 +166,24 @@ fn project_tree(state: Shared<'_>) -> Result<Tree, String> {
     lock(&state)?.tree()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn run_command(state: Shared<'_>, name: String, args: Value) -> Result<Value, String> {
     lock(&state)?.run(&name, &args)
+}
+
+/// One command of `run_commands`.
+#[derive(serde::Deserialize)]
+struct CommandCall {
+    name: String,
+    #[serde(default)]
+    args: Value,
+}
+
+/// Runs commands in order as one undo step; any error puts the project back as it was.
+#[tauri::command(async)]
+fn run_commands(state: Shared<'_>, cmds: Vec<CommandCall>) -> Result<Vec<Value>, String> {
+    let cmds: Vec<(String, Value)> = cmds.into_iter().map(|c| (c.name, c.args)).collect();
+    lock(&state)?.run_batch(&cmds)
 }
 
 /// Changes an array or a structure (specs/tauri-ui/left-panel.md, stage 2).
@@ -330,7 +345,7 @@ fn panel_connect(
 }
 
 /// Checks the project: the `check` command of the shared set (errors, warnings, order).
-#[tauri::command]
+#[tauri::command(async)]
 fn check_project(state: Shared<'_>) -> Result<Value, String> {
     let mut s = lock(&state)?;
     if let Ok(p) = s.project_copy() {
@@ -340,7 +355,7 @@ fn check_project(state: Shared<'_>) -> Result<Value, String> {
 }
 
 /// Builds the modules of the sheets: the `build` command of the shared set.
-#[tauri::command]
+#[tauri::command(async)]
 fn build_modules(state: Shared<'_>) -> Result<Value, String> {
     lock(&state)?.run("build", &json!({}))
 }
@@ -365,14 +380,14 @@ fn create_project(handle: AppHandle, state: Shared<'_>, args: CreateArgs) -> Res
     Ok(created)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_ports() -> Result<Vec<PortItem>, String> {
     jobs::list_ports()
 }
 
 /// Uploads the modules in the background; `port` null means the project's port or address, else
 /// the only USB port. Progress comes as `job` events.
-#[tauri::command]
+#[tauri::command(async)]
 fn upload(
     app: AppHandle,
     state: Shared<'_>,
@@ -729,14 +744,16 @@ fn board_delete(state: Shared<'_>, id: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn monitor_start(
     app: AppHandle,
     state: Shared<'_>,
     mon: State<'_, monitor::MonitorSlot>,
+    running: State<'_, Jobs>,
     port: Option<String>,
     baud: u32,
 ) -> Result<monitor::MonitorEvent, String> {
+    running.ensure_idle()?;
     let project_port = lock(&state)?.project_settings().ok().and_then(|s| s.port);
     // The debug session owns the port: the monitor shows its console and the session goes on.
     if debug::is_active(&app) {
@@ -760,8 +777,10 @@ fn monitor_start(
 async fn debug_connect(
     app: AppHandle,
     state: Shared<'_>,
+    running: State<'_, Jobs>,
     link: Option<String>,
 ) -> Result<debug::DebugFrame, String> {
+    running.ensure_idle()?;
     let (project, lib) = {
         let s = lock(&state)?;
         (s.project_copy()?, s.library_data().clone())
@@ -865,6 +884,7 @@ pub fn run() {
             status,
             project_tree,
             run_command,
+            run_commands,
             logic_view,
             logic_copy,
             logic_paste,

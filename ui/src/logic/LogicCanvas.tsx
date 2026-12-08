@@ -369,9 +369,7 @@ function CanvasInner({
   const runBatch = useCallback(
     async (commands: [string, Record<string, unknown>][]) => {
       try {
-        for (const [name, args] of commands) {
-          await api.runCommand(name, args);
-        }
+        await api.runCommands(commands.map(([name, args]) => ({ name, args })));
       } catch (e) {
         setToast(errorText(e));
       } finally {
@@ -477,6 +475,16 @@ function CanvasInner({
     linkDrag.current = state;
     window.addEventListener("pointermove", state.move);
   };
+  // The canvas may unmount mid-drag: drop the listener and the hold timer.
+  useEffect(
+    () => () => {
+      const state = linkDrag.current;
+      if (!state) return;
+      window.removeEventListener("pointermove", state.move);
+      window.clearTimeout(state.timer);
+    },
+    [],
+  );
   const onConnectEnd = () => {
     const state = linkDrag.current;
     if (!state) return;

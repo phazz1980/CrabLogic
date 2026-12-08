@@ -37,7 +37,7 @@ fn save_last_project_in(dir: &Path, path: &Path) {
     let mut table = read(dir);
     table.insert(KEY.into(), toml::Value::String(path.display().to_string()));
     if fs::create_dir_all(dir).is_ok() {
-        let _ = fs::write(dir.join(FILE), table.to_string());
+        let _ = crab_core::fsutil::write_atomic(&dir.join(FILE), table.to_string().as_bytes());
     }
 }
 

@@ -27,7 +27,21 @@ struct ApiAsset {
 
 /// Downloads of the program come only from the release assets of this repository.
 fn download_url_ok(url: &str) -> bool {
-    url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
+    let Some(rest) = url.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    if rest.contains(['?', '#', '\\', '%', '@']) {
+        return false;
+    }
+    // Exactly <REPO>/releases/download/<tag>/<file>, no empty or dot segments.
+    let parts: Vec<&str> = rest.split('/').collect();
+    let plain = |p: &str| !p.is_empty() && !p.starts_with('.');
+    parts.len() == 6
+        && format!("{}/{}", parts[0], parts[1]) == REPO
+        && parts[2] == "releases"
+        && parts[3] == "download"
+        && plain(parts[4])
+        && plain(parts[5])
 }
 
 /// Upper bound of the archive: a corrupt answer must not fill the disk.
@@ -192,25 +206,52 @@ fn unpack(archive: &std::path::Path, into: &std::path::Path) -> Result<(), Strin
     Ok(())
 }
 
-/// Copies `from` over `to`. A file that is in use (the running exe) is renamed to `*.old` first:
-/// Windows allows renaming a running exe, not overwriting it.
+/// Copies `from` over `to`. Every file that exists is first renamed to `*.old` (Windows allows
+/// renaming a running exe, not overwriting it); if any step fails, all done steps are undone, so the
+/// folder is either fully new or as before. A true atomic swap of a folder with the running exe is
+/// not possible on Windows.
 fn overlay(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    let mut journal = Vec::new();
+    let result = overlay_into(from, to, &mut journal);
+    if result.is_err() {
+        for (dst, old) in journal.into_iter().rev() {
+            let _ = std::fs::remove_file(&dst);
+            if let Some(old) = old {
+                let _ = std::fs::rename(old, dst);
+            }
+        }
+    }
+    result
+}
+
+/// Journal of `overlay`: a written file and the backup of the one it replaced.
+type Journal = Vec<(std::path::PathBuf, Option<std::path::PathBuf>)>;
+
+fn overlay_into(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    journal: &mut Journal,
+) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let src = entry.path();
         let dst = to.join(entry.file_name());
         if src.is_dir() {
-            overlay(&src, &dst)?;
+            overlay_into(&src, &dst, journal)?;
             continue;
         }
-        if dst.exists() && std::fs::remove_file(&dst).is_err() {
-            let mut old = dst.clone().into_os_string();
-            old.push(".old");
-            let old = std::path::PathBuf::from(old);
-            let _ = std::fs::remove_file(&old);
-            std::fs::rename(&dst, &old).map_err(|e| format!("{}: {e}", dst.display()))?;
+        let mut old = None;
+        if dst.exists() {
+            let mut name = dst.clone().into_os_string();
+            name.push(".old");
+            let name = std::path::PathBuf::from(name);
+            let _ = std::fs::remove_file(&name);
+            std::fs::rename(&dst, &name).map_err(|e| format!("{}: {e}", dst.display()))?;
+            old = Some(name);
         }
+        // Recorded before the copy: a half-written file is removed on rollback.
+        journal.push((dst.clone(), old));
         std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
     }
     Ok(())
@@ -283,6 +324,26 @@ pub fn open_release_page(tag: Option<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_urls_are_checked() {
+        let ok = format!("https://github.com/{REPO}/releases/download/v2.7.0/app.zip");
+        assert!(download_url_ok(&ok));
+        for bad in [
+            format!("https://github.com/{REPO}/releases/download/v2.7.0/../../../evil/x.zip"),
+            format!("https://github.com/{REPO}/releases/download/v2.7.0/app.zip?x=1"),
+            format!("https://github.com/{REPO}/releases/download/v2.7.0/app.zip#a"),
+            format!("https://github.com/{REPO}/releases/download/v2.7.0\\app.zip"),
+            format!("https://github.com/{REPO}/releases/download/v1/%2e%2e/a.zip"),
+            format!("https://github.com/{REPO}x/releases/download/v1/a.zip"),
+            format!("https://github.com@evil.com/{REPO}/releases/download/v1/a.zip"),
+            format!("https://github.com/{REPO}/releases/download/v1/a/b.zip"),
+            format!("https://github.com/{REPO}/releases/download//a.zip"),
+            format!("http://github.com/{REPO}/releases/download/v1/a.zip"),
+        ] {
+            assert!(!download_url_ok(&bad), "{bad}");
+        }
+    }
 
     #[test]
     fn versions_compare_by_numbers() {

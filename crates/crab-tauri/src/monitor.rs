@@ -63,7 +63,10 @@ pub fn resolve_port(
 impl MonitorSlot {
     /// Starts the port monitor on `(port, baud)`, stopping any previous instance first.
     pub fn start(&self, app: AppHandle, port: String, baud: u32) -> MonitorEvent {
-        let mut guard = self.inner.lock().expect("monitor slot");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         stop_running(guard.take(), &app, false);
 
         let (tx_wake, rx_wake) = mpsc::channel::<()>();
@@ -133,19 +136,28 @@ impl MonitorSlot {
 
     /// Stops the monitor and emits a disconnected event.
     pub fn stop(&self, app: &AppHandle) {
-        let mut guard = self.inner.lock().expect("monitor slot");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         stop_running(guard.take(), app, true);
     }
 
     /// Releases the serial port before uploading/flashing firmware.
     pub fn release(&self, app: &AppHandle) {
-        let mut guard = self.inner.lock().expect("monitor slot");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         stop_running(guard.take(), app, true);
     }
 
     /// Sends raw bytes to the connected board.
     pub fn send(&self, data: Vec<u8>) -> Result<(), String> {
-        let guard = self.inner.lock().expect("monitor slot");
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(running) = guard.as_ref() else {
             return Err("Монитор не подключён".to_owned());
         };

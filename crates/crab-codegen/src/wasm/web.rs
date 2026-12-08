@@ -209,6 +209,24 @@ impl Emitter<'_, '_> {
         mask
     }
 
+    /// A colour param of the page: the browser puts it into styles and SVG attributes, so only
+    /// `#abc`, `rgb(1,2,3)`, `red` shapes pass (no quotes, angle brackets, `url(`, `;`).
+    fn web_colour(&self, inst: &Instance, name: &str) -> Result<String, WasmError> {
+        let v = self.text_param(inst, name);
+        let ok = v.len() <= 32
+            && v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "#(),.% -".contains(c))
+            && !v.to_ascii_lowercase().contains("url");
+        if ok {
+            Ok(v)
+        } else {
+            Err(self.unsupported(
+                inst,
+                &format!("параметр «{name}»: недопустимый цвет (нужно вроде #ff0000, rgb(1,2,3) или red)"),
+            ))
+        }
+    }
+
     /// Hands the master the layout, the table, the interfaces and the password (once, before the
     /// first block of the step runs).
     pub(super) fn web_setup(&mut self, ui: &Instance) -> Result<(), WasmError> {
@@ -250,7 +268,7 @@ impl Emitter<'_, '_> {
         layout.push_str("\",\"p\":\"");
         json_text(&mut layout, &self.text_param(ui, "pages"));
         layout.push_str("\",\"bg\":\"");
-        json_text(&mut layout, &self.text_param(ui, "bg"));
+        json_text(&mut layout, &self.web_colour(ui, "bg")?);
         layout.push_str(&format!("\",\"y\":{},\"i\":[", system as u8));
         let mut table = Vec::new();
         let mut texts: Vec<(usize, String)> = Vec::new();
@@ -276,9 +294,9 @@ impl Emitter<'_, '_> {
                 w.hi,
                 w.step,
             ));
-            json_text(&mut layout, &self.text_param(inst, "color"));
+            json_text(&mut layout, &self.web_colour(inst, "color")?);
             layout.push_str("\",\"q\":\"");
-            json_text(&mut layout, &self.text_param(inst, "back"));
+            json_text(&mut layout, &self.web_colour(inst, "back")?);
             layout.push_str("\"}");
             table.extend_from_slice(&[w.table_kind, w.rw as u8, w.dec, w.points]);
             for x in [w.lo, w.hi, w.init] {

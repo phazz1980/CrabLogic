@@ -34,7 +34,7 @@ pub fn is_active(app: &AppHandle) -> bool {
     app.state::<DebugSlot>()
         .0
         .lock()
-        .expect("debug slot")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .is_some()
 }
 
@@ -51,7 +51,10 @@ pub fn console_attached() -> bool {
 /// Starts counting the maxima on the board anew (`ResetStats`).
 pub fn reset_stats(app: &AppHandle) -> Result<(), String> {
     let slot = app.state::<DebugSlot>();
-    let guard = slot.0.lock().expect("debug slot");
+    let guard = slot
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let running = guard.as_ref().ok_or("отладка не подключена")?;
     running.session.send(Command::ResetStats);
     Ok(())
@@ -60,7 +63,10 @@ pub fn reset_stats(app: &AppHandle) -> Result<(), String> {
 /// Sends typed bytes (line ending included) to the console of the running session.
 pub fn console_input(app: &AppHandle, bytes: Vec<u8>) -> Result<(), String> {
     let slot = app.state::<DebugSlot>();
-    let guard = slot.0.lock().expect("debug slot");
+    let guard = slot
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let running = guard.as_ref().ok_or("отладка не подключена")?;
     running.session.send(Command::TextIn(bytes));
     Ok(())
@@ -368,7 +374,11 @@ fn shutdown(app: &AppHandle, mut running: Running) {
 /// monitor, simulation); blocks for the time the session thread needs to stop.
 pub fn stop_session(app: &AppHandle) {
     let slot = app.state::<DebugSlot>();
-    let taken = slot.0.lock().expect("debug slot").take();
+    let taken = slot
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     if let Some(running) = taken {
         shutdown(app, running);
     }
@@ -485,7 +495,10 @@ fn connect_session(
         thread::spawn(move || relay_frames(app, weak, outputs, watch, stop))
     };
     let slot = app.state::<DebugSlot>();
-    *slot.0.lock().expect("debug slot") = Some(Running {
+    *slot
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Running {
         session,
         outputs,
         watch,
@@ -503,7 +516,10 @@ fn with_running<T>(
     f: impl FnOnce(&Running) -> Result<T, String>,
 ) -> Result<T, String> {
     let slot = app.state::<DebugSlot>();
-    let guard = slot.0.lock().expect("debug slot");
+    let guard = slot
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let result = match guard.as_ref() {
         Some(running) => f(running),
         None => Err("отладка не подключена".to_owned()),

@@ -248,6 +248,21 @@ pub struct AppState {
     edit_lock: Arc<EditLock>,
 }
 
+/// Commands of the shared set that flash the board or create library blocks: they run only from
+/// the toolbar (own guard, job thread), not through `run_command`, the web page or a batch.
+/// The panel commands (`build_panel`, `*_panel_element`) stay: the panel editor calls them, and
+/// crab-ai already keeps their files next to the project or in the user library.
+const OUTSIDE_PROJECT: [&str; 2] = ["upload", "create_block_type"];
+
+fn refuse_outside(name: &str) -> Result<(), String> {
+    if OUTSIDE_PROJECT.contains(&name) {
+        return Err(format!(
+            "Команда «{name}» здесь недоступна: используйте кнопку на панели инструментов"
+        ));
+    }
+    Ok(())
+}
+
 impl AppState {
     /// Empty state with the library found next to the program (see [`find_library`]).
     pub fn new() -> Self {
@@ -698,8 +713,42 @@ impl AppState {
 
     /// Runs one AI command (the same set the chat and the MCP server use).
     pub fn run(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        refuse_outside(name)?;
         self.open_project()?;
         crab_ai::call(self, name, args)
+    }
+
+    /// Runs commands in order as one undo step; on an error the project, the undo and redo
+    /// stacks and the dirty flag are put back as they were.
+    pub fn run_batch(&mut self, cmds: &[(String, Value)]) -> Result<Vec<Value>, String> {
+        for (name, _) in cmds {
+            refuse_outside(name)?;
+        }
+        self.check_editable()?;
+        let before = self.open_project()?.clone();
+        let saved = (
+            self.undo.clone(),
+            self.redo.clone(),
+            self.dirty,
+            self.revision,
+        );
+        let mut results = Vec::with_capacity(cmds.len());
+        for (n, (name, args)) in cmds.iter().enumerate() {
+            match crab_ai::call(self, name, args) {
+                Ok(v) => results.push(v),
+                Err(e) => {
+                    self.project = Some(before);
+                    (self.undo, self.redo, self.dirty, self.revision) = saved;
+                    return Err(format!("команда {} «{name}»: {e}", n + 1));
+                }
+            }
+        }
+        if self.undo.len() > saved.0.len() || self.revision != saved.3 {
+            // Collapse the steps of the batch into one: the state before the first edit.
+            self.undo = saved.0;
+            self.push_undo(before);
+        }
+        Ok(results)
     }
 
     fn open_project(&self) -> Result<&Project, String> {
@@ -1943,6 +1992,34 @@ mod tests {
         assert_eq!(state.tree().unwrap_err(), NO_PROJECT);
         assert_eq!(state.run("get_schema", &json!({})).unwrap_err(), NO_PROJECT);
         assert!(state.status().path.is_none());
+    }
+
+    #[test]
+    fn commands_outside_the_project_are_refused() {
+        let mut state = open_pump();
+        for name in OUTSIDE_PROJECT {
+            let err = state.run(name, &json!({})).unwrap_err();
+            assert!(err.contains("кнопку"), "{name}: {err}");
+            assert!(state.run_batch(&[(name.to_owned(), json!({}))]).is_err());
+        }
+    }
+
+    #[test]
+    fn failed_batch_changes_nothing_and_ok_batch_is_one_undo_step() {
+        let mut state = open_pump();
+        let before = state.open_project().unwrap().clone();
+        let depth = state.undo.len();
+        let add = |id: &str| ("add_block".to_owned(), json!({"type": "not", "id": id}));
+        let bad = ("add_block".to_owned(), json!({"type": "no_such_block"}));
+        assert!(state.run_batch(&[add("zz1"), bad]).is_err());
+        assert!(*state.open_project().unwrap() == before);
+        assert_eq!(state.undo.len(), depth);
+        assert!(!state.dirty);
+
+        state.run_batch(&[add("zz1"), add("zz2")]).unwrap();
+        assert_eq!(state.undo.len(), depth + 1);
+        assert!(state.undo());
+        assert!(*state.open_project().unwrap() == before);
     }
 
     #[test]
