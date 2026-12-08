@@ -120,11 +120,12 @@ function BurgerMenu({
 
   useEffect(() => {
     if (!open) return;
+    const close = () => {
+      setOpen(false);
+      setActiveGroup(null);
+    };
     const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-        setActiveGroup(null);
-      }
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -132,10 +133,13 @@ function BurgerMenu({
         setActiveGroup(null);
       }
     };
-    document.addEventListener("mousedown", onDown);
+    // Capture: the canvas stops the event. Blur: a click in the constructor frame stays there.
+    document.addEventListener("mousedown", onDown, true);
+    window.addEventListener("blur", close);
     document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("blur", close);
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);

@@ -89,7 +89,7 @@ export interface LogicCanvasProps {
   /** Sets a hand-set output of the simulation (errors are shown by the App). */
   onSimSet: SimSetFn;
   /** A mark of a link to a page widget was clicked: open that view. */
-  onOpenPage?: (page: "web" | "screens") => void;
+  onOpenPage?: (page: "web" | "screens", widget?: string) => void;
   /** Active colour mode from the app theme state. */
   dark: boolean;
 }
@@ -198,9 +198,9 @@ function CanvasInner({
   dark,
 }: LogicCanvasProps) {
   const flow = useReactFlow();
-  const openPageRef = useRef<(page: "web" | "screens") => void>(() => {});
+  const openPageRef = useRef<(page: "web" | "screens", widget?: string) => void>(() => {});
   openPageRef.current = onOpenPage ?? (() => {});
-  const openPage = useCallback((page: "web" | "screens") => openPageRef.current(page), []);
+  const openPage = useCallback((page: "web" | "screens", widget?: string) => openPageRef.current(page, widget), []);
   const [view, setView] = useState<LogicView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -332,7 +332,7 @@ function CanvasInner({
           ref.page
             ? {
                 label: ref.page === "web" ? "Открыть веб-страницу" : "Открыть экраны",
-                onSelect: () => openPageRef.current(ref.page!),
+                onSelect: () => openPageRef.current(ref.page!, ref.block),
               }
             : { label: `Перейти на плату ${ref.sheet}`, onSelect: () => goToBlock(ref.block) },
           {
@@ -782,8 +782,8 @@ function CanvasInner({
                       onDelete={onDelete}
                       onSelectionChange={onSelect}
                       onNodeDoubleClick={(_event, node) => {
-                        const page = byId.get(node.id)?.page;
-                        if (page) openPageRef.current(page);
+                        const block = byId.get(node.id);
+                        if (block?.page) openPageRef.current(block.page, block.id);
                         else onOpenProperties(node.id);
                       }}
                       onNodeContextMenu={onNodeContextMenu}

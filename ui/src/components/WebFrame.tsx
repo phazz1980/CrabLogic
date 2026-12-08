@@ -11,6 +11,8 @@ import {
   sendToDesigner,
   setDesignerTarget,
   setFromDesigner,
+  wantedWidget,
+  wantWidget,
   type PaletteItem,
 } from "@crab/shared/components/designerLink";
 
@@ -35,7 +37,11 @@ export interface WebFrameProps {
  * In a browser the page is served by `crablogic-web`; if it does not answer, a hint is shown.
  */
 export function WebFrame({ path, designer = false, revision = 0, onSet }: WebFrameProps) {
-  const url = currentPageBase() + path + (designer ? "?embed=1" : "");
+  // Read once: the widget a double click on the sheet asked for.
+  const [show] = useState(wantedWidget);
+  useEffect(() => wantWidget(null), []);
+  const url =
+    currentPageBase() + path + (designer ? "?embed=1" + (show ? `&show=${encodeURIComponent(show)}` : "") : "");
   const browser = !isTauri() && !isServer();
   const [reach, setReach] = useState<Reach>(browser ? "checking" : "ok");
   const [attempt, setAttempt] = useState(0);

@@ -124,6 +124,8 @@ const GROUP = "Веб-интерфейс";
 // The grid of the page of the board (crab-blocks web.rs): 24 columns, rows of 24 px, gap 8 px.
 const COLS = 24, GAP = 8, STEP = 24 + GAP;
 let pageHtml = "", curPage = 1, tryMode = false;
+// The widget the editor opened the constructor at (`?show=`): its page is shown once.
+let showWidget = new URLSearchParams(location.search).get("show");
 // The «Система» page of the board is shown (its link clicked): it has no widgets to edit.
 let systemShown = false;
 // Widgets in the order of the layout: the number `data-i` of a widget on the page is its index here.
@@ -158,6 +160,13 @@ function render() {
   const all = blocksOf().filter(isWidget);
   const host = (schema.logic.block || []).find((b) => b.type === "web_ui");
   const names = pageNames(host);
+  const card = showWidget && (schema.logic.block || []).find((b) => b.id === showWidget);
+  const shown = card && all.find((b) => b.id === (card.tag || card.id));
+  if (shown) {
+    curPage = pageOf(shown);
+    selected = shown.id;
+    showWidget = null;
+  }
   if (curPage > names.length) curPage = names.length;
   const wifi = (schema.logic.block || []).find((b) => b.type === "wifi");
   $("addHost").hidden = !!host;

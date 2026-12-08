@@ -84,6 +84,8 @@
 // Everything is stored as blocks (web.toml) through the same commands as the web widgets.
 let curDisp = new URLSearchParams(location.search).get("display");
 let curScreen = 1, dview = "screen", curMenu = null;
+// The widget the editor opened the constructor at (`?show=`): its screen is shown once.
+let showWidget = new URLSearchParams(location.search).get("show");
 const extraScreens = {};   // display id -> highest screen number added in the editor but still empty
 const DISP_KINDS = ["disp_text", "disp_value", "disp_bar", "disp_led", "disp_icon", "disp_string"];
 // Icons of `disp_icon` in the order of the board font (`crab-codegen/src/wasm/display.rs`, `ICONS`).
@@ -817,6 +819,14 @@ function renderItemProps(el, h, d, b) {
 // ---- page: display chooser, view switch, palette ----
 function render() {
   const ds = displays();
+  const card = showWidget && (schema.logic.block || []).find((b) => b.id === showWidget);
+  const shown = card && blocksOf().find((b) => b.id === (card.tag || card.id));
+  if (shown) {
+    curDisp = String(bp(shown, "display", curDisp));
+    curScreen = num(bp(shown, "screen", 1), 1);
+    selected = shown.id;
+    showWidget = null;
+  }
   if (!ds.some((d) => d.id === curDisp)) curDisp = ds.length ? ds[0].id : null;
   toEditor({ type: "crab-display", id: curDisp });
   $("noDisp").hidden = !!curDisp;

@@ -63,7 +63,7 @@ export function refLabel(ref: SheetRef): string {
 }
 
 /** Opens the view of a page widget (`web`, `screens`); provided by the canvas. */
-export const OpenPageContext = createContext<(page: "web" | "screens") => void>(() => {});
+export const OpenPageContext = createContext<(page: "web" | "screens", widget?: string) => void>(() => {});
 
 /** A port on another sheet that the chosen port can be linked to. */
 export interface LinkCandidate {

@@ -26,6 +26,13 @@ export function setDesignerTarget(get: (() => Window | null | undefined) | null)
   target = get;
 }
 
+// The widget the constructor must open at (its page or screen), asked before the view switches.
+let wanted: string | null = null;
+export const wantWidget = (id: string | null) => {
+  wanted = id;
+};
+export const wantedWidget = () => wanted;
+
 /** Sends a message to the constructor, if it is shown. */
 export function sendToDesigner(message: Record<string, unknown>): void {
   target?.()?.postMessage({ type: "crab-designer", ...message }, "*");

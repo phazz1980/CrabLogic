@@ -1,3 +1,4 @@
+import { wantWidget } from "@crab/shared/components/designerLink";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "@crab/shared/api";
@@ -76,7 +77,7 @@ export interface CentreAreaProps {
   simOn: boolean;
   onSimSet: SimSetFn;
   /** A mark of a link to a page widget: open the «Веб» or «Экраны» view. */
-  onOpenPage: (page: "web" | "screens") => void;
+  onOpenPage: (page: "web" | "screens", widget?: string) => void;
   dark: boolean;
 }
 
@@ -940,7 +941,10 @@ export default function App() {
           onPanelNotice={showInfo}
           simOn={simOn}
           onSimSet={simSet}
-          onOpenPage={setMode}
+          onOpenPage={(page, widget) => {
+            wantWidget(widget ?? null);
+            setMode(page);
+          }}
           dark={theme.dark}
         />
         <SidePanel

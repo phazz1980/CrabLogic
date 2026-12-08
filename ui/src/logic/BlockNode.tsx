@@ -83,10 +83,10 @@ function SheetRefMarks({
           onMouseDown={(e) => e.stopPropagation()}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            if (r.page) openPage(r.page);
+            if (r.page) openPage(r.page, r.block);
           }}
           onKeyDown={(e) => {
-            if (r.page && e.key === "Enter") openPage(r.page);
+            if (r.page && e.key === "Enter") openPage(r.page, r.block);
           }}
           onClick={(e) => {
             e.stopPropagation();
