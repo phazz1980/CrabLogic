@@ -463,9 +463,11 @@ export interface WidgetChoice {
   /** The web page, or the screen of a display, the widget stands on. */
   group: string;
   title: string;
+  /** The widget already stands on a sheet. */
+  placed: boolean;
 }
 
-/** The widgets not on a sheet yet, of the web page or of the screens. */
+/** The widgets of the web page or of the screens. */
 export function widgetChoices(screen: boolean): Promise<WidgetChoice[]> {
   if (!hasBackend()) return mockCall([]);
   return callBackend<WidgetChoice[]>("widget_choices", { screen });

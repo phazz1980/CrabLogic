@@ -156,6 +156,8 @@ pub struct WidgetChoice {
     pub group: String,
     /// Caption of the widget (its id when it has none) and the name of its kind.
     pub title: String,
+    /// The widget already stands on a sheet.
+    pub placed: bool,
 }
 
 /// The widgets of the family of `kind` that a card can show.
@@ -193,6 +195,7 @@ pub fn widget_choices(p: &Project, lib: &Library, kind: &str) -> Vec<WidgetChoic
                 group,
                 id: b.id.clone(),
                 title: format!("{caption} · {name} ({})", b.id),
+                placed: p.layout.blocks.contains_key(&b.id),
             }
         })
         .collect()

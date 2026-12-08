@@ -94,26 +94,6 @@ pub fn view(lib: &Library, model: Option<&str>, user_dir: &Path) -> LibraryView 
             description: info.description.clone(),
         });
     }
-    // Widgets of the web page and of the screens: one block each, the kind is chosen in the block.
-    for (kind, name, description) in [
-        (
-            "widget_web",
-            crab_core::widget_blocks::WEB_BLOCK_NAME,
-            "Виджет веб-страницы, уже созданный в конструкторе: выбирается в блоке, по его виду у блока появляются вход или выход.",
-        ),
-        (
-            "widget_screen",
-            crab_core::widget_blocks::SCREEN_BLOCK_NAME,
-            "Виджет экрана, уже созданный в конструкторе: выбирается в блоке, по его виду у блока появляются вход или выход.",
-        ),
-    ] {
-        groups.entry("Виджеты".to_owned()).or_default().push(LibItem {
-            kind: kind.to_owned(),
-            name: name.to_owned(),
-            symbol: None,
-            description: description.to_owned(),
-        });
-    }
     // The array and structure blocks are built in, not files of the library: groups of their own.
     for op in crab_core::array_blocks::ArrayOp::ALL {
         let (name, description) = op.caption();

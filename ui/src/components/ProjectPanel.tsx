@@ -258,6 +258,21 @@ export function ProjectPanel({
     structure: StructItem | null;
   } | null>(null);
 
+  // The widgets of the web page and of the screens, each draggable onto a sheet.
+  const [widgets, setWidgets] = useState<{ web: api.WidgetChoice[]; screen: api.WidgetChoice[] }>({
+    web: [],
+    screen: [],
+  });
+  useEffect(() => {
+    let alive = true;
+    Promise.all([api.widgetChoices(false), api.widgetChoices(true)])
+      .then(([web, screen]) => alive && setWidgets({ web, screen }))
+      .catch(() => alive && setWidgets({ web: [], screen: [] }));
+    return () => {
+      alive = false;
+    };
+  }, [tree]);
+
   useEffect(() => {
     api
       .listBlockTypes()
@@ -519,6 +534,67 @@ export function ProjectPanel({
     />
   );
 
+  // ---- widgets ----
+
+  const findWidget = (w: api.WidgetChoice) => {
+    if (!w.placed) onNotice(NOT_ON_SHEET);
+    else onFocus({ kind: "block", id: w.id });
+  };
+
+  const removeWidget = async (w: api.WidgetChoice) => {
+    if (!window.confirm(`Удалить виджет «${w.title}» из проекта? Он уйдёт и со страницы, и с листов.`)) return;
+    try {
+      await api.runCommand("remove_block", { id: w.id });
+    } catch (e) {
+      onError(e);
+    }
+    await onReload();
+  };
+
+  /** A folded list of widgets, by page or screen. */
+  const widgetFolder = (title: string, list: api.WidgetChoice[]) => (
+    <SubGroup card title={title} count={list.length} defaultOpen={false}>
+      {list.length === 0 ? (
+        <Empty text="нет: создайте в конструкторе" />
+      ) : (
+        [...new Set(list.map((w) => w.group))].map((group) => (
+          <SubGroup key={group} title={group}>
+            {list
+              .filter((w) => w.group === group)
+              .map((w) => (
+                <TreeRow
+                  key={w.id}
+                  name={w.title}
+                  ty=""
+                  detail=""
+                  missing={!w.placed}
+                  missingTitle={NOT_ON_SHEET}
+                  onDragStart={(e) => {
+                    // Placed on a sheet the same way as a tag.
+                    e.dataTransfer.setData(TAG_DRAG_TYPE, w.id);
+                    e.dataTransfer.effectAllowed = "copy";
+                  }}
+                  onClick={() => findWidget(w)}
+                  onDoubleClick={() => onOpenProperties(w.id)}
+                  onContextMenu={(x, y) =>
+                    setMenu({
+                      x,
+                      y,
+                      items: [
+                        { label: "Найти на листе", onSelect: () => findWidget(w) },
+                        { label: "Свойства…", onSelect: () => onOpenProperties(w.id) },
+                        { label: "Удалить из проекта", onSelect: () => void removeWidget(w), danger: true },
+                      ],
+                    })
+                  }
+                />
+              ))}
+          </SubGroup>
+        ))
+      )}
+    </SubGroup>
+  );
+
   const view = useSyncExternalStore(onDesignerView, designerView);
   const busActions: BusActions = {
     onFind: (id) => onFocus({ kind: "block", id }),
@@ -662,6 +738,8 @@ export function ProjectPanel({
         )}
       </SubGroup>
       <RadioFolder groups={t.radio} actions={busActions} />
+      {widgetFolder("Виджеты веб", widgets.web)}
+      {widgetFolder("Виджеты экрана", widgets.screen)}
     </div>
   );
 
