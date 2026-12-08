@@ -9,6 +9,13 @@ const RETRY_MS: i32 = 1000;
 /// No step for this long (ms) means the knob stands still.
 const HOLD_MS: u32 = 200;
 
+/// A host error code (-5..=-1) came back instead of a count. A count is in-band, so a genuine
+/// value in that range is told apart by continuity: it follows a last value close to it.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn read_failed(value: i32, last: i32) -> bool {
+    (-5..=-1).contains(&value) && last.wrapping_sub(value).unsigned_abs() > 1_000_000
+}
+
 /// Direction from the position changes: the sign of the last change, 0 after `HOLD_MS` of rest.
 struct Dir {
     last: i32,
@@ -49,7 +56,7 @@ impl Dir {
 
 #[cfg(target_arch = "wasm32")]
 mod glue {
-    use super::{Dir, RETRY_MS};
+    use super::{read_failed, Dir, RETRY_MS};
 
     #[link(wasm_import_module = "crab")]
     extern "C" {
@@ -120,6 +127,11 @@ mod glue {
                 output_i(O_DIR, 0);
             } else {
                 let pos = count_read(N);
+                if read_failed(pos, dir.last) {
+                    // `pos` keeps its last value.
+                    output_i(O_OK, 0);
+                    return;
+                }
                 output_i(O_POS, pos);
                 output_i(O_DIR, dir.update(pos, dt_ms.max(0) as u32));
             }
@@ -136,6 +148,14 @@ mod glue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_errors_are_not_positions() {
+        assert!(read_failed(-1, 5_000_000));
+        // A knob turned back through zero is a real position.
+        assert!(!read_failed(-1, 0));
+        assert!(!read_failed(-2, 1));
+    }
 
     #[test]
     fn direction_follows_the_last_change_and_rests() {

@@ -8,6 +8,13 @@
 #[cfg(target_arch = "wasm32")]
 const RETRY_MS: i32 = 1000;
 
+/// A host error code (-5..=-1) came back instead of a count. A count is in-band, so a genuine
+/// value in that range is told apart by continuity: it follows a last value close to it.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn read_failed(value: i32, last: i32) -> bool {
+    (-5..=-1).contains(&value) && last.wrapping_sub(value).unsigned_abs() > 1_000_000
+}
+
 /// What `COUNT_PERIOD` reported for a window: `n` timed edges whose intervals sum to `sum_us`.
 #[derive(Clone, Copy)]
 struct Period {
@@ -72,7 +79,7 @@ impl Freq {
 
 #[cfg(target_arch = "wasm32")]
 mod glue {
-    use super::{Freq, Period, RETRY_MS};
+    use super::{read_failed, Freq, Period, RETRY_MS};
 
     #[link(wasm_import_module = "crab")]
     extern "C" {
@@ -143,6 +150,11 @@ mod glue {
             let freq = &mut *core::ptr::addr_of_mut!(FREQ);
             let window = param_i(P_WINDOW).max(1) as u32;
             let count = count_read(N);
+            if read_failed(count, LAST) {
+                // `hz` and `count` keep their last values.
+                output_i(O_OK, 0);
+                return;
+            }
             if freq.tick(dt_ms.max(0) as u32, window) {
                 let dc = count.wrapping_sub(LAST) as u32;
                 LAST = count;
@@ -169,6 +181,17 @@ mod tests {
     fn close(f: &mut Freq, window: u32, dc: u32, p: Option<Period>) {
         assert!(f.tick(window, window));
         f.finish(window, dc, p);
+    }
+
+    #[test]
+    fn host_errors_are_not_counts() {
+        assert!(read_failed(-1, 5_000_000));
+        assert!(read_failed(-4, 0x7FFF_FFF0));
+        // Counting down through zero, or the first read after a clear.
+        assert!(!read_failed(-1, 0));
+        assert!(!read_failed(-3, 2));
+        assert!(!read_failed(-100, 5_000_000));
+        assert!(!read_failed(7, 5_000_000));
     }
 
     #[test]

@@ -3,8 +3,10 @@
 //! decodes the 40 bits.
 //! Interface v2 (`specs/no-f64`): integers everywhere, `f32` only for the `float` outputs. Build: `drivers\build.ps1 dht22`.
 
-#![no_std]
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "crab")]
 extern "C" {
     fn param_i(index: i32) -> i32;
@@ -12,6 +14,7 @@ extern "C" {
     fn output_f(index: i32, value: f32);
 }
 
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "bus")]
 extern "C" {
     fn pulse_read(pin: i32, start_us: i32, ptr: *mut u16, count: i32) -> i32;
@@ -55,11 +58,13 @@ fn decode(levels: &[u16]) -> Option<[u8; 5]> {
     (sum == data[4]).then_some(data)
 }
 
+#[cfg(target_arch = "wasm32")]
 #[no_mangle]
 pub extern "C" fn init() {
     unsafe { WAIT_MS = 0 };
 }
 
+#[cfg(target_arch = "wasm32")]
 #[no_mangle]
 pub extern "C" fn step(dt_ms: i32) {
     unsafe {
@@ -75,7 +80,7 @@ pub extern "C" fn step(dt_ms: i32) {
             lengths.as_mut_ptr(),
             LEVELS as i32,
         );
-        let Some(d) = decode(&lengths[..n.max(0) as usize]) else {
+        let Some(d) = decode(&lengths[..(n.max(0) as usize).min(LEVELS)]) else {
             output_i(O_OK, 0);
             return;
         };
@@ -93,7 +98,40 @@ pub extern "C" fn step(dt_ms: i32) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Levels of an answer: released line, 80/80 us, then low 50 us + high 27 or 70 us per bit.
+    fn answer(data: [u8; 5]) -> [u16; 85] {
+        let mut l = [0u16; 85];
+        (l[0], l[1], l[2]) = (30, 80, 80);
+        for i in 0..40 {
+            l[3 + 2 * i] = 50;
+            l[4 + 2 * i] = if data[i / 8] & (0x80 >> (i % 8)) != 0 { 70 } else { 27 };
+        }
+        l[83] = 50;
+        l
+    }
+
+    #[test]
+    fn decodes_good_answer() {
+        let d = [0x02, 0x92, 0x81, 0x0D, 0x02u8.wrapping_add(0x92).wrapping_add(0x81).wrapping_add(0x0D)];
+        assert_eq!(decode(&answer(d)), Some(d));
+    }
+
+    #[test]
+    fn rejects_bad_checksum_and_short_answer() {
+        let mut d = [0x02, 0x92, 0x01, 0x0D, 0];
+        assert_eq!(decode(&answer(d)), None);
+        d[4] = 0x02u8.wrapping_add(0x92).wrapping_add(1).wrapping_add(0x0D);
+        assert!(decode(&answer(d)[..60]).is_none());
+        assert!(decode(&[]).is_none());
+    }
 }

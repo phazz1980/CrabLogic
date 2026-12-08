@@ -24,8 +24,8 @@ mod serial {
     struct SerialTransport(Box<dyn serialport::SerialPort>);
 
     /// How long a write may stall (e.g. while the board reboots after the port opens).
-    /// After that the frame is dropped: the session repeats requests and reports a
-    /// silent board itself, so a stalled driver is not a lost link.
+    /// After that the write fails with `TimedOut` (never a silently cut frame);
+    /// the session reconnects.
     const WRITE_DEADLINE: Duration = Duration::from_millis(500);
 
     /// Windows USB-serial drivers report a timeout as ERROR_SEM_TIMEOUT (121).
@@ -51,7 +51,7 @@ mod serial {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(e) if is_timeout(&e) => {
                         if std::time::Instant::now() >= deadline {
-                            return Ok(());
+                            return Err(io::ErrorKind::TimedOut.into());
                         }
                     }
                     Err(e) => return Err(e),

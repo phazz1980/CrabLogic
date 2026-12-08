@@ -10,3 +10,7 @@ database_name = "crablogic-telemetry"
 database_id = "8e2287d8-c080-4113-88c3-a7f16ffe2cec"
 
 # DASH_TOKEN is a secret, never put it here: `wrangler secret put DASH_TOKEN`
+
+# Retention: see scheduled() in src/index.ts
+[triggers]
+crons = ["17 3 * * *"]

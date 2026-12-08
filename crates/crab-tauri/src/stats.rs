@@ -125,7 +125,12 @@ pub fn board(project: &crab_core::Project) {
     let b = &project.config.board;
     track(Event::Board {
         chip: b.fqbn.rsplit(':').next().unwrap_or("unknown").to_owned(),
-        board: b.model.clone().unwrap_or_else(|| "generic".to_owned()),
+        // Only built-in board ids leave the machine; user boards may carry private names.
+        board: match b.model.as_deref() {
+            None => "generic".to_owned(),
+            Some(m) if crab_core::pins::BOARD_MODELS.iter().any(|x| x.id == m) => m.to_owned(),
+            Some(_) => "custom".to_owned(),
+        },
         master_version: env!("CARGO_PKG_VERSION").to_owned(),
     });
 }
@@ -136,11 +141,18 @@ pub fn features(project: &crab_core::Project, debug: bool, ai: bool, sim: bool) 
     if !crab_telemetry::feature_due(&d, now_secs()) {
         return;
     }
+    // Built-in kinds only: user blocks may have private names. Without a library nothing is named.
+    let lib = crate::state::find_library()
+        .and_then(|d| crab_core::Library::load(d).ok())
+        .map(|(l, _)| l);
     let mut families: Vec<String> = project
         .logic
         .blocks
         .iter()
-        .map(|b| b.kind.clone())
+        .map(|b| match &lib {
+            Some(l) if l.is_builtin(&b.kind) => b.kind.clone(),
+            _ => "custom".to_owned(),
+        })
         .collect();
     families.sort();
     families.dedup();

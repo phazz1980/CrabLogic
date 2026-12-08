@@ -7,6 +7,13 @@
 /// The counter is opened again this often (ms) while it is not open.
 const RETRY_MS: i32 = 1000;
 
+/// A host error code (-5..=-1) came back instead of a count. A count is in-band, so a genuine
+/// value in that range is told apart by continuity: it follows a last value close to it.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn read_failed(value: i32, last: i32) -> bool {
+    (-5..=-1).contains(&value) && last.wrapping_sub(value).unsigned_abs() > 1_000_000
+}
+
 /// Counter number, or a negative error while it is not open; time since the last try.
 struct State {
     n: i32,
@@ -32,7 +39,7 @@ impl State {
 
 #[cfg(target_arch = "wasm32")]
 mod glue {
-    use super::State;
+    use super::{read_failed, State};
 
     #[link(wasm_import_module = "crab")]
     extern "C" {
@@ -58,6 +65,8 @@ mod glue {
     const O_OK: i32 = 1;
 
     static mut STATE: State = State::new();
+    /// The last count that was not an error.
+    static mut LAST: i32 = 0;
 
     unsafe fn open() -> i32 {
         let pin_b = if param_i(P_DIRECTION) != 0 {
@@ -73,6 +82,7 @@ mod glue {
         unsafe {
             let s = &mut *core::ptr::addr_of_mut!(STATE);
             *s = State::new();
+            LAST = 0;
             s.n = open();
         }
     }
@@ -93,7 +103,14 @@ mod glue {
             if input_i(I_RESET) != 0 {
                 count_clear(s.n);
             }
-            output_i(O_COUNT, count_read(s.n));
+            let count = count_read(s.n);
+            if read_failed(count, LAST) {
+                // `count` keeps its last value, as the docs promise.
+                output_i(O_OK, 0);
+                return;
+            }
+            LAST = count;
+            output_i(O_COUNT, count);
             output_i(O_OK, 1);
         }
     }
@@ -107,6 +124,17 @@ mod glue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_errors_are_not_counts() {
+        assert!(read_failed(-1, 5_000_000));
+        assert!(read_failed(-4, 0x7FFF_FFF0));
+        // Counting down through zero, or the first read after a clear.
+        assert!(!read_failed(-1, 0));
+        assert!(!read_failed(-3, 2));
+        assert!(!read_failed(-100, 5_000_000));
+        assert!(!read_failed(7, 5_000_000));
+    }
 
     #[test]
     fn retries_once_a_second() {

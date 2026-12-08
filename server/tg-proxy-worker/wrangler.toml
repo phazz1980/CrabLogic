@@ -2,3 +2,8 @@ name = "crablogic-tg-proxy"
 main = "index.js"
 compatibility_date = "2024-11-01"
 preview_urls = false
+
+# BOT_ID (the number before ':' in the bot token) is not secret, but it is required:
+# without it the proxy answers 403 to everything. Uncomment and fill in, or set it in the Cloudflare dashboard.
+# [vars]
+# BOT_ID = "<bot id>"

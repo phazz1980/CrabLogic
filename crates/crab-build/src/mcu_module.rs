@@ -53,6 +53,9 @@ pub enum ModuleUploadError {
 /// a module: the lists of modules to remove never include it.
 pub const PROJECT_AREA: &str = "_project";
 /// Longest copy of the project the master takes.
+/// Longest board line accepted (the longest legit one is a `proj` piece in hex).
+const MAX_LINE: usize = 64 * 1024;
+
 pub const MAX_PROJECT_COPY: usize = 128 * 1024;
 
 /// What the master reported about a stored module.
@@ -221,12 +224,15 @@ fn put_image<P: Read + Write>(
 ) -> Result<ModuleUploaded, ModuleUploadError> {
     // The board may have printed boot messages or answers to earlier commands.
     drain(port)?;
+    // One overall limit however many log lines the board prints; generous per byte for slow links.
+    let deadline = Instant::now() + ANSWER_TIMEOUT + Duration::from_millis(image.len() as u64);
     let header = format!("put {name} {} {:08x} {tail}\n", image.len(), crc32(image));
     port.write_all(header.as_bytes())?;
     port.flush()?;
     // `None` for a master that takes the module at once.
     let chunk = loop {
         let line = read_line(port)?;
+        check_deadline(deadline)?;
         if line == "ready" {
             break None;
         }
@@ -254,6 +260,7 @@ fn put_image<P: Read + Write>(
                 sent += piece.len();
                 loop {
                     let line = read_line(port)?;
+                    check_deadline(deadline)?;
                     if let Some(at) = line.strip_prefix("ack ") {
                         if at.trim().parse::<usize>().ok() != Some(sent) {
                             return Err(ModuleUploadError::Rejected(format!(
@@ -281,6 +288,7 @@ fn put_image<P: Read + Write>(
     let mut swap_us = None;
     loop {
         let line = read_line(port)?;
+        check_deadline(deadline)?;
         if let Some(value) = line.strip_prefix("swap_us=") {
             swap_us = value.trim().parse().ok();
         } else if line == "ok" {
@@ -299,8 +307,10 @@ pub fn read_project_copy<P: Read + Write>(port: &mut P) -> Result<Vec<u8>, Modul
     port.write_all(b"proj info\n")?;
     port.flush()?;
     let mut info = None;
+    let info_deadline = Instant::now() + ANSWER_TIMEOUT;
     loop {
         let line = read_line(port)?;
+        check_deadline(info_deadline)?;
         if line == "ok" {
             break;
         }
@@ -318,12 +328,15 @@ pub fn read_project_copy<P: Read + Write>(port: &mut P) -> Result<Vec<u8>, Modul
         None => return Err(ModuleUploadError::NoProjectCopy),
     };
     let mut copy = Vec::with_capacity(len);
+    // Each piece is a short exchange; the whole read is bounded by the size.
+    let deadline = Instant::now() + ANSWER_TIMEOUT + Duration::from_millis(len as u64);
     while copy.len() < len {
         port.write_all(format!("proj read {}\n", copy.len()).as_bytes())?;
         port.flush()?;
         let mut piece = None;
         loop {
             let line = read_line(port)?;
+            check_deadline(deadline)?;
             if line == "ok" {
                 break;
             }
@@ -365,6 +378,9 @@ fn parse_proj_info(line: &str) -> Result<Option<(usize, u32)>, String> {
         }
     }
     match (len, crc) {
+        (Some(len), Some(_)) if len > MAX_PROJECT_COPY => Err(format!(
+            "копия проекта на плате слишком велика: {len} байт, больше {MAX_PROJECT_COPY}"
+        )),
         (Some(len), Some(crc)) => Ok(Some((len, crc))),
         _ => Err(bad()),
     }
@@ -644,6 +660,14 @@ fn drain<P: Read>(port: &mut P) -> Result<(), ModuleUploadError> {
     Ok(())
 }
 
+fn check_deadline(deadline: Instant) -> Result<(), ModuleUploadError> {
+    if Instant::now() > deadline {
+        Err(ModuleUploadError::Timeout)
+    } else {
+        Ok(())
+    }
+}
+
 fn is_timeout(e: &io::Error) -> bool {
     matches!(
         e.kind(),
@@ -665,6 +689,11 @@ fn read_line_within<P: Read>(port: &mut P, limit: Duration) -> Result<String, Mo
             Ok(0) => return Err(ModuleUploadError::Timeout),
             Ok(_) if byte[0] == b'\n' => {
                 return Ok(String::from_utf8_lossy(&line).trim().to_owned())
+            }
+            Ok(_) if line.len() >= MAX_LINE => {
+                return Err(ModuleUploadError::BadProjectCopy(
+                    "слишком длинный ответ платы".into(),
+                ))
             }
             Ok(_) => line.push(byte[0]),
             Err(e) if is_timeout(&e) => {}
@@ -845,6 +874,24 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn proj_info_rejects_huge_len() {
+        assert!(parse_proj_info("proj len=99999999999 crc=1").is_err());
+        assert!(parse_proj_info("proj len=10 crc=1").unwrap().is_some());
+    }
+
+    #[test]
+    fn read_line_caps_endless_line() {
+        struct Endless;
+        impl Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                buf[0] = b'a';
+                Ok(1)
+            }
+        }
+        assert!(read_line(&mut Endless).is_err());
     }
 
     #[test]

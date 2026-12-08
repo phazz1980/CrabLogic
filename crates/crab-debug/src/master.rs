@@ -259,6 +259,9 @@ fn run(
     }
 }
 
+/// Longest board line kept; longer ones are dropped.
+const MAX_LINE: usize = 4096;
+
 /// Polls the board until asked to stop (`true`) or until it stops answering (`false`).
 fn serve(
     table: &DebugTable,
@@ -271,6 +274,8 @@ fn serve(
 ) -> io::Result<bool> {
     let mut buf = [0u8; 1024];
     let mut line = Vec::new();
+    // The current line passed MAX_LINE: it is dropped at its newline.
+    let mut overlong = false;
     // Modules asked and not yet answered, oldest first.
     let mut asked: Vec<usize> = Vec::new();
     let mut last_rx = Instant::now();
@@ -326,7 +331,15 @@ fn serve(
         let mut changed = false;
         for &b in &buf[..n] {
             if b != b'\n' {
-                line.push(b);
+                if line.len() < MAX_LINE {
+                    line.push(b);
+                } else {
+                    overlong = true;
+                }
+                continue;
+            }
+            if std::mem::take(&mut overlong) {
+                line.clear();
                 continue;
             }
             let text = String::from_utf8_lossy(&line).trim().to_owned();

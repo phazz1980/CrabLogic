@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
@@ -252,6 +252,11 @@ pub fn ensure(
     }
 }
 
+/// Largest download accepted (the archives are ~20 MB).
+const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
+/// How long one `wamrc` run may take.
+const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Reads the body in pieces so progress is shown and cancel is honoured during ~20 MB.
 fn http_fetch(
     url: &str,
@@ -259,13 +264,19 @@ fn http_fetch(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Vec<u8>, WamrcError> {
     let bad = |e: &dyn std::fmt::Display| WamrcError::Download(e.to_string());
-    let response = ureq::get(url).call().map_err(|e| bad(&e))?;
+    let response = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .build()
+        .get(url)
+        .call()
+        .map_err(|e| bad(&e))?;
     let total: u64 = response
         .header("Content-Length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let mut reader = response.into_reader();
-    let mut data = Vec::with_capacity(total as usize);
+    let mut data = Vec::with_capacity(total.min(MAX_DOWNLOAD) as usize);
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -276,6 +287,9 @@ fn http_fetch(
             return Ok(data);
         }
         data.extend_from_slice(&buf[..n]);
+        if data.len() as u64 > MAX_DOWNLOAD {
+            return Err(bad(&"файл слишком большой"));
+        }
         progress(data.len() as u64, total);
     }
 }
@@ -311,8 +325,15 @@ fn install_into(
     let mut files: Vec<(usize, String)> = (0..zip.len())
         .filter_map(|i| {
             let f = zip.by_index(i).ok()?;
-            let name = f.name().rsplit('/').next().unwrap_or("").to_string();
-            (f.is_file() && !name.is_empty()).then_some((i, name))
+            let name = f
+                .name()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let safe = !name.is_empty() && name != ".." && name != "." && !name.contains(':');
+            (f.is_file() && safe && !f.name().split(['/', '\\']).any(|c| c == ".."))
+                .then_some((i, name))
         })
         .collect();
     if !files.iter().any(|(_, n)| n == EXE_NAME) {
@@ -378,9 +399,15 @@ pub fn compile(
     let key = cache_key(wasm, target);
     let aot = cache.join(format!("{key}.aot"));
 
-    let pid = std::process::id();
-    let wasm_path = cache.join(format!("{key}.{pid}.wasm"));
-    let out_path = cache.join(format!("{key}.{pid}.out"));
+    // Unique per call: threads of one process compile the same module at once.
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tag = format!(
+        "{}.{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let wasm_path = cache.join(format!("{key}.{tag}.wasm"));
+    let out_path = cache.join(format!("{key}.{tag}.out"));
     std::fs::write(&wasm_path, wasm).map_err(io_err(&wasm_path))?;
     let result = run_wamrc(wamrc, target, &wasm_path, &out_path);
     let _ = std::fs::remove_file(&wasm_path);
@@ -391,7 +418,7 @@ pub fn compile(
             crate::aot_xtensa::prelink(&image).map_err(|e| WamrcError::Failed(e.to_string()))?;
     }
 
-    let part = cache.join(format!("{key}.aot.part"));
+    let part = cache.join(format!("{key}.{tag}.aot.part"));
     std::fs::write(&part, &image).map_err(io_err(&part))?;
     std::fs::rename(&part, &aot).map_err(io_err(&aot))?;
     Ok(image)
@@ -414,16 +441,52 @@ fn run_wamrc(
         // No console window flashing up from the GUI editor.
         cmd.creation_flags(0x0800_0000);
     }
-    let output = cmd.output().map_err(|source| WamrcError::Spawn {
+    let spawn_err = |source| WamrcError::Spawn {
         path: wamrc.to_path_buf(),
         source,
-    })?;
-    if !output.status.success() {
-        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-        text.push_str(&String::from_utf8_lossy(&output.stderr));
+    };
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(spawn_err)?;
+    // Drain the pipes on threads so a chatty compiler cannot block while we poll.
+    fn drain<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.by_ref().take(1 << 20).read_to_end(&mut v);
+                let _ = std::io::copy(&mut r, &mut std::io::sink());
+            }
+            v
+        })
+    }
+    let out_t = drain(child.stdout.take());
+    let err_t = drain(child.stderr.take());
+    let deadline = std::time::Instant::now() + RUN_LIMIT;
+    let status = loop {
+        match child.try_wait().map_err(spawn_err)? {
+            Some(status) => break status,
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(WamrcError::Failed(format!(
+                    "wamrc не завершился за {} с и был остановлен",
+                    RUN_LIMIT.as_secs()
+                )));
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
+    if !status.success() {
+        let mut text = String::from_utf8_lossy(&stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&stderr));
         let text = text.trim();
         return Err(WamrcError::Failed(if text.is_empty() {
-            format!("код выхода {}", output.status)
+            format!("код выхода {status}")
         } else {
             text.to_string()
         }));

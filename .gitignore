@@ -36,3 +36,7 @@ node_modules/
 /scripts/telegram-bot/.env
 /scripts/telegram-bot/.worker.env
 /scripts/telegram-bot/messages.db
+
+# Python cache and local UI build output
+__pycache__/
+/ui/dist-artifact/

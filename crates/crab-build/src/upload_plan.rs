@@ -18,10 +18,15 @@ pub const MASTER_PERIOD_MS: u32 = 10;
 const SECTOR: usize = 4096;
 /// Header the master writes before every image.
 const AREA_HEADER: usize = 256;
+/// Largest `crabmod` the answer of a board may claim (flash of any supported chip is smaller).
+const MAX_CAPACITY: usize = 1 << 30;
 
 /// Bytes an image of `len` bytes occupies in `crabmod` (whole sectors, with the header).
 pub fn area_bytes(len: usize) -> usize {
-    (AREA_HEADER + len).div_ceil(SECTOR) * SECTOR
+    AREA_HEADER
+        .saturating_add(len)
+        .div_ceil(SECTOR)
+        .saturating_mul(SECTOR)
 }
 
 /// What the master reports about its `crabmod` partition (answer to `info`).
@@ -55,7 +60,11 @@ impl CrabmodSpace {
             if let Some(rest) = line.strip_prefix("crabmod=") {
                 let head = rest.split_whitespace().next()?;
                 let (free, capacity) = head.split_once('/')?;
-                space = Some((free.parse().ok()?, capacity.parse().ok()?));
+                let (free, capacity): (usize, usize) = (free.parse().ok()?, capacity.parse().ok()?);
+                if capacity > MAX_CAPACITY || free > capacity {
+                    return None;
+                }
+                space = Some((free, capacity));
                 continue;
             }
             let mut words = line.split_whitespace();
@@ -70,6 +79,10 @@ impl CrabmodSpace {
                     .and_then(|v| v.parse::<usize>().ok())
             };
             if let (Some(at), Some(len)) = (field("at="), field("len=")) {
+                // Capacity may come later in the answer: bound by the absolute limit here.
+                if at > MAX_CAPACITY || len > MAX_CAPACITY {
+                    return None;
+                }
                 areas.push(StoredArea {
                     name: name.to_owned(),
                     at,
@@ -237,6 +250,10 @@ pub fn replacement_plan(
     Ok(result)
 }
 
+/// Overall wait for the whole `info` answer, and the most lines it may have.
+const READ_SPACE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+const MAX_INFO_LINES: usize = 1000;
+
 /// Asks the master for `info` and reads its answer up to `end`.
 pub fn read_crabmod_space<P: Read + Write>(
     port: &mut P,
@@ -244,8 +261,12 @@ pub fn read_crabmod_space<P: Read + Write>(
     port.write_all(b"info\n")?;
     port.flush()?;
     let mut lines = Vec::new();
+    let deadline = std::time::Instant::now() + READ_SPACE_LIMIT;
     loop {
         let line = read_line(port)?;
+        if std::time::Instant::now() > deadline || lines.len() > MAX_INFO_LINES {
+            return Err(ModuleUploadError::Timeout);
+        }
         if line == "end" {
             break;
         }
@@ -804,6 +825,14 @@ mod tests {
         prefill(&dir.0, &w, 9000);
         let r = preview(&memo("aot,rv32imc", free), &m, &dir.0).unwrap();
         assert_eq!(r.len(), 1);
+    }
+
+    #[test]
+    fn parse_rejects_huge_len() {
+        let lines = ["crabmod=100/4096", "m at=0 len=99999999999999999 gen=1"];
+        assert!(CrabmodSpace::parse(lines).is_none());
+        assert!(CrabmodSpace::parse(["crabmod=1/99999999999999999"]).is_none());
+        assert_eq!(area_bytes(usize::MAX), usize::MAX);
     }
 
     #[test]

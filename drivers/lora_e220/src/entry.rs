@@ -47,6 +47,7 @@ const P_REPLY: i32 = 13;
 const P_RETRIES: i32 = 14;
 const P_OFFLINE: i32 = 15;
 const P_HOLD: i32 = 16;
+const P_FAILSAFE: i32 = 17;
 
 // Own outputs: ready, rssi, bad; the extra output cells come after them. No own inputs.
 const OUT_READY: i32 = 0;
@@ -124,6 +125,8 @@ struct Core {
     now: u32,
     /// Centre: the answers of an offline slave stay as they were (otherwise they read zero).
     hold: bool,
+    /// Slave: the commands of a silent centre stay as they were (otherwise they read zero).
+    keep_commands: bool,
 }
 
 static mut CFG: [u8; CFG_CAP] = [0; CFG_CAP];
@@ -152,6 +155,7 @@ fn power_of(v: i32) -> Power {
 #[no_mangle]
 pub extern "C" fn init() {
     unsafe {
+        CORE = None;
         let ptr = core::ptr::addr_of_mut!(CFG).cast::<u8>();
         let n = config(ptr, CFG_CAP as i32);
         if n <= 0 || n as usize > CFG_CAP {
@@ -189,13 +193,15 @@ pub extern "C" fn init() {
             at: 0,
             len: 0,
         };
-        uart_open(hal.port, param_i(P_TX), param_i(P_RX), BAUD);
-        gpio_mode(hal.m0, 1);
-        if hal.m1 >= 0 {
-            gpio_mode(hal.m1, 1);
+        // Any failure leaves CORE empty: `step` then reports `ready = 0`.
+        if hal.m0 < 0 || uart_open(hal.port, param_i(P_TX), param_i(P_RX), BAUD) < 0 {
+            return;
         }
-        if hal.aux >= 0 {
-            gpio_mode(hal.aux, 2);
+        if gpio_mode(hal.m0, 1) < 0
+            || (hal.m1 >= 0 && gpio_mode(hal.m1, 1) < 0)
+            || (hal.aux >= 0 && gpio_mode(hal.aux, 2) < 0)
+        {
+            return;
         }
         let offline = param_i(P_OFFLINE).max(1000) as u32;
         let role = if centre {
@@ -220,6 +226,7 @@ pub extern "C" fn init() {
             role,
             now: 0,
             hold: param_i(P_HOLD) == 1,
+            keep_commands: param_i(P_FAILSAFE) == 1,
         });
     }
 }
@@ -264,6 +271,12 @@ fn rssi_dbm(byte: u8) -> i32 {
 #[no_mangle]
 pub extern "C" fn step(dt_ms: i32) {
     let Some(core) = (unsafe { &mut *core::ptr::addr_of_mut!(CORE) }) else {
+        // Not initialised (bad settings, no module): never look ready.
+        unsafe {
+            output_i(OUT_READY, 0);
+            output_i(OUT_RSSI, 0);
+            output_i(OUT_BAD, 0);
+        }
         return;
     };
     core.now = core.now.wrapping_add(dt_ms.max(0) as u32);
@@ -310,10 +323,13 @@ pub extern "C" fn step(dt_ms: i32) {
                 bad = bad
                     .wrapping_add(slave.stats.bad_crc)
                     .wrapping_add(slave.stats.bad_frame);
-                // The last commands stay while the centre is silent; `linked` says so.
-                write_cells(at_out, p.rx.types(), &slave.rx);
+                // A silent centre zeroes the commands (failsafe), unless the block keeps them.
+                let linked = ready && slave.linked(now);
+                let zero = [0u32; MAX_VALUES];
+                let show = linked || core.keep_commands;
+                write_cells(at_out, p.rx.types(), if show { &slave.rx } else { &zero });
                 at_out += p.rx.len() as i32;
-                unsafe { output_i(at_out, i32::from(ready && slave.linked(now))) };
+                unsafe { output_i(at_out, i32::from(linked)) };
             }
         }
     }

@@ -1616,6 +1616,7 @@ dependencies = [
 name = "crab-telemetry"
 version = "2.7.3"
 dependencies = [
+ "crab-core",
  "serde",
  "serde_json",
  "toml 0.8.23",

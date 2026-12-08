@@ -83,6 +83,11 @@ fn matches_block(kind: DisplayKind) -> bool {
 pub extern "C" fn init() {
     unsafe {
         ADDR = param_i(P_ADDRESS);
+        let drv = &mut *core::ptr::addr_of_mut!(DRV);
+        // Idle until everything is in place: `step` then writes `ok = 0` (no config, no bus).
+        drv.init(&[], OWN_IN, OWN_OUT);
+        // Not checked: a bus that failed to open fails every write, and the driver then reports
+        // `ok = 0` itself (`Sent::Failed`); the simulator has no I2C and answers < 0 here.
         i2c_open(param_i(P_SDA), param_i(P_SCL), I2C_HZ);
         let cfg = core::ptr::addr_of_mut!(CFG).cast::<u8>();
         let n = config(cfg, CFG_CAP as i32);
@@ -90,7 +95,6 @@ pub extern "C" fn init() {
             return;
         }
         let blob: &'static [u8] = core::slice::from_raw_parts(cfg, n as usize);
-        let drv = &mut *core::ptr::addr_of_mut!(DRV);
         if drv.init(blob, OWN_IN, OWN_OUT) && !matches_block(blob_kind(blob)) {
             // Wrong block type for this display: stay idle (`ok` stays false).
             drv.init(&[], OWN_IN, OWN_OUT);

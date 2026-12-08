@@ -108,6 +108,7 @@ async function stats(env: Env): Promise<Stats> {
 
 async function dashboard(req: Request, env: Env): Promise<Response> {
   const bearer = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+  // The query token keeps the dashboard openable from a browser bookmark (one owner).
   const given = new URL(req.url).searchParams.get("token") ?? bearer;
   if (!env.DASH_TOKEN || !safeEqual(given, env.DASH_TOKEN)) return new Response("forbidden", { status: 403 });
   return new Response(renderDashboard(await stats(env)), {
@@ -116,6 +117,14 @@ async function dashboard(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
+  // Daily retention: events older than 90 days, installs not seen for 180 days.
+  async scheduled(_c: ScheduledController, env: Env): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM events WHERE ts<?1").bind(now - 90 * 86400),
+      env.DB.prepare("DELETE FROM installs WHERE last_seen<?1").bind(now - 180 * 86400),
+    ]);
+  },
   async fetch(req: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(req.url);
     if (req.method === "POST" && pathname === "/v1/events") return postEvents(req, env);

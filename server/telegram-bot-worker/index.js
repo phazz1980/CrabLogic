@@ -169,7 +169,7 @@ async function replyHtml(env, chatId, blocks, replyToId = null) {
 }
 
 async function announce(env, item, newStatus, note) {
-  if (item.chat_id == null) return;
+  if (item.chat_id == null) return false;
   const head = (item.text || "").trim().split(/\r?\n/)[0].slice(0, 200);
   const isBug = item.kind === "bug";
   let msg =
@@ -188,7 +188,7 @@ async function announce(env, item, newStatus, note) {
   if (item.src_message_id) {
     payload.reply_parameters = { message_id: item.src_message_id, allow_sending_without_reply: true };
   }
-  await tgCall(env, "sendMessage", payload);
+  return tgCall(env, "sendMessage", payload);
 }
 
 async function setStatus(env, id, newStatus, note) {
@@ -204,7 +204,12 @@ async function setStatus(env, id, newStatus, note) {
   await env.DB.prepare("UPDATE items SET status=?, note=? WHERE id=?")
     .bind(newStatus, note, id)
     .run();
-  await announce(env, item, newStatus, note);
+  let announced = false;
+  try {
+    announced = await announce(env, item, newStatus, note);
+  } catch (e) {
+    console.error(`announce failed: ${e}`);
+  }
   const head = (item.text || "").trim().split(/\r?\n/)[0].slice(0, 200);
   const isBug = item.kind === "bug";
   let message =
@@ -216,7 +221,7 @@ async function setStatus(env, id, newStatus, note) {
         ? `✅ Баг #${id} исправлен: ${head}`
         : `✨ Пожелание #${id} реализовано: ${head}`;
   if (note) message += `\nОтчёт: ${note}`;
-  return { outcome: "ok", message };
+  return { outcome: "ok", message, announced };
 }
 
 function formatAuthor(user) {
@@ -246,7 +251,8 @@ async function handleUpdate(env, update) {
   const admins = parseIdSet(env.ADMIN_USER_IDS);
   const chatId = m.chat.id;
   const userId = m.from ? m.from.id : null;
-  const chatOk = allowedChats.size === 0 || allowedChats.has(chatId);
+  // Fail closed: an empty ALLOWED_CHAT_IDS allows no chat.
+  const chatOk = allowedChats.has(chatId);
   const staffOk = chatOk || (m.chat.type === "private" && userId !== null && admins.has(userId));
 
   const cmdMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/);
@@ -293,10 +299,15 @@ async function handleUpdate(env, update) {
       const now = Math.floor(Date.now() / 1000);
       const author = formatAuthor(m.from);
       const res = await env.DB.prepare(
-        "INSERT INTO items (kind, text, author, chat_id, src_message_id, ts, source) VALUES (?,?,?,?,?,?,?)"
+        "INSERT OR IGNORE INTO items (kind, text, author, chat_id, src_message_id, ts, source) VALUES (?,?,?,?,?,?,?)"
       )
         .bind(cmd, text, author, chatId, src, now, "user")
         .run();
+      // The unique index (kind, chat_id, src_message_id) catches concurrent duplicates.
+      if (!res.meta.changes) {
+        await replyText(env, chatId, "Такая запись уже есть.", m.message_id);
+        return;
+      }
       const id = res.meta.last_row_id;
       await replyText(
         env,
@@ -330,7 +341,11 @@ async function handleUpdate(env, update) {
 
     if (cmd === "work" || cmd === "done") {
       if (!staffOk) return;
-      if (admins.size > 0 && (userId === null || !admins.has(userId))) {
+      if (admins.size === 0) {
+        await replyText(env, chatId, "Администраторы бота не настроены, команда отключена.", m.message_id);
+        return;
+      }
+      if (userId === null || !admins.has(userId)) {
         await replyText(env, chatId, "Команда доступна только администраторам бота.", m.message_id);
         return;
       }
@@ -436,7 +451,7 @@ export default {
       const hours = Number((url.searchParams.get("hours") || "24").replace(",", "."));
       const chatRaw = url.searchParams.get("chat");
       const chatId = chatRaw ? Number(chatRaw) : null;
-      if (!Number.isFinite(hours) || (chatRaw && !Number.isInteger(chatId))) {
+      if (!Number.isFinite(hours) || hours <= 0 || hours > 24 * 31 || (chatRaw && !Number.isInteger(chatId))) {
         return jsonResp({ error: "invalid query parameters" }, 400);
       }
       const sinceTs = Math.floor(Date.now() / 1000 - hours * 3600);
@@ -446,9 +461,9 @@ export default {
         q += " AND chat_id = ?";
         binds.push(chatId);
       }
-      q += " ORDER BY ts";
+      q += " ORDER BY ts DESC LIMIT 2000";
       const { results } = await env.DB.prepare(q).bind(...binds).all();
-      const rows = results || [];
+      const rows = (results || []).reverse();
       let text = rows
         .map((r) => {
           const prefix = chatId === null ? `[${r.chat_title}] ` : "";
@@ -489,7 +504,7 @@ export default {
       if (res.outcome === "missing") return jsonResp({ error: "item not found" }, 404);
       if (res.outcome === "conflict")
         return jsonResp({ error: "item already at or past this status" }, 409);
-      return jsonResp({ ok: true, id, status, message: res.message });
+      return jsonResp({ ok: true, id, status, message: res.message, announced: res.announced });
     }
 
     return jsonResp({ error: "not found" }, 404);

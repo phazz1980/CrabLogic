@@ -23,3 +23,5 @@ CREATE TABLE IF NOT EXISTS items (
   note TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'user'
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_items_src ON items(kind, chat_id, src_message_id);

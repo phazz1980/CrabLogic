@@ -792,6 +792,27 @@ impl BlockDef {
                     ));
                 }
             }
+            if let (Some(min), Some(max)) = (p.min, p.max) {
+                if min > max {
+                    return Err(format!(
+                        "у параметра «{}» минимум {min} больше максимума {max}",
+                        p.name
+                    ));
+                }
+            }
+            let number = match &p.default {
+                Some(ParamValue::Int(v)) => Some(*v as f64),
+                Some(ParamValue::Float(v)) => Some(*v),
+                _ => None,
+            };
+            if let Some(v) = number {
+                if p.min.is_some_and(|m| v < m) || p.max.is_some_and(|m| v > m) {
+                    return Err(format!(
+                        "значение по умолчанию параметра «{}» выходит за min..max",
+                        p.name
+                    ));
+                }
+            }
             if let Some(c) = p.choices.iter().find(|c| !p.kind.accepts(&c.value)) {
                 return Err(format!(
                     "вариант «{}» параметра «{}» не подходит к его типу",
@@ -1553,6 +1574,21 @@ type = \"string\"",
             "{HEADER}[[param]]\nname = \"id\"\ntype = \"int\"\n"
         ));
         assert!(reserved.validate("x").is_err());
+    }
+
+    #[test]
+    fn validate_param_range() {
+        let p = |extra: &str| {
+            def(&format!(
+                "{HEADER}[[param]]\nname = \"n\"\ntype = \"int\"\n{extra}"
+            ))
+        };
+        assert_eq!(p("default = 5\nmin = 0\nmax = 10\n").validate("x"), Ok(()));
+        assert!(p("min = 10\nmax = 0\n").validate("x").is_err());
+        assert!(p("default = 11\nmin = 0\nmax = 10\n")
+            .validate("x")
+            .is_err());
+        assert!(p("default = -1\nmin = 0\n").validate("x").is_err());
     }
 
     #[test]

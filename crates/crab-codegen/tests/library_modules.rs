@@ -58,16 +58,7 @@ fn every_library_block_builds_a_module() {
                 && kind != "menu"
                 && !matches!(kind, "lora_e220" | "lora_point" | "lora_centre")
                 // A Modbus tag or device needs its master and owner: `modbus_tags_and_devices_build_modules`.
-                // The four old kinds are replaced by `modbus_tag` and have no code any more.
-                && !matches!(
-                    kind,
-                    "modbus_tag"
-                        | "modbus_device"
-                        | "modbus_master_read"
-                        | "modbus_master_write"
-                        | "modbus_read"
-                        | "modbus_write"
-                )
+                && !matches!(kind, "modbus_tag" | "modbus_device")
         })
         .collect();
     blocks.sort_by(|a, b| a.def.info.kind.cmp(&b.def.info.kind));

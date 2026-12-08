@@ -107,12 +107,18 @@ fn is_timeout(e: &io::Error) -> bool {
     )
 }
 
-/// Reads one non-empty line (without the line ending); read timeouts are retried for ~3 s.
+/// Longest board line accepted during login.
+const MAX_LINE: usize = 4096;
+
+/// Reads one non-empty line (without the line ending); gives up after ~3 s in total.
 fn read_line<P: Read>(port: &mut P) -> Result<String, LoginError> {
     let deadline = Instant::now() + LINE_WAIT;
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
     loop {
+        if Instant::now() >= deadline {
+            return Err(LoginError::Io("плата не ответила".into()));
+        }
         match port.read(&mut byte) {
             Ok(0) => return Err(LoginError::Io("плата закрыла соединение".into())),
             Ok(_) => match byte[0] {
@@ -123,13 +129,14 @@ fn read_line<P: Read>(port: &mut P) -> Result<String, LoginError> {
                     }
                     line.clear();
                 }
-                b => line.push(b),
-            },
-            Err(e) if is_timeout(&e) => {
-                if Instant::now() >= deadline {
-                    return Err(LoginError::Io("плата не ответила".into()));
+                b => {
+                    if line.len() >= MAX_LINE {
+                        return Err(LoginError::Io("слишком длинный ответ платы".into()));
+                    }
+                    line.push(b);
                 }
-            }
+            },
+            Err(e) if is_timeout(&e) => {}
             Err(e) => return Err(e.into()),
         }
     }
@@ -261,6 +268,19 @@ mod tests {
 
     const NONCE: [u8; 16] = *b"0123456789abcdef";
     const T: Duration = Duration::from_millis(50);
+
+    #[test]
+    fn read_line_caps_endless_line() {
+        struct Endless;
+        impl Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                buf[0] = b'a';
+                Ok(1)
+            }
+        }
+        let err = read_line(&mut Endless).unwrap_err();
+        assert!(err.to_string().contains("слишком длинный"));
+    }
 
     fn listener() -> (TcpListener, String) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();

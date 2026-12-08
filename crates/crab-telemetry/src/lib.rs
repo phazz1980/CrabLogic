@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const SCHEMA: u32 = 1;
 pub const QUEUE_MAX: usize = 50;
@@ -201,11 +202,20 @@ pub fn load_queue(dir: &Path) -> Vec<Event> {
 
 fn save_queue(dir: &Path, q: &[Event]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(
-        dir.join(QUEUE_FILE),
-        serde_json::to_string(q).map_err(std::io::Error::other)?,
+    crab_core::fsutil::write_atomic(
+        &dir.join(QUEUE_FILE),
+        serde_json::to_string(q)
+            .map_err(std::io::Error::other)?
+            .as_bytes(),
     )
 }
+
+/// Serializes read-modify-write of the queue file between threads.
+static QUEUE_LOCK: Mutex<()> = Mutex::new(());
+/// Held while a send is running; a second flush just leaves its events queued.
+static FLUSH_LOCK: Mutex<Option<Instant>> = Mutex::new(None);
+/// Minimum pause after a failed send.
+const RETRY_SECS: u64 = 600;
 
 /// Appends a sanitized event; the oldest ones are dropped beyond `QUEUE_MAX`.
 /// Does nothing unless consent is `Yes` (nothing is stored without consent either).
@@ -213,6 +223,7 @@ pub fn enqueue(dir: &Path, event: Event) {
     if load_settings(dir).consent != Consent::Yes {
         return;
     }
+    let _g = QUEUE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut q = load_queue(dir);
     q.push(event.sanitized());
     if q.len() > QUEUE_MAX {
@@ -224,6 +235,13 @@ pub fn enqueue(dir: &Path, event: Event) {
 /// Sends the queue with one POST (5 s timeout). No network call without consent.
 /// The queue is cleared on success and kept on failure. Returns true if something was sent.
 pub fn flush(dir: &Path, url: &str) -> bool {
+    // try_lock: another flush is sending right now, our events wait for the next one.
+    let Ok(mut last_fail) = FLUSH_LOCK.try_lock() else {
+        return false;
+    };
+    if last_fail.is_some_and(|t| t.elapsed() < Duration::from_secs(RETRY_SECS)) {
+        return false;
+    }
     let settings = load_settings(dir);
     if settings.consent != Consent::Yes || settings.install_id.is_empty() {
         return false;
@@ -241,7 +259,14 @@ pub fn flush(dir: &Path, url: &str) -> bool {
         .send_string(&payload(&settings, &q))
         .is_ok();
     if ok {
-        let _ = save_queue(dir, &[]);
+        *last_fail = None;
+        // Drop only what was sent; events enqueued during the send stay.
+        let _g = QUEUE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rest = load_queue(dir);
+        rest.drain(..q.len().min(rest.len()));
+        let _ = save_queue(dir, &rest);
+    } else {
+        *last_fail = Some(Instant::now());
     }
     ok
 }
@@ -342,9 +367,15 @@ mod tests {
         // failure keeps the queue (nothing listens on the port)
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1/events", l.local_addr().unwrap());
-        drop(l);
+        // accepts once and closes at once; the port stays ours until then
+        std::thread::spawn(move || {
+            let _ = l.accept();
+        });
         assert!(!flush(&dir, &url));
         assert_eq!(load_queue(&dir).len(), QUEUE_MAX);
+        // the retry pause after a failure blocks the next send until reset
+        assert!(!flush(&dir, &url));
+        *FLUSH_LOCK.lock().unwrap() = None;
 
         // success clears it
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -352,8 +383,28 @@ mod tests {
         let h = std::thread::spawn(move || {
             use std::io::{Read, Write};
             let (mut s, _) = l.accept().unwrap();
-            let mut buf = [0u8; 8192];
-            let _ = s.read(&mut buf);
+            // Read the whole request, or the unread body makes Windows reset the socket.
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            let (mut head, mut len) = (None, 0);
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+                if head.is_none() {
+                    if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let h = String::from_utf8_lossy(&req[..i]).to_lowercase();
+                        len = h
+                            .split("content-length:")
+                            .nth(1)
+                            .and_then(|v| v.lines().next()?.trim().parse().ok())
+                            .unwrap_or(0);
+                        head = Some(i + 4);
+                    }
+                }
+                if n == 0 || head.is_some_and(|h| req.len() >= h + len) {
+                    break;
+                }
+            }
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .unwrap();
         });
