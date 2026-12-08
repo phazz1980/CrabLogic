@@ -20,6 +20,25 @@ default = "Веб-текст"
 description = "Подпись виджета на странице"
 
 [[param]]
+name = "align"
+type = "int"
+label = "Выравнивание"
+default = 0
+description = "Где стоят подпись и значение в плитке"
+
+[[param.choice]]
+value = 0
+label = "Слева"
+
+[[param.choice]]
+value = 1
+label = "По центру"
+
+[[param.choice]]
+value = 2
+label = "Справа"
+
+[[param]]
 name = "col"
 show = "hidden"
 type = "int"

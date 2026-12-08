@@ -118,6 +118,42 @@ fn web_layout_follows_the_layers() {
     assert!(at("Шкала") < at("Управление"), "layer 5 is on top");
 }
 
+/// Alignment (`j`) and tiles (`tl`) go into the layout only when set, to keep it short.
+#[test]
+fn web_layout_carries_alignment_and_tiles() {
+    let lib = library();
+    let layout = |set: bool| {
+        let mut project = Project::load(repo("examples/web_wasm")).unwrap();
+        if set {
+            for (id, name, value) in [
+                ("shown", "align", crab_core::ParamValue::Int(2)),
+                ("page", "tiles", crab_core::ParamValue::Bool(true)),
+            ] {
+                let b = project
+                    .logic
+                    .blocks
+                    .iter_mut()
+                    .find(|b| b.id == id)
+                    .unwrap();
+                b.params.insert(name.into(), value);
+            }
+        }
+        let project = crab_codegen::prepare(&project, &lib);
+        let program = Program::build(&project, &lib).unwrap();
+        let wasm: Vec<u8> = program
+            .sheets()
+            .into_iter()
+            .flat_map(|s| program.wasm_module(s).unwrap().wasm)
+            .collect();
+        String::from_utf8_lossy(&wasm).into_owned()
+    };
+    let plain = layout(false);
+    assert!(!plain.contains("\"j\":") && !plain.contains("\"tl\":"));
+    let set = layout(true);
+    assert!(set.contains("\"j\":2}"), "the value is aligned right");
+    assert!(set.contains("\"tl\":1"), "tiles are on");
+}
+
 /// Colours go into page styles and SVG attributes: markup or `url()` in them is refused.
 #[test]
 fn web_colours_are_validated() {

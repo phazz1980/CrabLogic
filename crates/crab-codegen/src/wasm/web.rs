@@ -269,7 +269,13 @@ impl Emitter<'_, '_> {
         json_text(&mut layout, &self.text_param(ui, "pages"));
         layout.push_str("\",\"bg\":\"");
         json_text(&mut layout, &self.web_colour(ui, "bg")?);
-        layout.push_str(&format!("\",\"y\":{},\"i\":[", system as u8));
+        // Tiles under the widgets are off by default: the page shows them on its background.
+        let tiles = if self.web_num(ui, "tiles") != 0.0 {
+            ",\"tl\":1"
+        } else {
+            ""
+        };
+        layout.push_str(&format!("\",\"y\":{}{tiles},\"i\":[", system as u8));
         let mut table = Vec::new();
         let mut texts: Vec<(usize, String)> = Vec::new();
         let widgets: Vec<&Instance> = self.web_widgets();
@@ -297,7 +303,13 @@ impl Emitter<'_, '_> {
             json_text(&mut layout, &self.web_colour(inst, "color")?);
             layout.push_str("\",\"q\":\"");
             json_text(&mut layout, &self.web_colour(inst, "back")?);
-            layout.push_str("\"}");
+            layout.push('"');
+            // Text alignment of values and labels: 1 centre, 2 right; left is left out.
+            let align = self.web_num(inst, "align") as i32;
+            if (1..=2).contains(&align) {
+                layout.push_str(&format!(",\"j\":{align}"));
+            }
+            layout.push('}');
             table.extend_from_slice(&[w.table_kind, w.rw as u8, w.dec, w.points]);
             for x in [w.lo, w.hi, w.init] {
                 table.extend_from_slice(&(x as f32).to_le_bytes());

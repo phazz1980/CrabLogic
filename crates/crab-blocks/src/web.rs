@@ -26,6 +26,9 @@ h1{font-size:18px;margin:0 0 10px}
 .w small{opacity:.7;font-size:12px}
 .w b{font-size:22px;font-weight:600}
 .w.p{padding:0}
+.nt .w{background:none}
+.sh{justify-content:space-between}.sh b{font-size:17px}
+.w input[type=range]{width:100%;margin:4px 0 0}
 .w.cht{justify-content:flex-start}
 .cv{flex:1;min-height:0;position:relative}
 .cv canvas{position:absolute;left:0;top:0;width:100%;height:100%}
@@ -84,6 +87,7 @@ function mk(d,i){
  var w=h('div','w'),k=d.k,u=d.u?' '+d.u:'',dn=false;w.setAttribute('data-i',i);
  w.style.gridColumn=d.c+' / span '+d.w;w.style.gridRow=d.r+' / span '+d.h;
  if(d.q)w.style.background=d.q;
+ if(d.j){w.style.alignItems=d.j==1?'center':'flex-end';w.style.textAlign=d.j==1?'center':'right'}
  if(d.o){w.style.setProperty('--a',d.o);if(k!='button'&&k!='switch')w.style.setProperty('--g',d.o)}
  if(k=='shape'){
   var s=h('div'),t=Math.max(1,d.b||2),c=d.o||'currentColor',m=d.a;if(m!=10){w.style.background='none';w.style.padding='0'}
@@ -112,7 +116,7 @@ function mk(d,i){
   return[w,function(v){b.classList.toggle('on',v!=0)}]}
  if(k=='slider'){
   var s=h('input'),o=h('b','','');s.type='range';s.min=d.a;s.max=d.b;s.step=d.s;
-  w.appendChild(h('small','',d.l));w.appendChild(o);w.appendChild(s);
+  var r=h('div','r sh');r.appendChild(h('small','',d.l));r.appendChild(o);w.appendChild(r);w.appendChild(s);
   s.oninput=function(){o.textContent=s.value+u;S(i,s.value)};
   return[w,function(v){if(document.activeElement!=s){s.value=v;o.textContent=(+v)+u}}]}
  if(k=='textin'){
@@ -217,7 +221,7 @@ function lg(bad){
  p.onkeydown=function(e){if(e.key=='Enter')o.onclick()};
  b.appendChild(p);b.appendChild(o);if(bad)b.appendChild(h('div','','Неверный пароль'));M.appendChild(b);p.focus()}
 F('/ui/layout').then(function(r){if(r.status==403){lg(K!='');throw 0}return r.json()}).then(function(d){
- T.textContent=d.t;document.title=d.t;if(d.bg)document.body.style.background=d.bg;
+ T.textContent=d.t;document.title=d.t;if(d.bg)document.body.style.background=d.bg;if(!d.tl)GS.className='nt';
  var nm=d.p.split(';');
  function tab(s,g,ic){g.hidden=true;GS.appendChild(g);P.push(g);var j=P.length-1;
   var a=h('a');a.href='#'+(j+1);a.title=s;a.appendChild(h('i','',ic||s.charAt(0).toUpperCase()));a.appendChild(h('span','',s));
