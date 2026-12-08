@@ -16,6 +16,8 @@ export interface BlockNodeData extends Record<string, unknown> {
   refs?: SheetRef[];
 }
 
+const pageMark = (page: string) => (page === "web" ? "веб" : "экран");
+
 /**
  * Marks of links to other sheets at one port: «→ 2» at an output, «1 →» at an input. A click opens
  * the other sheet with the block at the other end selected. A link to a widget of the web page or
@@ -91,7 +93,7 @@ function SheetRefMarks({
             if (!r.page) goTo(r.block);
           }}
         >
-          {r.page ? (r.caption ?? r.block) : refLabel(r)}
+          {r.page ? `${pageMark(r.page)} · ${r.caption ?? r.block}` : refLabel(r)}
         </button>
       ))}
     </div>
@@ -333,7 +335,10 @@ export function BlockNode({ data, selected }: NodeProps<BlockFlowNode>) {
         className="pointer-events-none absolute right-0 bottom-full left-0 truncate pb-0.5 text-[10px] leading-none text-(--md-on-surface-variant)"
         title={block.id}
       >
-        {block.title || block.id}
+        {/* A widget card names its page; its caption is already inside a one-value card. */}
+        {block.page
+          ? pageMark(block.page) + (isBox ? ` · ${block.title || block.id}` : "")
+          : block.title || block.id}
       </div>
 
       {isBox ? <BoxBody block={block} selected={selected} /> : <TagBody block={block} selected={selected} />}
