@@ -563,11 +563,8 @@ fn cascade_ids(logic: &Logic, id: &str) -> Vec<String> {
     let Some(block) = logic.block(id) else {
         return vec![id.to_owned()];
     };
+    // A display's menus and screen widgets go with it in `Project::remove_block`.
     let mut ids = vec![id.to_owned()];
-    if DISPLAYS.iter().any(|(k, _)| *k == block.kind) {
-        ids.extend(menus_of(logic, id));
-        return ids;
-    }
     let owners: Vec<String> = if is_master(&block.kind) {
         let devices: Vec<String> = logic
             .modbus_devices(id)

@@ -416,18 +416,35 @@ impl Emitter<'_, '_> {
 
     /// A linked input `in` of a control is written into the widget every scan, so the page
     /// shows it and the output repeats it.
-    fn web_hold(&mut self, inst: &Instance, idx: i32) {
+    /// Writes the linked input `in` into the widget. With `on_change` only when the input
+    /// differs from the last step (and on the first step), so a value set on the page stays
+    /// until the input changes; otherwise every step, and the input always wins.
+    fn web_hold(&mut self, inst: &Instance, idx: i32, on_change: bool) {
         // An unlinked optional input reads zero: it must not hold the control.
         let held = inst.inputs.get("in").is_some_and(|i| {
             !matches!(i.source, crate::program::Source::Default(_))
                 || inst.block.consts.contains_key("in")
         });
-        if held {
-            let x = self.tmp_f();
-            self.input_as(inst, 0, Ty::F);
-            self.op(I::LocalSet(x));
-            self.net_call4(19, [A::C(idx), A::F(x), A::C(0), A::C(0)]);
-            self.op(I::Drop);
+        if !held {
+            return;
+        }
+        let x = self.tmp_f();
+        self.input_as(inst, 0, Ty::F);
+        self.op(I::LocalSet(x));
+        if on_change {
+            // NaN at start: differs from any value, so the first step writes.
+            let last = self.global(Ty::F, &ParamValue::Float(f64::NAN));
+            self.op(I::LocalGet(x));
+            self.op(I::GlobalGet(last));
+            self.op(I::F32Ne);
+            self.op(I::If(BlockType::Empty));
+            self.op(I::LocalGet(x));
+            self.op(I::GlobalSet(last));
+        }
+        self.net_call4(19, [A::C(idx), A::F(x), A::C(0), A::C(0)]);
+        self.op(I::Drop);
+        if on_change {
+            self.op(I::End);
         }
     }
 
@@ -493,7 +510,7 @@ impl Emitter<'_, '_> {
                 self.op(I::Drop);
             }
             "web_button" | "web_switch" => {
-                self.web_hold(inst, idx);
+                self.web_hold(inst, idx, false);
                 self.net_call4(21, [A::C(idx), A::C(0), A::C(0), A::C(0)]);
                 self.op(I::F32ReinterpretI32);
                 self.c_f(0.0);
@@ -501,7 +518,7 @@ impl Emitter<'_, '_> {
                 self.set_named(inst, "out", Ty::I);
             }
             "web_slider" | "web_input" => {
-                self.web_hold(inst, idx);
+                self.web_hold(inst, idx, true);
                 let x = self.tmp_f();
                 self.net_call4(21, [A::C(idx), A::C(0), A::C(0), A::C(0)]);
                 self.op(I::F32ReinterpretI32);

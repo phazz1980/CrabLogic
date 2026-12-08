@@ -276,6 +276,14 @@ from = "sw.out"
 to = "held.in"
 
 [[block]]
+id = "lvl"
+type = "web_slider"
+
+[[link]]
+from = "sl.out"
+to = "lvl.in"
+
+[[block]]
 id = "pub"
 type = "mqtt_publish"
 
@@ -306,6 +314,18 @@ to = "pub.value"
     assert!(
         on(&s, "held", "out"),
         "the page cannot change a held switch"
+    );
+    assert_eq!(
+        s.output("lvl", "out"),
+        Some(40.0),
+        "a linked slider shows its input"
+    );
+    assert!(s.set_output("lvl", "out", 70.0));
+    s.step(10).unwrap();
+    assert_eq!(
+        s.output("lvl", "out"),
+        Some(70.0),
+        "the page value stays while the input does not change"
     );
     assert!(on(&s, "pub", "sent"), "first value is published");
     s.step(10).unwrap();

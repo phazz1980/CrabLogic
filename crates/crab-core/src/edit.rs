@@ -518,12 +518,44 @@ impl Project {
         Ok(())
     }
 
-    /// Removes a block with its links and position.
+    /// Removes a block with its links and position. A display goes whole: its screen
+    /// widgets and menus (with their items) go with it, so a new display that gets the
+    /// same id does not pick them up.
     pub fn remove_block(&mut self, id: &str) -> Result<(), EditError> {
         let index = self.block_index(id)?;
         if self.hand_tag_to_copy(id) {
             return Ok(());
         }
+        let owned = self.owned_blocks(id);
+        self.remove_one(index, id)?;
+        for child in owned {
+            if self.logic.block(&child).is_some() {
+                self.remove_block(&child)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Blocks that name `id` as their display (screen widgets, menus) or menu (menu items).
+    fn owned_blocks(&self, id: &str) -> Vec<String> {
+        let Some(block) = self.logic.block(id) else {
+            return Vec::new();
+        };
+        let (param, owns): (&str, fn(&str) -> bool) = match block.kind.as_str() {
+            "oled" | "lcd" => ("display", |k| k == "menu" || k.starts_with("disp_")),
+            "menu" => ("menu", |k| k == "menu_item"),
+            _ => return Vec::new(),
+        };
+        self.logic
+            .blocks
+            .iter()
+            .filter(|b| b.tag.is_none() && owns(&b.kind))
+            .filter(|b| matches!(b.params.get(param), Some(crate::ParamValue::Text(t)) if t == id))
+            .map(|b| b.id.clone())
+            .collect()
+    }
+
+    fn remove_one(&mut self, index: usize, id: &str) -> Result<(), EditError> {
         // A deleted web widget leaves its links: the check reports them instead of the
         // sheet being edited behind the author's back.
         let widget = crate::project::is_widget_kind(&self.logic.blocks[index].kind)
@@ -1405,6 +1437,23 @@ mod tests {
         x: 0,
         y: 0,
     };
+
+    #[test]
+    fn removing_a_display_takes_its_widgets_and_menus() {
+        let mut p = project();
+        p.logic = toml::from_str(
+            "[[block]]\nid = \"oled\"\ntype = \"oled\"\n\
+             [[block]]\nid = \"lcd\"\ntype = \"lcd\"\n\
+             [[block]]\nid = \"w1\"\ntype = \"disp_text\"\ndisplay = \"oled\"\n\
+             [[block]]\nid = \"w2\"\ntype = \"disp_text\"\ndisplay = \"lcd\"\n\
+             [[block]]\nid = \"m\"\ntype = \"menu\"\ndisplay = \"oled\"\n\
+             [[block]]\nid = \"i\"\ntype = \"menu_item\"\nmenu = \"m\"\n",
+        )
+        .unwrap();
+        p.remove_block("oled").unwrap();
+        let left: Vec<&str> = p.logic.blocks.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(left, ["lcd", "w2"]);
+    }
 
     #[test]
     fn parameter_becomes_input_and_back() {

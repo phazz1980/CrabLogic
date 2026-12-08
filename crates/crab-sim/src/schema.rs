@@ -93,6 +93,8 @@ struct Node {
     texts_out: Vec<String>,
     /// Simulated time left until the `received` pulse of a hand-fed MQTT block ends.
     pulse_ms: u64,
+    /// Last value of `in` written into a held web slider or number input (NaN: none yet).
+    held_last: f64,
     /// Outputs of a driver block: the `sim` values of its ports stand in for the code that only
     /// runs on the board.
     sim_values: Vec<Option<f64>>,
@@ -222,7 +224,8 @@ impl Node {
     }
 
     fn computed(&self) -> Computed {
-        if is_held_control(self) {
+        // A held slider or number input can still be set by hand until its input changes.
+        if is_held_control(self) && self.def.info.kind == "web_switch" {
             return Computed::Builtin;
         }
         if self.module.is_some() {
@@ -448,6 +451,7 @@ impl Simulation {
                 texts_in: vec![String::new(); def.inputs.len()],
                 texts_out: vec![String::new(); def.outputs.len()],
                 pulse_ms: 0,
+                held_last: f64::NAN,
                 sim_values,
                 active,
                 params,
@@ -729,6 +733,7 @@ impl Simulation {
         self.display_runs.iter_mut().for_each(DisplayRun::restart);
         for node in &mut self.nodes {
             node.pulse_ms = 0;
+            node.held_last = f64::NAN;
             node.outputs.iter_mut().for_each(|v| *v = 0.0);
             node.texts_out.iter_mut().for_each(String::clear);
             node.inputs.iter_mut().for_each(|v| *v = 0.0);
@@ -768,9 +773,13 @@ impl Simulation {
             for &(p, input) in &node.param_inputs {
                 node.params[p] = node.inputs[input];
             }
-            // A linked input holds a web control: the page cannot change it meanwhile.
-            if is_held_control(node) {
+            // A linked input holds a web switch: the page cannot change it meanwhile. A
+            // slider or number input takes the input only when it changes, so a value set
+            // on the page stays until then (as `web_hold` on the board).
+            let switch = node.def.info.kind == "web_switch";
+            if is_held_control(node) && (switch || node.inputs[0] != node.held_last) {
                 let v = node.inputs[0];
+                node.held_last = v;
                 for (k, out) in node.outputs.iter_mut().enumerate() {
                     *out = node.types.quantize(k, v);
                 }
