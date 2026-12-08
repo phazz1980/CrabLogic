@@ -260,6 +260,16 @@ pub(super) fn check_board_pins(
                     layout.name()
                 ),
             );
+        } else if layout.chip().is_editor_link(gpio) && !quiet.contains(id) {
+            report.block_error(
+                DiagKind::PinUnavailable,
+                id,
+                format!(
+                    "блок «{id}»: вывод GPIO{gpio} занят связью с редактором ({}), мастер его не отдаёт блокам у {}",
+                    pin.warning.as_deref().unwrap_or("заливка и отладка"),
+                    layout.name()
+                ),
+            );
         } else if let Some(warning) = pin.warning.as_ref().filter(|_| !quiet.contains(id)) {
             report.push(
                 DiagKind::PinWarning,
@@ -269,6 +279,63 @@ pub(super) fn check_board_pins(
                 format!("блок «{id}»: вывод GPIO{gpio} — {warning}"),
             );
         }
+        let output = matches!(
+            u.mode,
+            crate::PinMode::Out | crate::PinMode::Pwm | crate::PinMode::Io
+        );
+        // Only strapping pins where an output load can stop the boot (GPIO2/15/8 drive LEDs
+        // fine); the LAN8720 has its own strapping check (`check_lan8720`).
+        let risky = match layout.chip() {
+            Chip::Esp32 => matches!(gpio, 0 | 12),
+            Chip::Esp32S3 => matches!(gpio, 0 | 45 | 46),
+            Chip::Esp32C3 | Chip::Esp32C3SuperMini => gpio == 9,
+        };
+        if problem.is_none()
+            && output
+            && pin.strapping
+            && risky
+            && u.kind != "ethernet"
+            && !quiet.contains(id)
+        {
+            let extra = if gpio == 12 && layout.chip() == Chip::Esp32 {
+                ": высокий уровень на GPIO12 при включении задаёт напряжение флеш-памяти 1,8 В, и плата не загрузится"
+            } else {
+                ": уровень на нём при включении выбирает режим загрузки, внешняя нагрузка может помешать запуску"
+            };
+            report.push(
+                DiagKind::PinWarning,
+                Severity::Warning,
+                Some(id),
+                None,
+                format!("блок «{id}»: выход на загрузочном выводе GPIO{gpio}{extra}"),
+            );
+        }
+    }
+    check_pwm_channels(layout, uses, report);
+}
+
+/// Pins used as PWM outputs against the LEDC channels of the chip.
+fn check_pwm_channels(layout: &BoardLayout, uses: &[PinUse], report: &mut Report) {
+    let mut pins: Vec<i64> = Vec::new();
+    for u in uses.iter().filter(|u| u.mode == crate::PinMode::Pwm) {
+        if !pins.contains(&u.gpio) {
+            pins.push(u.gpio);
+        }
+    }
+    let limit = layout.chip().pwm_channels();
+    if pins.len() > limit {
+        let block = uses
+            .iter()
+            .filter(|u| u.mode == crate::PinMode::Pwm)
+            .find(|u| u.gpio == pins[limit])
+            .map(|u| u.block.as_str());
+        report.push(
+            DiagKind::PinUnavailable,
+            Severity::Error,
+            block,
+            None,
+            format!("ШИМ-выходов {}, у платы только {limit} каналов", pins.len()),
+        );
     }
 }
 

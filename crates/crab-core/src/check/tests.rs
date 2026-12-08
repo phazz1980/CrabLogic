@@ -432,7 +432,7 @@ fn pin_used_twice() {
     let m = pin_messages(&[
         ("a", "out", "pin = 4"),
         ("b", "out", "pin = 4"),
-        ("c", "out", "pin = 5"),
+        ("c", "out", "pin = 13"),
     ]);
     assert_eq!(m, ["блок «b»: вывод GPIO4 уже занят блоком «a»"]);
     let m = pin_messages(&[(
@@ -477,7 +477,7 @@ fn pins_of_the_board() {
             "блок «b»: вывод GPIO34 работает только на вход у ESP32",
             "блок «c»: вывод GPIO5 без АЦП у ESP32",
             "блок «d»: у ESP32 нет вывода GPIO40",
-            "блок «e»: вывод GPIO1 — UART0: заливка и отладка по USB",
+            "блок «e»: вывод GPIO1 занят связью с редактором (UART0: заливка и отладка по USB), мастер его не отдаёт блокам у ESP32",
         ]
     );
 }
@@ -957,5 +957,35 @@ fn unused_tag_without_pin_has_no_missing_param_error() {
         report.errors().any(|d| d.kind == DiagKind::MissingParam),
         "{:?}",
         report.diagnostics
+    );
+}
+
+#[test]
+fn strapping_pin_output_warns_and_gpio12_mentions_flash() {
+    let m = pin_messages(&[("a", "out", "pin = 12"), ("b", "din", "pin = 0")]);
+    assert_eq!(m.len(), 1, "{m:#?}");
+    assert!(m[0].contains("GPIO12") && m[0].contains("флеш"), "{m:#?}");
+}
+
+#[test]
+fn pwm_channels_over_the_chip_limit() {
+    let pins: Vec<String> = [4, 13, 14, 16, 17, 18, 19, 21, 22]
+        .iter()
+        .map(|p| format!("pin = {p}"))
+        .collect();
+    let ids: Vec<String> = (0..pins.len()).map(|i| format!("p{i}")).collect();
+    let blocks: Vec<(&str, &str, &str)> = ids
+        .iter()
+        .zip(&pins)
+        .map(|(i, p)| (i.as_str(), "pwm", p.as_str()))
+        .collect();
+    assert_eq!(
+        pin_messages(&blocks[..8]),
+        Vec::<String>::new(),
+        "8 channels fit the ESP32"
+    );
+    assert_eq!(
+        pin_messages(&blocks),
+        ["ШИМ-выходов 9, у платы только 8 каналов"]
     );
 }

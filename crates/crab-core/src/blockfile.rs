@@ -90,10 +90,6 @@ impl Incoming {
                 self.kind()
             ));
         }
-        // An older copy may sit in another folder.
-        if let Some(old) = lib.get(self.kind()).filter(|_| lib.is_user(self.kind())) {
-            let _ = fs::remove_dir_all(&old.dir);
-        }
         let group = self.group();
         let pack_name = group.split('/').next().filter(|p| !p.is_empty());
         let pack_name = pack_name.unwrap_or(pack::DEFAULT_PACK);
@@ -107,8 +103,13 @@ impl Incoming {
         } else {
             user_dir.join(&group).join(self.kind())
         };
-        let _ = fs::remove_dir_all(&dir);
-        write_files(&dir, &self.files)?;
+        crate::fsutil::replace_dir(&dir, |new| write_files(new, &self.files))?;
+        // An older copy may sit in another folder; it goes only after the new one is written.
+        if let Some(old) = lib.get(self.kind()).filter(|_| lib.is_user(self.kind())) {
+            if old.dir != dir {
+                let _ = fs::remove_dir_all(&old.dir);
+            }
+        }
         Ok(dir)
     }
 }

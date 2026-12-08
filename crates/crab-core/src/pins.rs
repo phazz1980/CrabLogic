@@ -206,6 +206,23 @@ const UART0: &str = "UART0: заливка и отладка по USB";
 const USB: &str = "встроенный USB: заливка и отладка";
 
 impl Chip {
+    /// LEDC channels of the master (`analog.rs`): 8 on Xtensa, 6 on the C3.
+    pub fn pwm_channels(self) -> usize {
+        match self {
+            Chip::Esp32C3 | Chip::Esp32C3SuperMini => 6,
+            Chip::Esp32 | Chip::Esp32S3 => 8,
+        }
+    }
+
+    /// The pin carries the editor link (UART0 of the ESP32, USB of the C3): the master refuses it.
+    pub fn is_editor_link(self, gpio: i64) -> bool {
+        match self {
+            Chip::Esp32 => matches!(gpio, 1 | 3),
+            Chip::Esp32C3 | Chip::Esp32C3SuperMini => matches!(gpio, 18 | 19),
+            Chip::Esp32S3 => false,
+        }
+    }
+
     /// Pin layout of the project's board: its model if known, otherwise by FQBN.
     pub fn of_board(board: &BoardConfig) -> Option<Self> {
         board

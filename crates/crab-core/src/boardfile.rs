@@ -2,7 +2,7 @@
 //! (`board.toml`, `docs.md`, `images/…`).
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use zip::write::SimpleFileOptions;
@@ -70,8 +70,7 @@ impl IncomingBoard {
     /// ask first (see [`IncomingBoard::conflict`]). The caller reloads the library.
     pub fn install(&self, user_dir: &Path) -> Result<PathBuf, String> {
         let dir = boards_dir(user_dir).join(self.id());
-        let _ = fs::remove_dir_all(&dir);
-        write_files(&dir, &self.files)?;
+        crate::fsutil::replace_dir(&dir, |new| write_files(new, &self.files))?;
         Ok(dir)
     }
 }
@@ -81,6 +80,7 @@ pub fn read_board_file(path: &Path) -> Result<IncomingBoard, String> {
     let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut zip = ZipArchive::new(std::io::BufReader::new(file))
         .map_err(|e| format!("{}: не архив платы ({e})", path.display()))?;
+    crate::fsutil::check_entry_count(zip.len()).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
     let mut total = 0u64;
     for i in 0..zip.len() {
@@ -93,8 +93,7 @@ pub fn read_board_file(path: &Path) -> Result<IncomingBoard, String> {
             return Err("файл платы слишком велик".into());
         }
         let name = entry.name().replace('\\', "/");
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
+        let data = crate::fsutil::read_entry(&mut entry, &name).map_err(|e| e.to_string())?;
         files.push((name, data));
     }
     IncomingBoard::from_files(files)

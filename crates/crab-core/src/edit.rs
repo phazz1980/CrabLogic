@@ -1268,6 +1268,21 @@ impl Project {
         frag: &Fragment,
         at: BlockPos,
     ) -> Result<Vec<String>, EditError> {
+        // All-or-nothing: restore logic and layout if any step fails midway.
+        let backup = (self.logic.clone(), self.layout.clone());
+        let res = self.paste_fragment_steps(lib, frag, at);
+        if res.is_err() {
+            (self.logic, self.layout) = backup;
+        }
+        res
+    }
+
+    fn paste_fragment_steps(
+        &mut self,
+        lib: &Library,
+        frag: &Fragment,
+        at: BlockPos,
+    ) -> Result<Vec<String>, EditError> {
         for b in &frag.blocks {
             if b.var_name().is_none() && lib.get(&b.kind).is_none() {
                 return Err(EditError::UnknownType(b.kind.clone()));
@@ -1824,6 +1839,21 @@ group = \"Тест\"
         // Into another project, keeping ids.
         let mut q = project();
         assert_eq!(q.paste_fragment(&lib, &frag, POS).unwrap(), [a, b]);
+    }
+
+    #[test]
+    fn paste_fragment_is_atomic() {
+        let lib = library();
+        let mut p = project();
+        let a = p.add_block(&lib, "src", POS).unwrap();
+        let b = p.add_block(&lib, "sink", POS).unwrap();
+        p.connect(&lib, PortRef::new(&a, "out"), PortRef::new(&b, "in"))
+            .unwrap();
+        let mut frag = p.copy_fragment(&[a, b]);
+        frag.links[0].to.port = "missing".into();
+        let before = p.clone();
+        assert!(p.paste_fragment(&lib, &frag, POS).is_err());
+        assert_eq!(p, before);
     }
 
     #[test]

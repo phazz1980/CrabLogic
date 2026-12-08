@@ -346,3 +346,28 @@ fn screen_widget_rename_and_delete_follow_web_widgets() {
     assert!(p.logic.block("t_air").is_none());
     assert!(p.logic.links.iter().any(|l| l.to.block == "t_air"));
 }
+
+#[test]
+fn display_and_expander_at_one_address() {
+    let src = r#"
+[[expander]]
+id = "relays"
+chip = "pcf8574"
+address = 0x3C
+
+[[block]]
+id = "a"
+type = "oled"
+"#;
+    let report = run(src);
+    let d = report
+        .diagnostics
+        .iter()
+        .find(|d| d.kind == DiagKind::DisplayAddress)
+        .expect("address clash");
+    assert!(d.message.contains("расширителем «relays»"), "{}", d.message);
+    assert!(!has(
+        &run(&src.replace("0x3C", "0x20")),
+        DiagKind::DisplayAddress
+    ));
+}

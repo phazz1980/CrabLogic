@@ -1332,7 +1332,13 @@ fn read_user_tree(
         source,
     };
     for entry in fs::read_dir(dir).map_err(read_err)? {
-        let path = entry.map_err(read_err)?.path();
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                errors.push(read_err(e));
+                continue;
+            }
+        };
         if !path.is_dir() {
             continue;
         }
@@ -1373,7 +1379,13 @@ fn read_blocks(dir: &Path) -> Result<(Vec<LibraryBlock>, Vec<Error>)> {
     let mut blocks = Vec::new();
     let mut errors = Vec::new();
     for entry in fs::read_dir(dir).map_err(read_err)? {
-        let path = entry.map_err(read_err)?.path();
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                errors.push(read_err(e));
+                continue;
+            }
+        };
         if !path.join(BLOCK_FILE).is_file() {
             continue;
         }
@@ -1400,6 +1412,18 @@ mod tests {
         std::fs::create_dir_all(lib.join("and")).unwrap();
         std::fs::write(lib.join("and").join(BLOCK_FILE), "").unwrap();
         assert!(holds_blocks(&lib));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_bad_block_folder_is_reported_not_fatal() {
+        let root = std::env::temp_dir().join(format!("crab_bad_block_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bad")).unwrap();
+        std::fs::write(root.join("bad").join(BLOCK_FILE), "not [valid").unwrap();
+        let (blocks, errors) = read_blocks(&root).unwrap();
+        assert!(blocks.is_empty());
+        assert_eq!(errors.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

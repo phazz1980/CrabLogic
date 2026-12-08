@@ -49,6 +49,7 @@ fn int_param(block: &Block, name: &str, default: i64) -> i64 {
 
 pub(super) fn check_displays(logic: &Logic, report: &mut Report) {
     check_display_addresses(logic, report);
+    check_display_expander_addresses(logic, report);
     check_screen_widgets(logic, report);
     check_menus(logic, report);
     check_menu_items(logic, report);
@@ -75,6 +76,37 @@ fn check_display_addresses(logic: &Logic, report: &mut Report) {
                 format!(
                     "дисплей «{}»: адрес 0x{:02X} на этой шине I²C уже занят дисплеем «{first}»",
                     block.id, key.2
+                ),
+            );
+        }
+    }
+}
+
+/// A display and an expander at one address on one bus (displays among themselves and
+/// expanders among themselves are checked on their own).
+fn check_display_expander_addresses(logic: &Logic, report: &mut Report) {
+    for block in logic
+        .blocks
+        .iter()
+        .filter(|b| b.tag.is_none() && is_display(b))
+    {
+        let default_address = if block.kind == "oled" { 60 } else { 39 };
+        let key = (
+            int_param(block, "sda", -1),
+            int_param(block, "scl", -1),
+            int_param(block, "address", default_address),
+        );
+        if let Some(e) = logic
+            .expanders
+            .iter()
+            .find(|e| (e.sda, e.scl, i64::from(e.address)) == key)
+        {
+            report.block_error(
+                DiagKind::DisplayAddress,
+                &block.id,
+                format!(
+                    "дисплей «{}»: адрес 0x{:02X} на этой шине I²C уже занят расширителем «{}»",
+                    block.id, key.2, e.id
                 ),
             );
         }

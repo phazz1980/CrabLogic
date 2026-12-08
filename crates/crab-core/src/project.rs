@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, Read, Write};
 
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
@@ -399,14 +399,14 @@ impl Project {
             source,
         };
         let mut zip = ZipArchive::new(reader).map_err(|e| zip_err(path, e))?;
+        crate::fsutil::check_entry_count(zip.len()).map_err(read_err)?;
         let mut entry = |name: &str| -> Result<Option<String>> {
             let mut file = match zip.by_name(name) {
                 Ok(f) => f,
                 Err(ZipError::FileNotFound) => return Ok(None),
                 Err(e) => return Err(zip_err(path, e)),
             };
-            let mut text = String::new();
-            file.read_to_string(&mut text).map_err(read_err)?;
+            let text = crate::fsutil::read_entry_text(&mut file, name).map_err(read_err)?;
             Ok(Some(text))
         };
         let inner = |name: &str| path.join(name);
@@ -536,17 +536,11 @@ impl Project {
     /// failed save never leaves a broken project. Comments in the TOML files
     /// are not preserved.
     pub fn save_with(&self, extra: &[(&str, &[u8])]) -> Result<()> {
-        let tmp = self.path.with_extension(format!("{PROJECT_EXT}.tmp"));
-        let write_err = |source| Error::Write {
+        let bytes = self.archive_bytes(extra)?;
+        crate::fsutil::write_atomic(&self.path, &bytes).map_err(|source| Error::Write {
             path: self.path.clone(),
             source,
-        };
-        let file = File::create(&tmp).map_err(write_err)?;
-        let mut out = BufWriter::new(file);
-        self.write_archive(&mut out, extra)?;
-        out.flush().map_err(write_err)?;
-        drop(out);
-        std::fs::rename(&tmp, &self.path).map_err(write_err)
+        })
     }
 
     /// The archive (schema files plus `extra` entries) packed in memory: the copy that goes

@@ -15,6 +15,7 @@ mod edit_arrays;
 mod edit_structs;
 pub mod error;
 pub mod expander;
+pub mod fsutil;
 pub mod help;
 pub mod ident;
 pub mod lan8720;

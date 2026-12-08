@@ -173,7 +173,8 @@ impl LocalValues {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(write_err)?;
         }
-        fs::write(path, to_toml(&self.tables, path)?).map_err(write_err)
+        crate::fsutil::write_atomic(path, to_toml(&self.tables, path)?.as_bytes())
+            .map_err(write_err)
     }
 
     pub fn get(&self, kind: &str, param: &str, key: &str) -> Option<&str> {

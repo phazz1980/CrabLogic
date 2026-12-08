@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 
 use zip::ZipArchive;
@@ -81,6 +80,9 @@ fn read_pack_stamps(project: &Path) -> BTreeMap<String, PackStamp> {
     let Ok(mut zip) = ZipArchive::new(std::io::BufReader::new(file)) else {
         return stamps;
     };
+    if crate::fsutil::check_entry_count(zip.len()).is_err() {
+        return stamps;
+    }
     for i in 0..zip.len() {
         let Ok(mut entry) = zip.by_index(i) else {
             continue;
@@ -93,8 +95,7 @@ fn read_pack_stamps(project: &Path) -> BTreeMap<String, PackStamp> {
         else {
             continue;
         };
-        let mut text = String::new();
-        if entry.read_to_string(&mut text).is_ok() {
+        if let Ok(text) = crate::fsutil::read_entry_text(&mut entry, &name) {
             if let Ok(stamp) = toml::from_str::<PackStamp>(&text) {
                 stamps.insert(kind.to_owned(), stamp);
             }
@@ -156,6 +157,9 @@ fn read_archive_boards(project: &Path) -> BTreeMap<String, Vec<PackedFile>> {
     let Ok(mut zip) = ZipArchive::new(std::io::BufReader::new(file)) else {
         return boards;
     };
+    if crate::fsutil::check_entry_count(zip.len()).is_err() {
+        return boards;
+    }
     for i in 0..zip.len() {
         let Ok(mut entry) = zip.by_index(i) else {
             continue;
@@ -168,8 +172,7 @@ fn read_archive_boards(project: &Path) -> BTreeMap<String, Vec<PackedFile>> {
         if entry.is_dir() || parts.len() < 2 || !parts.iter().all(|p| safe_part(p)) {
             continue;
         }
-        let mut data = Vec::new();
-        if entry.read_to_end(&mut data).is_ok() {
+        if let Ok(data) = crate::fsutil::read_entry(&mut entry, &name) {
             boards
                 .entry(parts[0].to_owned())
                 .or_default()
@@ -216,6 +219,9 @@ fn read_packed(project: &Path) -> PackedBlocks {
         return blocks;
     };
     let mut entries: Vec<(Vec<String>, Vec<u8>)> = Vec::new();
+    if crate::fsutil::check_entry_count(zip.len()).is_err() {
+        return blocks;
+    }
     for i in 0..zip.len() {
         let Ok(mut entry) = zip.by_index(i) else {
             continue;
@@ -228,8 +234,7 @@ fn read_packed(project: &Path) -> PackedBlocks {
         if entry.is_dir() || parts.len() < 2 || !parts.iter().all(|p| safe_part(p)) {
             continue;
         }
-        let mut data = Vec::new();
-        if entry.read_to_end(&mut data).is_ok() {
+        if let Ok(data) = crate::fsutil::read_entry(&mut entry, &name) {
             entries.push((parts, data));
         }
     }
@@ -256,11 +261,14 @@ fn read_packed(project: &Path) -> PackedBlocks {
     blocks
 }
 
-/// Writes a packed block into `user_dir`, replacing the files of an older copy.
+/// Writes a packed block into `user_dir`, replacing the files of an older copy. A block that
+/// does not pass the check is not written.
 fn write_block(user_dir: &Path, group: &str, kind: &str, files: &[PackedFile]) -> bool {
+    if crate::blockfile::Incoming::from_files(files.to_vec()).is_err() {
+        return false;
+    }
     let dir = user_dir.join(group).join(kind);
-    let _ = fs::remove_dir_all(&dir);
-    crate::blockfile::write_files(&dir, files).is_ok()
+    crate::fsutil::replace_dir(&dir, |new| crate::blockfile::write_files(new, files)).is_ok()
 }
 
 /// Archive entries for every block folder under `dir` (an example's own `library/`, e.g.

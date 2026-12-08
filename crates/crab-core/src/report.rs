@@ -26,11 +26,14 @@ pub fn is_secret_param(def: Option<&ParamDef>, name: &str, value: &ParamValue) -
         }
     }
     let lower = name.to_lowercase();
-    ["password", "passwd", "token", "api_key", "apikey"]
-        .iter()
-        .any(|word| lower.contains(word))
+    [
+        "password", "passwd", "token", "api_key", "apikey", "secret", "psk",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
         || lower.ends_with("_key")
-        || lower == "key"
+        || lower.ends_with("_pass")
+        || ["key", "pass", "pwd"].contains(&lower.as_str())
 }
 
 /// Replaces every non-empty secret value of the project (block parameters and the
@@ -311,6 +314,11 @@ mod tests {
         assert!(is_secret_param(None, "key", &text));
         assert!(!is_secret_param(None, "secret", &ParamValue::Bool(true)));
         assert!(!is_secret_param(None, "keyboard", &text));
+        assert!(is_secret_param(None, "wifi_psk", &text));
+        assert!(is_secret_param(None, "client_secret", &text));
+        assert!(is_secret_param(None, "mqtt_pass", &text));
+        assert!(is_secret_param(None, "pwd", &text));
+        assert!(!is_secret_param(None, "passive", &text));
     }
 
     fn base() -> Report {
