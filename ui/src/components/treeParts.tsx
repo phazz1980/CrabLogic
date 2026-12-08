@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Rows and groups of the left panel tree, by the rules of CLAUDE.md («Оформление левой панели»,
-// «Размеры боковых панелей»): a flat row coloured by its type with an orange [✕], a folding group
+// «Размеры боковых панелей»): a flat row coloured by its type (orange when not used), a folding group
 // with a small «+» after its title.
 /** Tailwind colour class of a value type; the colours are set in src/theme/apply.ts. */
 export function typeClass(ty: string): string {
@@ -23,7 +23,7 @@ export function typeClass(ty: string): string {
 
 /**
  * A row of a tag or a variable: name in the colour of its type, the pin or type on the right,
- * an orange mark when it is not placed or not used. Drag puts it on a sheet; click finds it,
+ * the name turns orange when it is not placed or not used. Drag puts it on a sheet; click finds it,
  * double click opens its settings, right click opens the menu.
  */
 export function TreeRow({
@@ -73,21 +73,15 @@ export function TreeRow({
       }}
       className="flex cursor-default items-center gap-2 rounded-md px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <span className={cn("min-w-0 flex-1 truncate", typeClass(ty))} title={name}>
+      <span
+        className={cn("min-w-0 flex-1 truncate", missing ? "text-[var(--md-warning)]" : typeClass(ty))}
+        title={missing ? `${name}: ${missingTitle}` : name}
+      >
         {name}
       </span>
       <span className={cn("shrink-0 text-[11px]", detailWarn ? "text-[var(--md-warning)]" : "text-muted-foreground")}>
         {detail}
       </span>
-      {missing && (
-        <span
-          className="shrink-0 text-xs font-medium text-[var(--md-warning)]"
-          title={missingTitle}
-          aria-label={missingTitle}
-        >
-          ✕
-        </span>
-      )}
     </div>
   );
 }

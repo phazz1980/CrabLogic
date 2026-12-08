@@ -638,33 +638,28 @@ pub(crate) fn add_group(
     pressed
 }
 
-/// Orange (the warning colour of the theme) of the cross after a row whose block is not on a
-/// sheet yet.
+/// Orange (the warning colour of the theme) of a row whose block is not on a sheet yet.
 pub(crate) fn off_sheet_cross(ui: &Ui, off_sheet: bool) -> Option<egui::Color32> {
     off_sheet.then(|| ui.visuals().warn_fg_color)
 }
 
 /// Text of a tree row: the caption in `color` (the colour of the wires of its type; the ordinary
-/// text colour when `None`) and a cross of the given colour after it (`None`: no cross).
+/// text colour when `None`); `warn` (a block not on a sheet) overrides it.
 pub(crate) fn row_label(
     ui: &Ui,
     caption: impl Into<String>,
     color: Option<egui::Color32>,
-    cross: Option<egui::Color32>,
+    warn: Option<egui::Color32>,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let font = egui::FontSelection::Style(egui::TextStyle::Button);
-    let text =
-        RichText::new(caption.into()).color(color.unwrap_or_else(|| ui.visuals().text_color()));
-    text.append_to(&mut job, ui.style(), font.clone(), egui::Align::Center);
-    if let Some(cross) = cross {
-        RichText::new(" [✕]").color(cross).append_to(
-            &mut job,
-            ui.style(),
-            font,
-            egui::Align::Center,
-        );
-    }
+    let color = warn.or(color).unwrap_or_else(|| ui.visuals().text_color());
+    RichText::new(caption.into()).color(color).append_to(
+        &mut job,
+        ui.style(),
+        font,
+        egui::Align::Center,
+    );
     job
 }
 
