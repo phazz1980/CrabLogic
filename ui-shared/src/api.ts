@@ -329,6 +329,8 @@ export interface ViewPort {
   inverted: boolean;
   /** Constant on an input, as text (`"true"`, `"5"`, `"5s"`), or null. Inputs only. */
   value?: string | null;
+  /** What an input with nothing on it reads (its default), as text. Inputs only. */
+  free?: string | null;
 }
 
 export interface ViewBlock {

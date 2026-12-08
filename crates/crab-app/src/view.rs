@@ -109,6 +109,8 @@ pub struct InputPort {
     pub inverted: bool,
     /// Constant on the input without a link, as text.
     pub value: Option<String>,
+    /// What an input with no link and no constant reads, as text (`true` on a free input of AND).
+    pub free: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -569,6 +571,15 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
                 ty: port.ty,
                 inverted: block.inverted_inputs.contains(&port.name),
                 value: block.consts.get(&port.name).map(value_text),
+                free: port.default.as_ref().map(value_text).filter(|_| {
+                    !block.consts.contains_key(&port.name)
+                        && !block.bound.contains_key(&port.name)
+                        && !p
+                            .logic
+                            .links
+                            .iter()
+                            .any(|l| l.to.block == block.id && l.to.port == port.name)
+                }),
             })
             .collect()
     });
@@ -603,6 +614,7 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
                     ty: o.ty,
                     inverted: false,
                     value: None,
+                    free: None,
                 });
             } else if let (VAR_SET, Some(i)) = (block.kind.as_str(), d.inputs.first()) {
                 outputs.push(OutputPort {
@@ -761,7 +773,7 @@ mod tests {
         let card = block(&view, "shown");
         assert_eq!(
             (card.shape, card.label.as_str(), card.page),
-            ("set", "Давление", Some("web"))
+            ("set", "Веб:Давление", Some("web"))
         );
         assert_eq!(card.sheet, block(&view, "pressure").sheet);
         assert!(card.x > block(&view, "pressure").x);

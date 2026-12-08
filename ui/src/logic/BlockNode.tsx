@@ -363,16 +363,22 @@ export function BlockNode({ data, selected }: NodeProps<BlockFlowNode>) {
       ))}
 
       {block.inputs.map((p, i) =>
-        p.value != null ? (
+        (p.value ?? p.free) != null ? (
           <span
             key={`const-${p.name}`}
-            className="pointer-events-none absolute rounded border border-(--md-outline-variant) bg-(--md-surface-container-highest) px-1 text-[10px] leading-4 whitespace-nowrap"
+            // A default is pale and has no frame: it is not a constant the user set.
+            className={cn(
+              "pointer-events-none absolute rounded px-1 text-[10px] leading-4 whitespace-nowrap",
+              p.value != null
+                ? "border border-(--md-outline-variant) bg-(--md-surface-container-highest)"
+                : "text-(--md-on-surface-variant) opacity-70",
+            )}
             style={{
               top: portY(block.shape, i, count(block.inputs), block.h) - 8,
               right: "calc(100% + 8px)",
             }}
           >
-            {p.value}
+            {p.value ?? p.free}
           </span>
         ) : null,
       )}
