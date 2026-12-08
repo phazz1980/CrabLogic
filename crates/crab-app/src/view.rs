@@ -276,6 +276,12 @@ pub fn logic_view(p: &Project, lib: &Library) -> LogicView {
             .filter(|(_, block)| shown(&block.id))
             .filter_map(|(i, block)| {
                 let pos = p.layout.blocks.get(&block.id)?;
+                // A service block lives only in the left panel, also when an old project gave it
+                // a place (as the router and the egui editor leave it out).
+                let def = lib.resolve(&p.logic, block).map(|l| &l.def);
+                if def.is_some_and(|d| d.info.hidden && !d.info.pullable) {
+                    return None;
+                }
                 let mut v = view_block(p, lib, block, pos);
                 v.order = number[i];
                 let bg =

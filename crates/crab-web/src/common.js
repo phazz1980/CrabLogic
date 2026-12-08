@@ -186,6 +186,21 @@ function refLabel(ref) {
   const id = ref.split(".")[0], title = (schema.view || {})[id]?.title;
   return title && title !== id ? `${ref} — ${title}` : ref;
 }
+// Options of a port list, grouped by the board of the block.
+function addPorts(sel, refs) {
+  const boards = new Map();
+  for (const ref of refs) {
+    const board = (schema.view || {})[ref.split(".")[0]]?.board || "Без платы";
+    if (!boards.has(board)) boards.set(board, []);
+    boards.get(board).push(ref);
+  }
+  for (const board of [...boards.keys()].sort((a, b) => a.localeCompare(b, "ru", { numeric: true }))) {
+    const group = document.createElement("optgroup");
+    group.label = board;
+    for (const ref of boards.get(board)) group.appendChild(new Option(refLabel(ref), ref));
+    sel.appendChild(group);
+  }
+}
 function sources(inputType) {
   // all block outputs of a compatible type (the schema view lists the active ports)
   const out = [];
@@ -208,7 +223,7 @@ function bindingsSection(el, b) {
       const cur = ((schema.logic.link || []).find((l) => l.to === `${b.id}.${inp.name}`) || {}).from || "";
       const sel = document.createElement("select");
       sel.appendChild(new Option("— не подключено —", ""));
-      for (const s of sources(inp.type)) sel.appendChild(new Option(refLabel(s), s));
+      addPorts(sel, sources(inp.type));
       if (cur && ![...sel.options].some((o) => o.value === cur)) sel.appendChild(new Option(refLabel(cur), cur));
       sel.value = cur;
       sel.onchange = () => act(async () => {
@@ -233,15 +248,17 @@ function bindingsSection(el, b) {
       // An input takes one source: inputs fed by something else are not offered.
       const sel = document.createElement("select");
       sel.appendChild(new Option("— никуда —", ""));
+      const targets = [];
       for (const [id, v] of Object.entries(schema.view || {})) {
         if (id === b.id) continue;
         for (const inp of v.inputs || []) {
           const dst = `${id}.${inp.name}`;
           if (canFeed(o.type, inp.type) && (dst === cur || !links.some((l) => l.to === dst))) {
-            sel.appendChild(new Option(refLabel(dst), dst));
+            targets.push(dst);
           }
         }
       }
+      addPorts(sel, targets);
       if (cur && ![...sel.options].some((op) => op.value === cur)) sel.appendChild(new Option(refLabel(cur), cur));
       sel.value = cur;
       sel.onchange = () => act(async () => {

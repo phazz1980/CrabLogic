@@ -12,75 +12,90 @@ type = "bool"
 [[input]]
 name = "b"
 type = "bool"
+default = false
 
 [[input]]
 name = "c"
 type = "bool"
+default = false
 when = "count >= 3"
 
 [[input]]
 name = "d"
 type = "bool"
+default = false
 when = "count >= 4"
 
 [[input]]
 name = "e"
 type = "bool"
+default = false
 when = "count >= 5"
 
 [[input]]
 name = "f"
 type = "bool"
+default = false
 when = "count >= 6"
 
 [[input]]
 name = "g"
 type = "bool"
+default = false
 when = "count >= 7"
 
 [[input]]
 name = "h"
 type = "bool"
+default = false
 when = "count >= 8"
 
 [[input]]
 name = "i"
 type = "bool"
+default = false
 when = "count >= 9"
 
 [[input]]
 name = "j"
 type = "bool"
+default = false
 when = "count >= 10"
 
 [[input]]
 name = "k"
 type = "bool"
+default = false
 when = "count >= 11"
 
 [[input]]
 name = "l"
 type = "bool"
+default = false
 when = "count >= 12"
 
 [[input]]
 name = "m"
 type = "bool"
+default = false
 when = "count >= 13"
 
 [[input]]
 name = "n"
 type = "bool"
+default = false
 when = "count >= 14"
 
 [[input]]
 name = "o"
 type = "bool"
+default = false
 when = "count >= 15"
 
 [[input]]
 name = "p"
 type = "bool"
+default = false
 when = "count >= 16"
 
 [[output]]

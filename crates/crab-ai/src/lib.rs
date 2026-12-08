@@ -1244,10 +1244,18 @@ fn block_view(p: &Project, lib: &Library) -> Value {
             (None, Some(ParamValue::Text(t))) if !t.trim().is_empty() => t,
             _ => &def.info.name,
         };
+        // The sheet of the block, for lists grouped by board; none for a block without a place.
+        let board = p.layout.blocks.get(&b.id).map(|pos| {
+            match p.layout.sheets.iter().find(|s| s.number == pos.sheet) {
+                Some(s) if !s.name.is_empty() => format!("Плата {}: {}", pos.sheet, s.name),
+                _ => format!("Плата {}", pos.sheet),
+            }
+        });
         view.insert(
             b.id.clone(),
             json!({
                 "title": title,
+                "board": board,
                 "inputs": def.active_inputs(&b.params).map(port).collect::<Vec<_>>(),
                 "outputs": def.active_outputs(&b.params).map(port).collect::<Vec<_>>(),
                 "params": def.active_params(&b.params).map(|d| &d.name).collect::<Vec<_>>(),
