@@ -9,6 +9,7 @@ const board: FoundBoard = {
   master: "2.2.1",
   hash: null,
   has_key: true,
+  open: false,
   name: "",
   only_port: false,
 };
@@ -18,6 +19,7 @@ describe("netfind", () => {
     expect(foundTitle(board)).toBe("192.168.1.130 · aabbccddeeff · esp32c3 · мастер 2.2.1");
     expect(foundKey(board)).toBe("ключ есть");
     expect(foundKey({ ...board, has_key: false })).toBe("ключа нет");
+    expect(foundKey({ ...board, has_key: false, open: true })).toBe("открыто без ключа");
   });
   it("titles a port-only answer", () => {
     const p = { ...board, only_port: true };

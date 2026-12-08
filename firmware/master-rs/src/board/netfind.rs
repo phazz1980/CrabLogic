@@ -121,6 +121,7 @@ fn board(id: &str) -> Board {
         master: env!("CARGO_PKG_VERSION").to_owned(),
         hash: super::snapshot::program_crc().map(|c| format!("{c:08x}")),
         has_key: super::netcmd::has_key(),
+        open: super::netcmd::open(),
         port: netauth::PORT,
         name: NAME.lock_wait().clone(),
     }

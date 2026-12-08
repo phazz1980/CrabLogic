@@ -382,6 +382,7 @@ impl Builder {
                     name: name.to_owned(),
                     description: String::new(),
                     password: String::new(),
+                    open_network: false,
                     embed: false,
                 },
                 board: BoardConfig {

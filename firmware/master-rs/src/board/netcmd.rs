@@ -1,11 +1,13 @@
 //! The command server over the network (`specs/ota`, phase 1): the same commands as over USB
 //! (`info`, `list`, module upload, `del`, `log`) from one client on TCP port 4040, after a login.
 //!
-//! - The thread `crab-netcmd` listens only while a key is stored (`netkey` over USB) and Wi-Fi or
-//!   Ethernet has an address; it never touches the scan: the bytes go into the parser of `crab-io`
-//!   and the answers come back as a copy of the answer queue.
+//! - The thread `crab-netcmd` listens only while a key is stored (`netkey` over USB) or the open
+//!   mode is on (`netopen 1`), and Wi-Fi or Ethernet has an address; it never touches the scan:
+//!   the bytes go into the parser of `crab-io` and the answers come back as a copy of the answer
+//!   queue.
 //! - Login: a fresh nonce, HMAC-SHA256 with the key (mbedtls of ESP-IDF); wrong answers are
-//!   slowed down and locked out (`crab_master_rs::netauth`).
+//!   slowed down and locked out (`crab_master_rs::netauth`). Without a key the open mode lets the
+//!   client in with no challenge (a key, when there is one, always wins).
 //! - USB has priority (phase 1b): a USB command drops the logged-in client (`err busy usb`), and
 //!   for `USB_HOLD_MS` after a USB command a login is refused the same way. While a client is
 //!   logged in, the answers go to both.
@@ -35,6 +37,8 @@ const USB_HOLD_MS: u32 = 10_000;
 /// The key (from NVS at start, `netkey` over USB). `crab-io` and `crab-netcmd` only.
 static KEY: Spin<Option<[u8; 32]>> = Spin::new(None);
 static HAS_KEY: AtomicBool = AtomicBool::new(false);
+/// Open mode (`netopen 1`, NVS `open`): a board without a key takes network logins.
+static OPEN: AtomicBool = AtomicBool::new(false);
 /// A client is logged in.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Copy of the answers for the client (`crab-io` puts, `crab-netcmd` takes).
@@ -49,6 +53,16 @@ static USB_AT: AtomicU32 = AtomicU32::new(0);
 /// Whether a network key is stored (the board search tells it; the key itself never leaves).
 pub fn has_key() -> bool {
     HAS_KEY.load(Ordering::Acquire)
+}
+
+/// Whether the open mode is on (the board search tells it).
+pub fn open() -> bool {
+    OPEN.load(Ordering::Acquire)
+}
+
+/// Whether the server should listen: a key is stored or the open mode is on.
+fn listening() -> bool {
+    HAS_KEY.load(Ordering::Acquire) || OPEN.load(Ordering::Acquire)
 }
 
 /// Whether a network client is logged in.
@@ -77,8 +91,13 @@ pub fn kick_for_usb() {
 /// For `info`.
 pub fn status_line() -> String {
     format!(
-        "netcmd port={PORT} key={} thread={} client={}",
+        "netcmd port={PORT} key={} open={} thread={} client={}",
         if HAS_KEY.load(Ordering::Acquire) {
+            "yes"
+        } else {
+            "no"
+        },
+        if OPEN.load(Ordering::Acquire) {
             "yes"
         } else {
             "no"
@@ -137,6 +156,48 @@ fn load_key() {
     }
 }
 
+fn load_open() {
+    let Some(h) = nvs() else { return };
+    let mut flag = 0u8;
+    // SAFETY: the out pointer is a live u8; the handle is closed after.
+    let found = unsafe {
+        let r = sys::nvs_get_u8(h, c"open".as_ptr(), &mut flag);
+        sys::nvs_close(h);
+        r == 0
+    };
+    if found && flag == 1 {
+        OPEN.store(true, Ordering::Release);
+    }
+}
+
+/// `netopen 1|0` over USB: stores or clears the open mode; false if NVS refused.
+pub fn set_open(on: bool) -> bool {
+    let Some(h) = nvs() else { return false };
+    // SAFETY: a valid handle and key name; closed after. Off erases the flag (missing = off).
+    let ok = unsafe {
+        let r = if on {
+            sys::nvs_set_u8(h, c"open".as_ptr(), 1)
+        } else {
+            let r = sys::nvs_erase_key(h, c"open".as_ptr());
+            if r == sys::ESP_ERR_NVS_NOT_FOUND {
+                0
+            } else {
+                r
+            }
+        };
+        let ok = r == 0 && sys::nvs_commit(h) == 0;
+        sys::nvs_close(h);
+        ok
+    };
+    if ok {
+        OPEN.store(on, Ordering::Release);
+        if on && !spawn() {
+            println!("err netcmd thread");
+        }
+    }
+    ok
+}
+
 /// `netkey` over USB: stores or removes the key; false if NVS refused.
 pub fn set_key(key: Option<[u8; 32]>) -> bool {
     let Some(h) = nvs() else { return false };
@@ -172,7 +233,8 @@ pub fn set_key(key: Option<[u8; 32]>) -> bool {
 /// Loads the key and starts the thread if there is one (after `crab-io`); false if it could not.
 pub fn start() -> bool {
     load_key();
-    !HAS_KEY.load(Ordering::Acquire) || spawn()
+    load_open();
+    !listening() || spawn()
 }
 
 /// Starts the server thread once; true if it runs.
@@ -198,7 +260,7 @@ fn network_up() -> bool {
 fn run() {
     let mut limiter = Limiter::default();
     loop {
-        if !(HAS_KEY.load(Ordering::Acquire) && network_up()) {
+        if !(listening() && network_up()) {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
@@ -212,7 +274,7 @@ fn run() {
         if listener.set_nonblocking(true).is_err() {
             continue;
         }
-        while HAS_KEY.load(Ordering::Acquire) && network_up() {
+        while listening() && network_up() {
             match listener.accept() {
                 Ok((stream, _)) => {
                     if limiter.allows(uptime_ms()) {
@@ -270,7 +332,8 @@ fn read_line(stream: &mut TcpStream, wait: Duration) -> Option<String> {
 
 fn login(stream: &mut TcpStream) -> bool {
     let Some(key) = *KEY.lock_wait() else {
-        return false;
+        // No key: only the open mode lets the client in, without a challenge.
+        return OPEN.load(Ordering::Acquire);
     };
     let mut nonce = [0u8; 16];
     // SAFETY: the buffer is writable for its length.
@@ -346,7 +409,7 @@ fn serve(mut stream: TcpStream, listener: &TcpListener, limiter: &mut Limiter) {
         }
         if OVERFLOW.load(Ordering::Acquire)
             || !network_up()
-            || !HAS_KEY.load(Ordering::Acquire)
+            || !listening()
             || heard.elapsed() > IDLE
         {
             break;

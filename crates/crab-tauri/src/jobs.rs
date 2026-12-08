@@ -4,8 +4,11 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use crab_build::flash;
+use crab_build::net_link::{self, NetKeyState};
 use crab_core::Project;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -14,6 +17,8 @@ use tauri::{AppHandle, Emitter};
 pub const JOB_EVENT: &str = "job";
 /// Refusal while a job runs.
 const BUSY: &str = "Уже идёт заливка";
+/// Tries to write the network key after flashing: the board reboots and the port comes back late.
+const NET_KEY_TRIES: u32 = 6;
 
 /// What a job does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -141,7 +146,55 @@ pub fn flash_master(
     };
     on_line(&format!("Заливка мастер-прошивки на {port}..."));
     flash::flash_master(&image, &port, &mut |line| on_line(line)).map_err(|e| e.to_string())?;
-    Ok(format!("Мастер-прошивка залита на {port}"))
+    on_line(&format!("Настройка сети на {port}..."));
+    // A failed key does not fail the flash: the modules still run over USB.
+    match set_net_state(&port, project) {
+        Ok(state) => Ok(format!(
+            "Мастер-прошивка залита на {port}, {}",
+            net_state_text(state)
+        )),
+        Err(e) => Ok(format!(
+            "Мастер-прошивка залита на {port}, ключ не записан: {e}"
+        )),
+    }
+}
+
+/// Russian text of the network state the board was left with.
+pub fn net_state_text(state: NetKeyState) -> &'static str {
+    match state {
+        NetKeyState::KeyWritten => "ключ сети записан",
+        NetKeyState::OpenSet => "сеть открыта без пароля (небезопасно)",
+        NetKeyState::Closed => "сеть закрыта (нет ключа)",
+    }
+}
+
+/// Makes the board on `port` match the project (key or open/closed network), retrying while it
+/// reboots after flashing.
+pub fn set_net_state(port: &str, project: &Project) -> Result<NetKeyState, String> {
+    let mut last = String::new();
+    for attempt in 0..NET_KEY_TRIES {
+        if attempt > 0 {
+            thread::sleep(Duration::from_secs(1));
+        }
+        match set_net_state_once(port, project) {
+            Ok(state) => return Ok(state),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+fn set_net_state_once(port: &str, project: &Project) -> Result<NetKeyState, String> {
+    let mut serial = serialport::new(port, 115_200)
+        .timeout(Duration::from_millis(200))
+        .open()
+        .map_err(|e| format!("порт {port} не открыт: {e}"))?;
+    // Do not reset the board by opening the port.
+    let _ = serial.write_data_terminal_ready(false);
+    let _ = serial.write_request_to_send(false);
+    let info = &project.config.project;
+    net_link::ensure_net_key(&mut serial, &info.password, info.open_network)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

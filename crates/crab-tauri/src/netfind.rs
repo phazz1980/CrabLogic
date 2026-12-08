@@ -15,6 +15,8 @@ pub struct FoundJson {
     pub master: String,
     pub hash: Option<String>,
     pub has_key: bool,
+    /// The network is open without a password (`netopen 1`).
+    pub open: bool,
     pub name: String,
     pub only_port: bool,
 }
@@ -30,6 +32,7 @@ impl From<Found> for FoundJson {
                 master: b.master,
                 hash: b.hash,
                 has_key: b.has_key,
+                open: b.open,
                 name: b.name,
                 only_port: false,
             },
@@ -40,6 +43,7 @@ impl From<Found> for FoundJson {
                 master: String::new(),
                 hash: None,
                 has_key: false,
+                open: false,
                 name: String::new(),
                 only_port: true,
             },

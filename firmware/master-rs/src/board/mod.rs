@@ -1030,6 +1030,7 @@ impl Master {
             Ok(Command::SelfTestPanic) => println!("err selftest is not in this build"),
             // Handled by `crab-io` (USB only); here only if handed over anyway.
             Ok(Command::NetKey(_)) => println!("err netkey only over USB"),
+            Ok(Command::NetOpen(_)) => println!("err netopen only over USB"),
             // Handled by `crab-io`; here only if handed over anyway.
             Ok(Command::Name(_)) => println!("err name is handled by the io thread"),
             Ok(Command::ConsoleIn(_)) => println!("err tin is handled by the io thread"),

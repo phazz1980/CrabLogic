@@ -45,6 +45,9 @@ pub struct Board {
     pub hash: Option<String>,
     /// Whether the board has a network key (the key itself is never sent).
     pub has_key: bool,
+    /// Whether the board accepts network logins without a key (open mode). Ignored when
+    /// `has_key` is set: the key then decides.
+    pub open: bool,
     /// TCP command port.
     pub port: u16,
     /// Project name; may be empty.
@@ -68,8 +71,8 @@ pub fn is_request(packet: &[u8]) -> bool {
 
 /// Writes one reply record for `board` into `out`.
 ///
-/// The record is `CRABHERE`, protocol, id, chip, master, hash (`-` if none), has_key (`1`/`0`),
-/// port and name, separated by single TABs. Control characters in the name become spaces and the
+/// The record is `CRABHERE`, protocol, id, chip, master, hash (`-` if none), mode (`1` key,
+/// `2` open without key, `0` closed), port and name, separated by single TABs. Control characters in the name become spaces and the
 /// name is cut to 40 bytes on a char boundary. Returns `false` and leaves `out` unchanged if a
 /// field is invalid or the record would be longer than [`MAX_REPLY`].
 pub fn encode_reply(board: &Board, out: &mut Vec<u8>) -> bool {
@@ -98,7 +101,11 @@ pub fn encode_reply(board: &Board, out: &mut Vec<u8>) -> bool {
         None => out.extend_from_slice(NO_HASH.as_bytes()),
     }
     out.push(SEP);
-    out.push(if board.has_key { b'1' } else { b'0' });
+    out.push(match (board.has_key, board.open) {
+        (true, _) => b'1',
+        (false, true) => b'2',
+        (false, false) => b'0',
+    });
     out.push(SEP);
     push_decimal(out, u32::from(board.port));
     out.push(SEP);
@@ -145,9 +152,11 @@ pub fn decode_reply(packet: &[u8]) -> Option<Board> {
         h if is_hash(h) => Some(String::from(h)),
         _ => return None,
     };
-    let has_key = match fields.next()? {
-        "1" => true,
-        "0" => false,
+    // `1` key, `2` open without key, `0` closed; a board with a key is never open.
+    let (has_key, open) = match fields.next()? {
+        "1" => (true, false),
+        "2" => (false, true),
+        "0" => (false, false),
         _ => return None,
     };
     let port = u16::try_from(parse_decimal(fields.next()?)?).ok()?;
@@ -162,6 +171,7 @@ pub fn decode_reply(packet: &[u8]) -> Option<Board> {
         master: String::from(master),
         hash,
         has_key,
+        open,
         port,
         name: String::from(name),
     })
@@ -269,6 +279,7 @@ mod tests {
             master: "2.0.1".into(),
             hash: Some("0badf00d".into()),
             has_key: true,
+            open: false,
             port: 4040,
             name: "Pump station".into(),
         }
@@ -331,6 +342,26 @@ mod tests {
         let mut b = board();
         b.has_key = false;
         assert_eq!(round_trip(&b), b);
+    }
+
+    #[test]
+    fn reply_round_trip_open_without_key() {
+        let mut b = board();
+        b.has_key = false;
+        b.open = true;
+        assert_eq!(round_trip(&b), b);
+        assert!(core::str::from_utf8(&encode(&b))
+            .unwrap()
+            .contains("\t2\t4040\t"));
+    }
+
+    #[test]
+    fn key_wins_over_open_flag() {
+        let mut b = board();
+        b.open = true;
+        let decoded = round_trip(&b);
+        assert!(decoded.has_key);
+        assert!(!decoded.open);
     }
 
     #[test]
@@ -472,7 +503,7 @@ mod tests {
     fn decode_rejects_bad_flag_and_port() {
         let base = "CRABHERE\t1\ta1b2c3d4e5f6\tesp32\t2.0.1\t0badf00d";
         for tail in [
-            "\t2\t4040\tn",
+            "\t3\t4040\tn",
             "\t\t4040\tn",
             "\tyes\t4040\tn",
             "\t1\t70000\tn",
