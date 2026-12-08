@@ -88,8 +88,8 @@ pub struct ViewBlock {
     pub outputs: Vec<OutputPort>,
     /// Short line under the block (`GPIO5`), or `None`.
     pub note: Option<String>,
-    /// The id when the user gave it (not `type` or `type_N`): shown above the block.
-    pub alias: Option<String>,
+    /// A widget card: the constructor that a double click opens (`web`, `screens`).
+    pub page: Option<&'static str>,
     /// For a widget card: the caption of its widget, shown over the block instead of the id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -197,7 +197,9 @@ pub fn widget_choices(p: &Project, lib: &Library, kind: &str) -> Vec<WidgetChoic
                 group,
                 id: b.id.clone(),
                 title: format!("{caption} · {name} ({})", b.id),
-                placed: p.layout.blocks.contains_key(&b.id),
+                placed: std::iter::once(b.id.as_str())
+                    .chain(p.logic.tag_copies(&b.id))
+                    .any(|id| p.layout.blocks.contains_key(id)),
             }
         })
         .collect()
@@ -433,7 +435,7 @@ pub fn block_info(p: &Project, lib: &Library, id: &str) -> Result<BlockInfo, Str
             .and_then(|path| std::fs::read_to_string(path).ok())
             .filter(|text| !text.trim().is_empty()),
         shown: block.tag.clone().filter(|_| on_sheet),
-        widgets: if on_sheet {
+        widgets: if on_sheet && block.tag.is_some() {
             widget_choices(p, lib, &block.kind)
         } else {
             Vec::new()
@@ -534,6 +536,14 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
     let shape = match block.kind.as_str() {
         VAR_GET => "get",
         VAR_SET => "set",
+        // A one-value widget looks like a variable (`crab_layout::block_size` sizes it so).
+        _ if crab_layout::widget_tag(block, def) => {
+            if def.is_some_and(|d| d.active_inputs(&block.params).next().is_some()) {
+                "set"
+            } else {
+                "get"
+            }
+        }
         _ => "box",
     };
     let (w, h) = size(block, def);
@@ -604,7 +614,13 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
         inputs,
         outputs,
         note: note(block, def),
-        alias: alias(block),
+        page: crab_core::project::is_widget_kind(&block.kind).then(|| {
+            if crab_core::project::is_screen_kind(&block.kind) {
+                "screens"
+            } else {
+                "web"
+            }
+        }),
         title: (block.tag.is_some() && crab_core::project::is_widget_kind(&block.kind)).then(
             || match block.params.get("caption") {
                 Some(ParamValue::Text(t)) if !t.trim().is_empty() => t.clone(),
@@ -624,16 +640,6 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
 fn size(block: &Block, def: Option<&BlockDef>) -> (f32, f32) {
     let (w, h) = crab_layout::block_size(block, def);
     (w as f32, h as f32)
-}
-
-fn alias(block: &Block) -> Option<String> {
-    let auto = block.id.strip_prefix(&block.kind).is_some_and(|rest| {
-        rest.is_empty()
-            || rest
-                .strip_prefix('_')
-                .is_some_and(|n| n.parse::<u32>().is_ok())
-    });
-    (!auto && block.var_name().is_none()).then(|| block.id.clone())
 }
 
 /// Short line under the block: the wiring of its pin, if it has one.
@@ -731,30 +737,22 @@ mod tests {
     }
 
     #[test]
-    fn web_widgets_are_marks_not_blocks() {
+    fn linking_a_widget_puts_it_next_to_its_target() {
         let mut state = open_pump();
         let add = serde_json::json!({"type": "web_value", "id": "shown", "params": {"caption": "Давление"}});
         state.run("add_block", &add).expect("widget added");
         let link = serde_json::json!({"from": "pressure.out", "to": "shown.in"});
         state.run("connect", &link).expect("widget linked");
         let view = state.logic_view().expect("logic view");
-        assert!(
-            view.blocks.iter().all(|b| b.id != "shown"),
-            "a widget is not a block of a sheet"
-        );
-        assert!(view.links.iter().all(|l| l.to != "shown.in"));
+        let card = block(&view, "shown");
         assert_eq!(
-            view.page_refs,
-            vec![PageRef {
-                block: "pressure".into(),
-                port: "out".into(),
-                side: "out",
-                widget: "shown".into(),
-                peer: "shown.in".into(),
-                caption: "Давление".into(),
-                page: "web",
-            }]
+            (card.shape, card.label.as_str(), card.page),
+            ("set", "Давление", Some("web"))
         );
+        assert_eq!(card.sheet, block(&view, "pressure").sheet);
+        assert!(card.x > block(&view, "pressure").x);
+        assert!(view.links.iter().any(|l| l.to == "shown.in"));
+        assert!(view.page_refs.is_empty());
     }
 
     #[test]
@@ -821,7 +819,6 @@ mod tests {
         let view = state.logic_view().expect("logic view");
         assert_eq!(block(&view, "pump").note.as_deref(), Some("GPIO26"));
         assert_eq!(block(&view, "low").note, None);
-        assert_eq!(block(&view, "low").alias.as_deref(), Some("low"));
 
         let link = view
             .links

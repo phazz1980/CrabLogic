@@ -18,7 +18,8 @@ export interface BlockNodeData extends Record<string, unknown> {
 
 /**
  * Marks of links to other sheets at one port: «→ 2» at an output, «1 →» at an input. A click opens
- * the other sheet with the block at the other end selected.
+ * the other sheet with the block at the other end selected. A link to a widget of the web page or
+ * of a screen looks like a variable block; a double click opens its constructor.
  */
 function SheetRefMarks({
   blockId,
@@ -26,7 +27,10 @@ function SheetRefMarks({
   side,
   top,
   shift,
+  color,
 }: {
+  /** Signal colour of the port: the wire to a widget mark. */
+  color: string;
   blockId: string;
   refs: SheetRef[];
   side: "in" | "out";
@@ -36,19 +40,31 @@ function SheetRefMarks({
   const goTo = useContext(GoToBlockContext);
   const openPage = useContext(OpenPageContext);
   const refMenu = useContext(SheetRefMenuContext);
+  const widget = refs.some((r) => r.page);
+  const gap = widget ? 16 : 8;
   const position: CSSProperties =
     side === "out"
-      ? { top: top - 8, left: `calc(100% + ${8 + shift}px)` }
-      : { top: top - 8, right: "calc(100% + 8px)" };
+      ? { top: top - (widget ? 10 : 8), left: `calc(100% + ${gap + shift}px)` }
+      : { top: top - (widget ? 10 : 8), right: `calc(100% + ${gap}px)` };
   return (
     <div className="absolute flex gap-0.5" style={position}>
+      {widget && (
+        <span
+          className="pointer-events-none absolute top-1/2 h-px"
+          style={{
+            background: color,
+            width: gap + shift,
+            ...(side === "out" ? { right: "100%" } : { left: "100%" }),
+          }}
+        />
+      )}
       {refs.map((r) => (
         <button
           key={`${r.peer}`}
           type="button"
           title={
             r.page
-              ? `${r.page === "web" ? "Виджет веб-страницы" : "Виджет экрана"} ${r.peer} — щелчок, чтобы открыть; правый щелчок — меню`
+              ? `${r.page === "web" ? "Виджет веб-страницы" : "Виджет экрана"} ${r.peer} — двойной щелчок, чтобы открыть; правый щелчок — меню`
               : `Плата ${r.sheet}: ${r.peer} — щелчок, чтобы перейти; правый щелчок — меню`
           }
           onContextMenu={(e) => {
@@ -56,16 +72,26 @@ function SheetRefMarks({
             e.stopPropagation();
             refMenu(e.clientX, e.clientY, blockId, r);
           }}
-          className="nodrag nopan rounded border border-(--md-primary) bg-(--md-surface-container-highest) px-1 text-[10px] leading-4 whitespace-nowrap text-(--md-primary) hover:bg-(--md-primary-container)"
+          className={cn(
+            "nodrag nopan border whitespace-nowrap",
+            r.page
+              ? "h-5 rounded-[10px] border-(--md-outline) bg-(--md-secondary-container) px-2 text-xs font-medium text-(--md-on-secondary-container) hover:border-(--md-primary)"
+              : "rounded border-(--md-primary) bg-(--md-surface-container-highest) px-1 text-[10px] leading-4 text-(--md-primary) hover:bg-(--md-primary-container)",
+          )}
           onMouseDown={(e) => e.stopPropagation()}
-          onDoubleClick={(e) => e.stopPropagation()}
-          onClick={(e) => {
+          onDoubleClick={(e) => {
             e.stopPropagation();
             if (r.page) openPage(r.page);
-            else goTo(r.block);
+          }}
+          onKeyDown={(e) => {
+            if (r.page && e.key === "Enter") openPage(r.page);
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!r.page) goTo(r.block);
           }}
         >
-          {refLabel(r)}
+          {r.page ? (r.caption ?? r.block) : refLabel(r)}
         </button>
       ))}
     </div>
@@ -130,11 +156,6 @@ function BoxBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
       <div className="truncate px-1 text-xs leading-5 font-bold" style={{ height: HEADER_H }} title={block.label}>
         {block.label}
       </div>
-      {block.alias && (
-        <div className="pointer-events-none absolute -top-3.5 left-0 whitespace-nowrap text-[10px] leading-none text-(--md-primary)">
-          {block.alias}
-        </div>
-      )}
       {Array.from({ length: Math.max(block.inputs.length, block.outputs.length) }, (_, i) => {
         const input = block.inputs[i];
         const output = block.outputs[i];
@@ -380,6 +401,7 @@ export function BlockNode({ data, selected }: NodeProps<BlockFlowNode>) {
                 top={portY(block.shape, i, count(ports), block.h)}
                 // Right of the simulation value of the output, when there is one.
                 shift={side === "out" && data.sim?.[p.name] ? 48 : 0}
+                color={portColor(p)}
               />
             );
           });

@@ -172,7 +172,8 @@ fn ports(block: &crab_core::Block, def: Option<&BlockDef>, r: Rect) -> Vec<PortP
     let Some(def) = def else {
         return Vec::new();
     };
-    let tag = matches!(block.kind.as_str(), VAR_GET | VAR_SET);
+    let tag = matches!(block.kind.as_str(), VAR_GET | VAR_SET)
+        || crate::size::widget_tag(block, Some(def));
     let mut out = Vec::new();
     for (i, p) in def.active_inputs(&block.params).enumerate() {
         let i = i32::try_from(i).unwrap_or(0);

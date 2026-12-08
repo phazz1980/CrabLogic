@@ -3,7 +3,7 @@
 
 use crab_core::library::{BlockDef, PortDef};
 use crab_core::vars::{VAR_GET, VAR_SET};
-use crab_core::Block;
+use crab_core::{Block, ParamValue};
 
 use crate::GRID;
 
@@ -19,6 +19,12 @@ pub const MIN_BOX_W: i32 = 64;
 /// Caption drawn on the block: the variable of `get`/`set`, the chosen symbol (`a > b`), the
 /// library symbol (`&`, `TON`) or the block name.
 pub fn block_title(block: &Block, def: Option<&BlockDef>) -> String {
+    if widget_tag(block, def) {
+        return match block.params.get("caption") {
+            Some(ParamValue::Text(t)) if !t.trim().is_empty() => t.clone(),
+            _ => block.tag.clone().unwrap_or_else(|| block.id.clone()),
+        };
+    }
     if let Some(var) = block.var_name() {
         return var.to_owned();
     }
@@ -41,11 +47,21 @@ fn chosen_symbol(block: &Block, def: &BlockDef) -> Option<String> {
     param.choice_label(value).map(str::to_owned)
 }
 
+/// A widget card with one value: drawn like a variable, its caption inside.
+pub fn widget_tag(block: &Block, def: Option<&BlockDef>) -> bool {
+    crab_core::project::is_widget_kind(&block.kind)
+        && def.is_some_and(|d| {
+            d.active_inputs(&block.params).count() <= 1
+                && d.active_outputs(&block.params).count() <= 1
+        })
+}
+
 /// Width and height of the block, whole px; the width is a multiple of [`GRID`].
 pub fn block_size(block: &Block, def: Option<&BlockDef>) -> (i32, i32) {
     let text = block_title(block, def);
     match block.kind.as_str() {
         VAR_GET => (tag_width(&text), TAG_H),
+        _ if widget_tag(block, def) => (tag_width(&text), TAG_H),
         VAR_SET => {
             let en = def.is_some_and(|d| d.inputs.len() > 1);
             (tag_width(&text), if en { TAG_H * 2 } else { TAG_H })

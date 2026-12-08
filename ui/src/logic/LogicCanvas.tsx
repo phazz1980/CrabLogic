@@ -769,7 +769,11 @@ function CanvasInner({
                       isValidConnection={isValidConnection}
                       onDelete={onDelete}
                       onSelectionChange={onSelect}
-                      onNodeDoubleClick={(_event, node) => onOpenProperties(node.id)}
+                      onNodeDoubleClick={(_event, node) => {
+                        const page = byId.get(node.id)?.page;
+                        if (page) openPageRef.current(page);
+                        else onOpenProperties(node.id);
+                      }}
                       onNodeContextMenu={onNodeContextMenu}
                       onEdgeContextMenu={onEdgeContextMenu}
                       // No browser menu over the sheet: it has nothing for the schema.

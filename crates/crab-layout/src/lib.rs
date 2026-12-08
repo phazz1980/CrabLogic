@@ -16,7 +16,7 @@ pub use check::{
 pub use place::{free_spot, place_free, untangle, untangle_sheet};
 pub use route::route;
 
-pub use size::{block_size, block_title, HEAD_H, MIN_BOX_W, ROW_H, TAG_H};
+pub use size::{block_size, block_title, widget_tag, HEAD_H, MIN_BOX_W, ROW_H, TAG_H};
 pub use world::{world, BoxItem, Net, PortPin, Rect, Sink, World, SHEET_STRIDE};
 
 /// Grid of the sheets, px.

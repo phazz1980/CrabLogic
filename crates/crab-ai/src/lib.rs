@@ -545,7 +545,10 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
             let (from, to) = (port("from")?, port("to")?);
             ctx.edit(&mut |p| {
                 p.connect(&lib, from.clone(), to.clone())
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string())?;
+                place_widget_by(p, &lib, &from.block, &to.block, true);
+                place_widget_by(p, &lib, &to.block, &from.block, false);
+                Ok(())
             })?;
             Ok(ok(ctx, &lib))
         }
@@ -1185,6 +1188,32 @@ pub fn report(project: &Project, lib: &Library) -> Value {
 
 /// Ports and parameters that are present on each block instance (conditions
 /// `when` evaluated), for drawing the block: id → {inputs, outputs, params}.
+/// A widget linked in the constructor gets its block on the sheet of the other end: to the left
+/// of it when the widget feeds it, to the right when it is fed.
+fn place_widget_by(p: &mut Project, lib: &Library, widget: &str, other: &str, feeds: bool) {
+    if !p.is_widget(widget) || p.layout.blocks.contains_key(widget) {
+        return;
+    }
+    let Some(at) = p.layout.blocks.get(other).copied() else {
+        return;
+    };
+    let width = |id: &str| {
+        p.logic.block(id).map_or(0, |b| {
+            let def = lib.resolve(&p.logic, b).map(|l| &l.def);
+            crab_layout::block_size(b, def).0
+        })
+    };
+    let x = if feeds {
+        at.x - width(widget) - 60
+    } else {
+        at.x + width(other) + 60
+    };
+    p.layout
+        .blocks
+        .insert(widget.to_owned(), BlockPos { x, ..at });
+    crab_layout::place_free(p, lib, widget);
+}
+
 fn block_view(p: &Project, lib: &Library) -> Value {
     let mut view = serde_json::Map::new();
     for b in &p.logic.blocks {
