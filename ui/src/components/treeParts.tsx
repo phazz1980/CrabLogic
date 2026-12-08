@@ -38,6 +38,7 @@ export function TreeRow({
   onDoubleClick,
   onContextMenu,
   title,
+  action,
 }: {
   name: string;
   ty: string;
@@ -51,6 +52,7 @@ export function TreeRow({
   onDoubleClick: () => void;
   onContextMenu: (x: number, y: number) => void;
   title?: string;
+  action?: ReactNode;
 }) {
   return (
     <div
@@ -82,6 +84,7 @@ export function TreeRow({
       <span className={cn("shrink-0 text-[11px]", detailWarn ? "text-[var(--md-warning)]" : "text-muted-foreground")}>
         {detail}
       </span>
+      {action}
     </div>
   );
 }

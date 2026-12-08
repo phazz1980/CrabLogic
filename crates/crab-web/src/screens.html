@@ -35,10 +35,12 @@
 .mrow .cap { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mrow .kd { color: var(--muted); font-size: 11px; }
 .mrow button { padding: 1px 6px; }
-/* Inside the editor (?embed): the palette is in its right panel, the display settings in its left one. */
+/* Inside the editor (?embed): the palette is in its right panel, the display settings are the gear of its row in the tree. */
 .embed body { grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: 1fr auto; }
 .embed header, .embed #palette { display: none !important; }
 .embed #status { grid-column: 1 / 3; }
+#side[hidden] { display: none; }
+.embed body:has(> #side[hidden]) main { grid-column: 1 / 3; }
 /* Properties of a screen widget: a window over the editor, as in the page constructor. */
 .dlg-back { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
   background: rgb(0 0 0 / .4); padding: 16px; }
@@ -298,33 +300,23 @@ function renderDispProps(d) {
   const el = $("props");
   el.textContent = "";
   const b = blocksOf().find((x) => x.id === selected);
-  const h = document.createElement("h2");
-  el.appendChild(h);
-  if (dview === "menu") return renderItemProps(el, h, d, b && b.type === "menu_item" ? b : null);
-  const w = b && DISP_KINDS.includes(b.type) && bp(b, "display", "") === d.id ? b : null;
-  if (!w) {
-    h.textContent = `Дисплей ${d.id}`;
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = EMBED
-      ? "Перетащите виджет из панели справа на экран, затем двигайте и растягивайте его. Настройки дисплея — в панели слева."
-      : "Выберите виджет в палитре слева (щелчок или перетаскивание на экран), затем перетащите и растяните его на экране. Параметры самого дисплея (модель, адрес, шина) — в схеме.";
-    el.appendChild(p);
-    return;
+  if (dview === "menu") {
+    $("side").hidden = false;
+    const h = document.createElement("h2");
+    el.appendChild(h);
+    return renderItemProps(el, h, d, b && b.type === "menu_item" ? b : null);
   }
-  h.textContent = `${types[w.type]?.name || w.type} · ${w.id}`;
+  // A screen view has no side panel: only the warning about a widget off the screen needs one.
+  const w = b && DISP_KINDS.includes(b.type) && bp(b, "display", "") === d.id ? b : null;
   const g = geom(d);
-  const hint = document.createElement("p");
-  hint.className = "hint";
-  hint.textContent = "Положение и размер задаются мышью на экране. Двойной щелчок по виджету (или Enter) открывает его свойства.";
-  el.appendChild(hint);
-  if (outside(wrect(w), g)) {
+  if (w && outside(wrect(w), g)) {
     const bad = document.createElement("p");
     bad.className = "hint";
     bad.style.color = "var(--err)";
     bad.textContent = `Виджет выходит за экран ${g.W}×${g.H}: сборка прошивки откажется.`;
     el.appendChild(bad);
   }
+  $("side").hidden = !el.firstChild;
 }
 
 // ---- properties window of a screen widget ----
@@ -836,6 +828,7 @@ function render() {
   if (!d) {
     buildPalette([], () => {}, "");
     $("props").textContent = "";
+    $("side").hidden = true;
     return;
   }
   const sub = $("dsub");

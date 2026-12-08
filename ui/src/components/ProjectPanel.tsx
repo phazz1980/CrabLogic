@@ -38,7 +38,6 @@ import type { Mode } from "@/components/NavRail";
 import type { PanelSelection } from "@crab/shared/panel/selection";
 import { PanelProperties } from "@/panel/PanelProperties";
 import { WebPagePanel } from "@/components/WebPagePanel";
-import { DisplaySettings } from "@/components/ScreensPanels";
 import { designerView, onDesignerView, sendToDesigner } from "@crab/shared/components/designerLink";
 import {
   INPUT_TAG_TYPES,
@@ -826,7 +825,6 @@ export function ProjectPanel({
             onDesigner={(id) => sendToDesigner({ display: id })}
           />
         )}
-        {mode === "screens" && <DisplaySettings revision={revision} onOpenProperties={onOpenProperties} onError={onError} />}
 
         {mode === "logic" && tree && tab === "tree" && logicTree(tree)}
         {mode === "logic" && tree && tab === "blocks" && (

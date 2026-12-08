@@ -4,6 +4,7 @@ import type { BlockRow, BusEdit, DisplayGroup, I2cTree, RoleGroup, TagItem, Uart
 import type { MenuItem } from "@/components/ContextMenu";
 import { Switch } from "@/components/Switch";
 import { Empty, SubGroup, TreeRow } from "@/components/treeParts";
+import { SettingsIcon } from "@/components/SettingsIcon";
 import { UartDialog } from "@/components/UartDialog";
 import { I2cDialog } from "@/components/I2cDialog";
 import { cn } from "@/lib/utils";
@@ -336,6 +337,21 @@ export function DisplaysFolder({
                   e.dataTransfer.setData(TAG_DRAG_TYPE, d.row.id);
                   e.dataTransfer.effectAllowed = "copy";
                 }}
+                action={
+                  <button
+                    type="button"
+                    title="Настройки дисплея"
+                    aria-label="Настройки дисплея"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      actions.onSettings(d.row.id);
+                    }}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <SettingsIcon className="size-3.5" />
+                  </button>
+                }
                 onClick={() => onDesigner(d.row.id)}
                 onDoubleClick={() => actions.onSettings(d.row.id)}
                 onContextMenu={(x, y) => {
