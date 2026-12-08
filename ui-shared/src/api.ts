@@ -365,6 +365,8 @@ export interface ViewLink {
   ty: PortTy;
   /** Hand-set x of the vertical segment of the wire, sheet px. */
   bend?: number;
+  /** Hand-set y of the horizontal segment of the wire, sheet px. */
+  bend_y?: number;
 }
 
 export interface LogicView {

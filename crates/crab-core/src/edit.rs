@@ -841,6 +841,11 @@ impl Project {
         self.change_wire(to, |w| w.bend = bend);
     }
 
+    /// Sets (or with `None` clears) the manual y of the horizontal segment of a link.
+    pub fn set_wire_bend_y(&mut self, to: &PortRef, bend_y: Option<f32>) {
+        self.change_wire(to, |w| w.bend_y = bend_y);
+    }
+
     /// Breaks a link into two labelled stubs on the sheet, or joins it back.
     pub fn set_wire_broken(&mut self, to: &PortRef, broken: bool) {
         self.change_wire(to, |w| w.broken = broken);
@@ -1720,6 +1725,23 @@ group = \"Тест\"
     }
 
     #[test]
+    fn wire_bend_y_follows_rename_and_delete() {
+        let lib = library();
+        let mut p = project();
+        let a = p.add_block(&lib, "src", POS).unwrap();
+        let s = p.add_block(&lib, "sink", POS).unwrap();
+        let to = PortRef::new(&s, "in");
+        p.connect(&lib, PortRef::new(&a, "out"), to.clone())
+            .unwrap();
+        p.set_wire_bend_y(&to, Some(200.0));
+        p.rename_block(&s, "target").unwrap();
+        assert_eq!(p.layout.wires["target.in"].bend_y, Some(200.0));
+        assert!(!p.layout.wires.contains_key(&format!("{s}.in")));
+        p.remove_block("target").unwrap();
+        assert!(p.layout.wires.is_empty());
+    }
+
+    #[test]
     fn manual_route_follows_its_link() {
         let lib = library();
         let mut p = project();
@@ -1743,6 +1765,16 @@ group = \"Тест\"
         assert!(p.layout.wires.is_empty());
         p.set_wire_bend(&to, Some(60.0));
         p.remove_block("target").unwrap();
+        assert!(p.layout.wires.is_empty());
+        // The two bends are set apart: setting one keeps the other, clearing both leaves nothing.
+        p.set_wire_bend(&to, Some(120.0));
+        p.set_wire_bend_y(&to, Some(40.0));
+        p.set_wire_bend(&to, None);
+        assert_eq!(p.layout.wires["target.in"].bend_y, Some(40.0));
+        p.set_wire_bend(&to, Some(120.0));
+        p.set_wire_bend_y(&to, None);
+        assert_eq!(p.layout.wires["target.in"].bend, Some(120.0));
+        p.set_wire_bend(&to, None);
         assert!(p.layout.wires.is_empty());
         // Breaking a link keeps only the flag; joining it again leaves nothing behind.
         p.set_wire_broken(&to, true);

@@ -129,6 +129,9 @@ pub struct ViewLink {
     /// Hand-set x of the vertical segment (`WireRoute::bend`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bend: Option<f32>,
+    /// Hand-set y of the horizontal segment (`WireRoute::bend_y`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bend_y: Option<f32>,
 }
 
 /// Properties of one block for the properties dialog.
@@ -327,6 +330,11 @@ pub fn logic_view(p: &Project, lib: &Library) -> LogicView {
                 .wires
                 .get(&Layout::wire_key(&l.to))
                 .and_then(|w| w.bend),
+            bend_y: p
+                .layout
+                .wires
+                .get(&Layout::wire_key(&l.to))
+                .and_then(|w| w.bend_y),
         })
         .collect();
     LogicView {

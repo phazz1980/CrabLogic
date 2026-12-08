@@ -129,7 +129,7 @@ function buildEdges(view: LogicView, sheet: number, selected: Set<string>): Edge
       target: toBlock,
       targetHandle: inHandle(toPort),
       type: "sim",
-      data: { source: link.from, bend: link.bend },
+      data: { source: link.from, bend: link.bend, bendY: link.bend_y },
       selected: selected.has(link.to),
       style: { stroke: linkColor(link.ty), strokeWidth: 1.5 },
     } as Edge);
@@ -553,8 +553,13 @@ function CanvasInner({
     })();
   };
 
-  /** The vertical segment of a link was dragged to `x` (null: back to the automatic path). */
-  const onBend = (to: string, x: number | null) => void runBatch([["set_wire_bend", { to, x }]]);
+  /** A segment of a link was dragged: `x` the vertical one, `y` the horizontal (null: back to the automatic path). */
+  const onBend = (to: string, axis: "x" | "y", value: number | null) =>
+    void runBatch(
+      axis === "x"
+        ? [["set_wire_bend", { to, x: value }]]
+        : [["set_wire_bend_y", { to, y: value }]],
+    );
 
   const isValidConnection: IsValidConnection<Edge> = (c) =>
     handlePort(c.sourceHandle, "out") !== null && handlePort(c.targetHandle, "in") !== null;

@@ -9,33 +9,31 @@ import {
 } from "@xyflow/react";
 import { simEdgeLook } from "@crab/shared/logic/simFormat";
 import { useSimHz, useSimValue } from "@/logic/simStore";
+import { EDGE_RADIUS, EDGE_STUB, GRID, wireShape } from "@/logic/wireShape";
 
-/** Corner radius of the link bends. */
-export const EDGE_RADIUS = 4;
-
-/** Length of the straight stub that leaves a port before the link turns (React Flow's default is 20). */
-export const EDGE_STUB = 10;
-
-/** Saves a dragged vertical segment of a link (`null`: automatic path again). */
+/** Saves a dragged segment of a link: `x` the vertical one, `y` the horizontal one (`null`: automatic path). */
 export const WireBendContext = createContext<
-  (to: string, x: number | null) => void
+  (to: string, axis: "x" | "y", value: number | null) => void
 >(() => {});
-
-const GRID = 10;
 
 export interface SimEdgeData extends Record<string, unknown> {
   /** Hand-set x of the vertical segment, sheet px. */
   bend?: number;
+  /** Hand-set y of the horizontal segment, sheet px. */
+  bendY?: number;
   /** The source output, `"block.port"`: its simulation value sets the look of the link. */
   source: string;
 }
 
 export type SimFlowEdge = Edge<SimEdgeData, "sim">;
 
+const snap = (v: number) => Math.round(v / GRID) * GRID;
+
 /**
  * A link of the logic: a smooth-step path whose width follows the simulation value of its source.
  * The link reads the value from the frame store itself, so a frame redraws only the links whose
  * bool flipped; rewriting the edge array on every frame made React Flow redo all links and stutter.
+ * Two handles move the segments by hand: the vertical one (forward links) and the horizontal one.
  */
 export function SimEdge({
   id,
@@ -53,56 +51,84 @@ export function SimEdge({
 }: EdgeProps<SimFlowEdge>) {
   const onBend = useContext(WireBendContext);
   const { screenToFlowPosition } = useReactFlow();
-  const [drag, setDrag] = useState<number | null>(null);
+  // Values dragged by hand, shown until the view is saved and comes back with the data.
+  const [dragX, setDragX] = useState<number | null>(null);
+  const [dragY, setDragY] = useState<number | null>(null);
   // Distance from the pointer to the handle centre at the grab, so the line does not jump to the pointer.
-  const grab = useRef<number | null>(null);
+  const grabX = useRef<number | null>(null);
+  const grabY = useRef<number | null>(null);
   // The saved position arrives with the reloaded view; until then the line stays where it was dropped
   // (clearing it at once showed the old route for a moment).
   useEffect(() => {
-    if (grab.current === null) setDrag(null);
+    if (grabX.current === null) setDragX(null);
+    if (grabY.current === null) setDragY(null);
   }, [data]);
-  // A link running forward has a vertical segment to drag; a link running back keeps its own route.
-  const forward = targetX > sourceX + 2 * GRID;
-  const clamp = (x: number) =>
-    Math.min(Math.max(x, sourceX + GRID), targetX - GRID);
-  // A saved bend can end up outside the link once a block is moved.
-  const saved = drag ?? data?.bend;
-  const bend = saved === undefined ? undefined : clamp(saved);
+  // A link going forward keeps its vertical segment inside the two stubs.
+  const clampX = (x: number) => Math.min(Math.max(x, sourceX + GRID), targetX - GRID);
+  const shape = wireShape(
+    { x: sourceX, y: sourceY },
+    { x: targetX, y: targetY },
+    dragX ?? data?.bend,
+    dragY ?? data?.bendY,
+  );
+  const path =
+    shape.path ??
+    getSmoothStepPath({
+      sourceX,
+      sourceY,
+      sourcePosition,
+      targetX,
+      targetY,
+      targetPosition,
+      borderRadius: EDGE_RADIUS,
+      offset: EDGE_STUB,
+      centerX: shape.centerX,
+      centerY: shape.centerY,
+    })[0];
   const value = useSimValue(data?.source ?? "");
   const hz = useSimHz(data?.source ?? "");
-  const [path, labelX, labelY] = getSmoothStepPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-    borderRadius: EDGE_RADIUS,
-    offset: EDGE_STUB,
-    centerX: forward ? bend : undefined,
-  });
   const look = simEdgeLook(value === undefined ? undefined : { value, hz });
-  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+  const flow = (e: React.PointerEvent<HTMLDivElement>) =>
+    screenToFlowPosition({ x: e.clientX, y: e.clientY });
+  const startDragX = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    grab.current = labelX - screenToFlowPosition({ x: e.clientX, y: e.clientY }).x;
+    grabX.current = (shape.vertical?.x ?? 0) - flow(e).x;
   };
-  const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+  const moveDragX = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-    setDrag(
-      clamp(
-        Math.round(
-          (screenToFlowPosition({ x: e.clientX, y: e.clientY }).x + (grab.current ?? 0)) / GRID,
-        ) * GRID,
-      ),
-    );
+    setDragX(clampX(snap(flow(e).x + (grabX.current ?? 0))));
   };
-  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+  const endDragX = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
     e.currentTarget.releasePointerCapture(e.pointerId);
-    grab.current = null;
-    if (drag !== null) onBend(id, drag);
+    grabX.current = null;
+    if (dragX !== null) onBend(id, "x", dragX);
   };
+  const startDragY = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    grabY.current = shape.horizontal.y - flow(e).y;
+  };
+  const moveDragY = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    setDragY(snap(flow(e).y + (grabY.current ?? 0)));
+  };
+  const endDragY = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    e.currentTarget.releasePointerCapture(e.pointerId);
+    grabY.current = null;
+    if (dragY !== null) onBend(id, "y", dragY);
+  };
+  const handleClass =
+    "nodrag nopan absolute size-3 rounded-sm border border-primary bg-background";
+  // Above the edge layer, or a click lands on the link and not on the handle.
+  const handleStyle = (x: number, y: number) => ({
+    transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`,
+    pointerEvents: "all" as const,
+    zIndex: 1000,
+  });
+  const showHandles = selected || dragX !== null || dragY !== null;
   return (
     <>
       <BaseEdge
@@ -114,21 +140,27 @@ export function SimEdge({
         className={look.flow ? "sim-edge-flow" : undefined}
         style={{ ...style, strokeWidth: look.width, opacity: look.opacity }}
       />
-      {forward && (selected || drag !== null) && (
+      {showHandles && (
         <EdgeLabelRenderer>
+          {shape.vertical && (
+            <div
+              title="Потяните, чтобы сдвинуть линию; двойной щелчок — вернуть путь"
+              className={`${handleClass} cursor-ew-resize`}
+              style={handleStyle(shape.vertical.x, shape.vertical.y)}
+              onPointerDown={startDragX}
+              onPointerMove={moveDragX}
+              onPointerUp={endDragX}
+              onDoubleClick={() => data?.bend !== undefined && onBend(id, "x", null)}
+            />
+          )}
           <div
-            title="Потяните, чтобы сдвинуть линию; двойной щелчок — вернуть путь"
-            className="nodrag nopan absolute size-3 cursor-ew-resize rounded-sm border border-primary bg-background"
-            style={{
-              transform: `translate(-50%, -50%) translate(${drag ?? labelX}px, ${labelY}px)`,
-              pointerEvents: "all",
-              // Above the edge layer, or a click lands on the link and not on the handle.
-              zIndex: 1000,
-            }}
-            onPointerDown={startDrag}
-            onPointerMove={moveDrag}
-            onPointerUp={endDrag}
-            onDoubleClick={() => data?.bend !== undefined && onBend(id, null)}
+            title="Потяните, чтобы сдвинуть горизонтальный участок; двойной щелчок — вернуть путь"
+            className={`${handleClass} cursor-ns-resize`}
+            style={handleStyle(shape.horizontal.x, shape.horizontal.y)}
+            onPointerDown={startDragY}
+            onPointerMove={moveDragY}
+            onPointerUp={endDragY}
+            onDoubleClick={() => data?.bendY !== undefined && onBend(id, "y", null)}
           />
         </EdgeLabelRenderer>
       )}

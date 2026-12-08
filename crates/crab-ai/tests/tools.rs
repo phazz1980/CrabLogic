@@ -1867,3 +1867,28 @@ fn removed_panel_element_goes_to_the_trash() {
         .join(&id)
         .exists());
 }
+
+#[test]
+fn wire_bend_y_is_set_apart_from_bend() {
+    let mut c = ctx("wire_bend_y");
+    let key = "led.in";
+    run(&mut c, "set_wire_bend_y", json!({"to": key, "y": 40.0})).unwrap();
+    assert_eq!(c.project.layout.wires[key].bend_y, Some(40.0));
+    // The vertical segment is set on its own and keeps the horizontal one.
+    run(&mut c, "set_wire_bend", json!({"to": key, "x": 120.0})).unwrap();
+    assert_eq!(c.project.layout.wires[key].bend, Some(120.0));
+    assert_eq!(c.project.layout.wires[key].bend_y, Some(40.0));
+    // Null brings back the automatic path for that segment only.
+    run(&mut c, "set_wire_bend_y", json!({"to": key, "y": null})).unwrap();
+    assert_eq!(c.project.layout.wires[key].bend_y, None);
+    assert_eq!(c.project.layout.wires[key].bend, Some(120.0));
+    run(&mut c, "set_wire_bend", json!({"to": key, "x": null})).unwrap();
+    assert!(!c.project.layout.wires.contains_key(key));
+    // No link into the input: refused.
+    assert!(run(
+        &mut c,
+        "set_wire_bend_y",
+        json!({"to": "button.out", "y": 1.0})
+    )
+    .is_err());
+}

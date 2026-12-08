@@ -46,9 +46,13 @@ pub const DEFAULT_BACKGROUND_PERIOD_MS: u32 = 10;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct WireRoute {
     /// Where the middle segment runs, in sheet coordinates: x of the vertical segment
-    /// for a link going forward, y of the horizontal one for a link going back.
+    /// for a link going forward. The egui editor also keeps the y of a link going back here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bend: Option<f32>,
+    /// y of the horizontal segment in sheet coordinates, for a link going forward or back.
+    /// Set on its own: setting `bend` or `bend_y` leaves the other one as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_y: Option<f32>,
     /// Drawn as two labelled stubs, like a link between sheets.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub broken: bool,
@@ -142,4 +146,33 @@ fn whole_px<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
         Px::Float(v) => v.round() as i64,
     };
     i32::try_from(v).map_err(|_| serde::de::Error::custom(format!("координата {v} вне диапазона")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_bends_round_trip_and_old_files_still_load() {
+        // Old file: only `bend`, read unchanged; the new field is not written while unset.
+        let old = "[wire.\"b.in\"]\nbend = 120.0\n";
+        let layout: Layout = toml::from_str(old).unwrap();
+        assert_eq!(layout.wires["b.in"].bend_y, None);
+        assert!(!toml::to_string(&layout).unwrap().contains("bend_y"));
+
+        // Both bends saved, read back, and cleared again.
+        let mut layout = layout;
+        layout.wires.get_mut("b.in").unwrap().bend_y = Some(-40.5);
+        let text = toml::to_string(&layout).unwrap();
+        let back: Layout = toml::from_str(&text).unwrap();
+        assert_eq!(back, layout);
+        assert_eq!(back.wires["b.in"].bend, Some(120.0));
+        assert_eq!(back.wires["b.in"].bend_y, Some(-40.5));
+
+        let mut back = back;
+        back.wires.get_mut("b.in").unwrap().bend_y = None;
+        let text = toml::to_string(&back).unwrap();
+        assert!(!text.contains("bend_y"), "{text}");
+        assert_eq!(toml::from_str::<Layout>(&text).unwrap(), back);
+    }
 }
