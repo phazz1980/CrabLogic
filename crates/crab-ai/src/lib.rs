@@ -1192,9 +1192,16 @@ fn block_view(p: &Project, lib: &Library) -> Value {
             continue;
         };
         let port = |d: &crab_core::PortDef| json!({"name": d.name, "label": d.label, "type": d.ty, "default": d.default});
+        // What the block is, for lists that name it: its variable, widget caption or type name.
+        let title = match (b.var_name(), b.params.get("caption")) {
+            (Some(var), _) => var,
+            (None, Some(ParamValue::Text(t))) if !t.trim().is_empty() => t,
+            _ => &def.info.name,
+        };
         view.insert(
             b.id.clone(),
             json!({
+                "title": title,
                 "inputs": def.active_inputs(&b.params).map(port).collect::<Vec<_>>(),
                 "outputs": def.active_outputs(&b.params).map(port).collect::<Vec<_>>(),
                 "params": def.active_params(&b.params).map(|d| &d.name).collect::<Vec<_>>(),

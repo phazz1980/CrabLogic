@@ -181,6 +181,11 @@ function canFeed(from, to) {
   if (from === "int" && to === "float") return true;
   return from === to;
 }
+// A port in a list: the name of the block first, then what the block is.
+function refLabel(ref) {
+  const id = ref.split(".")[0], title = (schema.view || {})[id]?.title;
+  return title && title !== id ? `${ref} — ${title}` : ref;
+}
 function sources(inputType) {
   // all block outputs of a compatible type (the schema view lists the active ports)
   const out = [];
@@ -203,8 +208,8 @@ function bindingsSection(el, b) {
       const cur = ((schema.logic.link || []).find((l) => l.to === `${b.id}.${inp.name}`) || {}).from || "";
       const sel = document.createElement("select");
       sel.appendChild(new Option("— не подключено —", ""));
-      for (const s of sources(inp.type)) sel.appendChild(new Option(s, s));
-      if (cur && ![...sel.options].some((o) => o.value === cur)) sel.appendChild(new Option(cur, cur));
+      for (const s of sources(inp.type)) sel.appendChild(new Option(refLabel(s), s));
+      if (cur && ![...sel.options].some((o) => o.value === cur)) sel.appendChild(new Option(refLabel(cur), cur));
       sel.value = cur;
       sel.onchange = () => act(async () => {
         if (!sel.value) await api("disconnect", { to: `${b.id}.${inp.name}` });
@@ -233,11 +238,11 @@ function bindingsSection(el, b) {
         for (const inp of v.inputs || []) {
           const dst = `${id}.${inp.name}`;
           if (canFeed(o.type, inp.type) && (dst === cur || !links.some((l) => l.to === dst))) {
-            sel.appendChild(new Option(dst, dst));
+            sel.appendChild(new Option(refLabel(dst), dst));
           }
         }
       }
-      if (cur && ![...sel.options].some((op) => op.value === cur)) sel.appendChild(new Option(cur, cur));
+      if (cur && ![...sel.options].some((op) => op.value === cur)) sel.appendChild(new Option(refLabel(cur), cur));
       sel.value = cur;
       sel.onchange = () => act(async () => {
         if (cur) await api("disconnect", { to: cur });
@@ -250,7 +255,7 @@ function bindingsSection(el, b) {
       if (to.length > 1) {
         const p = document.createElement("div");
         p.className = "hint";
-        p.textContent = `Ещё: ${to.slice(1).join(", ")}`;
+        p.textContent = `Ещё: ${to.slice(1).map(refLabel).join(", ")}`;
         el.appendChild(p);
       }
     }
