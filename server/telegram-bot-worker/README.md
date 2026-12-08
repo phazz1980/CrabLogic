@@ -7,7 +7,14 @@
 - `GET /health` — проверка работы (`{"ok": true}`)
 - `GET /items` (`?all=1`, `?kind=bug|wish`) — список тикетов из D1
 - `GET /export?hours=24` (`&chat=ID`, `&format=text|json`) — выгрузка переписки группы
-- `POST /items/<id>/status` (`{"status": "work"|"done", "note": "..."}`) — сменить статус и сразу опубликовать отчёт в Telegram-группе
+- `POST /items` (`{"chat_id": -100.., "message_id": 264, "kind": "bug"|"wish", "text": "..."}`) — тикет из сообщения чата; `chat_id/message_id` стоят в начале строк `/export`, `text` необязателен
+- `POST /items/<id>/status` (`{"status": "work"|"done", "note": "..."}`) — сменить статус: `work` — только реакция ✍ на исходное сообщение, `done` — сводка в группу
+- `POST /items/done` (`{"items": [{"id": 1, "note": "..."}]}`) — закрыть несколько тикетов одной сводкой без цитат
+
+Проверка без Telegram и D1: `node test.mjs`
+
+## Вопросы в группе
+Каждое обычное сообщение разбирает Workers AI (привязка `AI`). Если это похоже на баг или пожелание, бот отвечает кнопками «Баг / Пожелание / Нет»; нажать может автор или администратор. В `allowed_updates` вебхука должен быть `callback_query` (по умолчанию есть).
 
 ## Секреты (Cloudflare Workers Secrets)
 - `TELEGRAM_BOT_TOKEN` — токен бота

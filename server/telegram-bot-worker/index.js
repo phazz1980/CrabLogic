@@ -48,13 +48,15 @@ async function tgCall(env, method, payload) {
 }
 
 async function replyText(env, chatId, text, replyToId = null) {
+  let ok = true;
   for (let i = 0; i < text.length; i += TG_LIMIT) {
     const payload = { chat_id: chatId, text: text.slice(i, i + TG_LIMIT) };
     if (replyToId && i === 0) {
       payload.reply_parameters = { message_id: replyToId, allow_sending_without_reply: true };
     }
-    await tgCall(env, "sendMessage", payload);
+    ok = (await tgCall(env, "sendMessage", payload)) && ok;
   }
+  return ok;
 }
 
 function messageLink(chatId, messageId) {
@@ -168,30 +170,37 @@ async function replyHtml(env, chatId, blocks, replyToId = null) {
   }
 }
 
-async function announce(env, item, newStatus, note) {
-  if (item.chat_id == null) return false;
-  const head = (item.text || "").trim().split(/\r?\n/)[0].slice(0, 200);
-  const isBug = item.kind === "bug";
-  let msg =
-    newStatus === "work"
-      ? isBug
-        ? `🛠 Баг #${item.id} взят в работу: ${head}`
-        : `🛠 Пожелание #${item.id} в работе: ${head}`
-      : isBug
-        ? `✅ Баг #${item.id} исправлен: ${head}`
-        : `✨ Пожелание #${item.id} реализовано: ${head}`;
-  if (note) msg += `\nОтчёт: ${note}`;
-  const payload = { chat_id: item.chat_id, text: msg };
-  if (newStatus === "work") {
-    payload.disable_notification = true;
-  }
-  if (item.src_message_id) {
-    payload.reply_parameters = { message_id: item.src_message_id, allow_sending_without_reply: true };
-  }
-  return tgCall(env, "sendMessage", payload);
+function summaryLine(item) {
+  const text = item.note || (item.text || "").trim().split(/\r?\n/)[0].slice(0, 200);
+  return `${KIND_ICON[item.kind] || "•"} #${item.id}: ${text}`;
 }
 
-async function setStatus(env, id, newStatus, note) {
+// One plain message per chat for all closed items, not a reply to each source message.
+async function publishDone(env, items) {
+  const chats = new Map();
+  for (const item of items) {
+    if (item.chat_id == null) continue;
+    if (!chats.has(item.chat_id)) chats.set(item.chat_id, []);
+    chats.get(item.chat_id).push(summaryLine(item));
+  }
+  let ok = chats.size > 0;
+  for (const [chatId, lines] of chats) {
+    ok = (await replyText(env, chatId, `✅ Сделано:\n\n${lines.join("\n\n")}`)) && ok;
+  }
+  return ok;
+}
+
+// "In work" is only a reaction on the source message, no text.
+async function reactInWork(env, item) {
+  if (item.chat_id == null || !item.src_message_id) return false;
+  return tgCall(env, "setMessageReaction", {
+    chat_id: item.chat_id,
+    message_id: item.src_message_id,
+    reaction: [{ type: "emoji", emoji: "✍" }],
+  });
+}
+
+async function updateStatus(env, id, newStatus, note) {
   const item = await env.DB.prepare(
     "SELECT id, kind, text, chat_id, src_message_id, status FROM items WHERE id=?"
   )
@@ -204,24 +213,20 @@ async function setStatus(env, id, newStatus, note) {
   await env.DB.prepare("UPDATE items SET status=?, note=? WHERE id=?")
     .bind(newStatus, note, id)
     .run();
+  return { outcome: "ok", item: { ...item, status: newStatus, note } };
+}
+
+async function setStatus(env, id, newStatus, note) {
+  const res = await updateStatus(env, id, newStatus, note);
+  if (res.outcome !== "ok") return res;
   let announced = false;
   try {
-    announced = await announce(env, item, newStatus, note);
+    announced =
+      newStatus === "work" ? await reactInWork(env, res.item) : await publishDone(env, [res.item]);
   } catch (e) {
     console.error(`announce failed: ${e}`);
   }
-  const head = (item.text || "").trim().split(/\r?\n/)[0].slice(0, 200);
-  const isBug = item.kind === "bug";
-  let message =
-    newStatus === "work"
-      ? isBug
-        ? `🛠 Баг #${id} взят в работу: ${head}`
-        : `🛠 Пожелание #${id} в работе: ${head}`
-      : isBug
-        ? `✅ Баг #${id} исправлен: ${head}`
-        : `✨ Пожелание #${id} реализовано: ${head}`;
-  if (note) message += `\nОтчёт: ${note}`;
-  return { outcome: "ok", message, announced };
+  return { outcome: "ok", announced };
 }
 
 function formatAuthor(user) {
@@ -241,7 +246,81 @@ function fmtDateTime(ts) {
   return new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ");
 }
 
+async function createItem(env, chatId, messageId, kind, text) {
+  const msg = await env.DB.prepare(
+    "SELECT user_name, ts, text FROM messages WHERE chat_id=? AND message_id=?"
+  )
+    .bind(chatId, messageId)
+    .first();
+  if (!msg) return { outcome: "missing" };
+  const res = await env.DB.prepare(
+    "INSERT OR IGNORE INTO items (kind, text, author, chat_id, src_message_id, ts, source) VALUES (?,?,?,?,?,?,?)"
+  )
+    .bind(kind, text || msg.text, msg.user_name, chatId, messageId, msg.ts, "chat")
+    .run();
+  if (!res.meta.changes) return { outcome: "conflict" };
+  return { outcome: "ok", id: res.meta.last_row_id };
+}
+
+const CLASSIFY_PROMPT =
+  "Ты разбираешь чат пользователей программы CrabLogic (визуальное программирование микроконтроллеров). " +
+  "Ответь одним словом. bug — сообщение прямо описывает неисправность программы или прошивки. " +
+  "wish — прямо просит добавить или изменить что-то в программе. " +
+  "no — всё остальное: вопросы как пользоваться, болтовня, благодарности, ответы, сомнения.";
+
+// Asks in the group right away; the ticket appears only after a button press.
+async function offerTicket(env, chatId, messageId, text) {
+  if (!env.AI || text.length < 20) return;
+  const out = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+    messages: [
+      { role: "system", content: CLASSIFY_PROMPT },
+      { role: "user", content: text.slice(0, 2000) },
+    ],
+    max_tokens: 5,
+    temperature: 0,
+  });
+  const kind = String(out?.response || "").toLowerCase().match(/^\W*(bug|wish)\b/)?.[1];
+  if (!kind) return;
+  const button = (label, k) => ({ text: label, callback_data: `t:${k}:${messageId}` });
+  await tgCall(env, "sendMessage", {
+    chat_id: chatId,
+    text: kind === "bug" ? "Похоже на баг. Записать?" : "Похоже на пожелание. Записать?",
+    disable_notification: true,
+    reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
+    reply_markup: {
+      inline_keyboard: [[button("🐞 Баг", "bug"), button("💡 Пожелание", "wish"), button("✖ Нет", "no")]],
+    },
+  });
+}
+
+async function handleButton(env, q) {
+  const data = String(q.data || "").match(/^t:(bug|wish|no):(\d+)$/);
+  const chatId = q.message?.chat?.id;
+  const answer = (text) => tgCall(env, "answerCallbackQuery", { callback_query_id: q.id, text });
+  if (!data || !parseIdSet(env.ALLOWED_CHAT_IDS).has(chatId)) return answer();
+  const [, kind, id] = data;
+  const msg = await env.DB.prepare("SELECT user_id FROM messages WHERE chat_id=? AND message_id=?")
+    .bind(chatId, Number(id))
+    .first();
+  if (q.from.id !== msg?.user_id && !parseIdSet(env.ADMIN_USER_IDS).has(q.from.id)) {
+    return answer("Ответить может автор сообщения или администратор.");
+  }
+  const target = { chat_id: chatId, message_id: q.message.message_id };
+  if (kind === "no") {
+    await tgCall(env, "deleteMessage", target);
+    return answer();
+  }
+  const res = await createItem(env, chatId, Number(id), kind, "");
+  const text =
+    res.outcome === "ok"
+      ? `Записано: ${kind === "bug" ? "баг" : "пожелание"} #${res.id}`
+      : "Такая запись уже есть.";
+  await tgCall(env, "editMessageText", { ...target, text });
+  return answer();
+}
+
 async function handleUpdate(env, update) {
+  if (update.callback_query) return handleButton(env, update.callback_query);
   const m = update.message || update.edited_message;
   if (!m || !m.chat) return;
   const rawText = m.text || m.caption || "";
@@ -376,7 +455,7 @@ async function handleUpdate(env, update) {
   }
 
   // Collect ordinary group messages
-  if (m.chat.type === "private" || (m.from && m.from.is_bot) || !chatOk) return;
+  if (m.chat.type === "private" || (m.from?.is_bot && m.sender_chat?.id !== chatId) || !chatOk) return;
   if (update.edited_message) return;
   const author = formatAuthor(m.from);
   const replyTo = m.reply_to_message ? m.reply_to_message.message_id : null;
@@ -394,6 +473,7 @@ async function handleUpdate(env, update) {
       replyTo
     )
     .run();
+  await offerTicket(env, chatId, m.message_id, rawText);
 }
 
 export default {
@@ -455,7 +535,7 @@ export default {
         return jsonResp({ error: "invalid query parameters" }, 400);
       }
       const sinceTs = Math.floor(Date.now() / 1000 - hours * 3600);
-      let q = "SELECT chat_title, user_name, ts, text FROM messages WHERE ts >= ?";
+      let q = "SELECT chat_id, message_id, chat_title, user_name, ts, text FROM messages WHERE ts >= ?";
       const binds = [sinceTs];
       if (chatId !== null) {
         q += " AND chat_id = ?";
@@ -467,7 +547,7 @@ export default {
       let text = rows
         .map((r) => {
           const prefix = chatId === null ? `[${r.chat_title}] ` : "";
-          return `${prefix}${fmtDateTime(r.ts)} ${r.user_name}: ${r.text}`;
+          return `${prefix}[${r.chat_id}/${r.message_id}] ${fmtDateTime(r.ts)} ${r.user_name}: ${r.text}`;
         })
         .join("\n");
       if (text.length > MAX_PROMPT_CHARS) {
@@ -480,6 +560,19 @@ export default {
         });
       }
       return jsonResp({ hours, count: rows.length, text });
+    }
+
+    // Ticket from a collected chat message, so nobody has to type /bug or /wish.
+    if (request.method === "POST" && url.pathname === "/items") {
+      const body = await request.json().catch(() => null);
+      const { chat_id, message_id, kind, text } = body || {};
+      if (!Number.isInteger(chat_id) || !Number.isInteger(message_id) || !Object.hasOwn(KINDS, kind)) {
+        return jsonResp({ error: "expected {chat_id, message_id, kind, text?}" }, 400);
+      }
+      const res = await createItem(env, chat_id, message_id, kind, String(text || "").trim());
+      if (res.outcome === "missing") return jsonResp({ error: "message not found" }, 404);
+      if (res.outcome === "conflict") return jsonResp({ error: "item already exists" }, 409);
+      return jsonResp({ ok: true, id: res.id });
     }
 
     const statusMatch =
@@ -504,7 +597,24 @@ export default {
       if (res.outcome === "missing") return jsonResp({ error: "item not found" }, 404);
       if (res.outcome === "conflict")
         return jsonResp({ error: "item already at or past this status" }, 409);
-      return jsonResp({ ok: true, id, status, message: res.message, announced: res.announced });
+      return jsonResp({ ok: true, id, status, announced: res.announced });
+    }
+
+    if (request.method === "POST" && url.pathname === "/items/done") {
+      const body = await request.json().catch(() => null);
+      const list = body?.items;
+      if (!Array.isArray(list) || !list.every((x) => Number.isInteger(x?.id) && x.id > 0)) {
+        return jsonResp({ error: "expected {items: [{id, note}]}" }, 400);
+      }
+      const done = [];
+      const skipped = [];
+      for (const { id, note } of list) {
+        const res = await updateStatus(env, id, "done", String(note || "").trim());
+        if (res.outcome === "ok") done.push(res.item);
+        else skipped.push(id);
+      }
+      const announced = await publishDone(env, done);
+      return jsonResp({ ok: true, done: done.map((i) => i.id), skipped, announced });
     }
 
     return jsonResp({ error: "not found" }, 404);

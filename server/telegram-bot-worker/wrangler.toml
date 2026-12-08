@@ -7,3 +7,6 @@ preview_urls = false
 binding = "DB"
 database_name = "crablogic-tg-bot"
 database_id = "a8d663f1-6632-4b28-aa5b-fdc11facc981"
+
+[ai]
+binding = "AI"
