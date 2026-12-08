@@ -223,12 +223,31 @@ function bindingsSection(el, b) {
       const cur = ((schema.logic.link || []).find((l) => l.to === `${b.id}.${inp.name}`) || {}).from || "";
       const sel = document.createElement("select");
       sel.appendChild(new Option("— не подключено —", ""));
-      addPorts(sel, sources(inp.type));
+      const from = sources(inp.type);
+      addPorts(sel, from);
+      // A variable with no reading block yet: choosing it puts one on a sheet.
+      const read = new Set(blocksOf().filter((x) => x.type === "var_get").map((x) => x.var));
+      // As `VarType::signal`: every integer type is one `int` signal.
+      const signal = (t) => (t === "bool" ? "bool" : t === "float" || t === "double" ? "float" : t === "String" ? "string" : "int");
+      const spare = (schema.logic.var || []).filter((v) => !read.has(v.name) && canFeed(signal(v.type), inp.type));
+      if (spare.length) {
+        const group = document.createElement("optgroup");
+        group.label = "Переменные";
+        for (const v of spare) group.appendChild(new Option(v.name, `var:${v.name}`));
+        sel.appendChild(group);
+      }
       if (cur && ![...sel.options].some((o) => o.value === cur)) sel.appendChild(new Option(refLabel(cur), cur));
       sel.value = cur;
       sel.onchange = () => act(async () => {
         if (!sel.value) await api("disconnect", { to: `${b.id}.${inp.name}` });
-        else await api("connect", { from: sel.value, to: `${b.id}.${inp.name}` });
+        else {
+          let source = sel.value;
+          if (source.startsWith("var:")) {
+            const made = await api("add_variable_block", { var: source.slice(4), write: false });
+            source = `${made.id}.out`;
+          }
+          await api("connect", { from: source, to: `${b.id}.${inp.name}` });
+        }
       });
       const lab = document.createElement("label");
       lab.className = "f";

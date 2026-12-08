@@ -1234,7 +1234,8 @@ fn place_widget_by(p: &mut Project, lib: &Library, widget: &str, other: &str, fe
 fn block_view(p: &Project, lib: &Library) -> Value {
     let mut view = serde_json::Map::new();
     for b in &p.logic.blocks {
-        let Some(def) = lib.get(&b.kind).map(|l| &l.def) else {
+        // `resolve`, not `get`: variable blocks are not in the library, their ports follow the variable.
+        let Some(def) = lib.resolve(&p.logic, b).map(|l| &l.def) else {
             continue;
         };
         let port = |d: &crab_core::PortDef| json!({"name": d.name, "label": d.label, "type": d.ty, "default": d.default});

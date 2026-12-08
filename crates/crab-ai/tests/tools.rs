@@ -1892,3 +1892,23 @@ fn wire_bend_y_is_set_apart_from_bend() {
     )
     .is_err());
 }
+
+#[test]
+fn the_schema_view_lists_the_ports_of_variable_blocks() {
+    let mut c = ctx("var-view");
+    run(
+        &mut c,
+        "set_variable",
+        json!({"name": "level", "type": "int"}),
+    )
+    .unwrap();
+    let made = run(
+        &mut c,
+        "add_variable_block",
+        json!({"var": "level", "write": false}),
+    )
+    .unwrap();
+    let id = made["id"].as_str().unwrap();
+    let schema = run(&mut c, "get_schema", json!({})).unwrap();
+    assert_eq!(schema["view"][id]["outputs"][0]["type"], "int");
+}
