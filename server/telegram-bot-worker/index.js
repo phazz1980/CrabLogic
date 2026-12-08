@@ -22,6 +22,16 @@ function jsonResp(payload, status = 200) {
   });
 }
 
+// Strict UTF-8: a cp1251 body from a Windows shell must not reach the group as "�" garbage.
+async function readJson(request) {
+  try {
+    const utf8 = new TextDecoder("utf-8", { fatal: true });
+    return JSON.parse(utf8.decode(await request.arrayBuffer()));
+  } catch {
+    return null;
+  }
+}
+
 function parseIdSet(raw) {
   const set = new Set();
   for (const part of String(raw || "").split(",")) {
@@ -293,21 +303,36 @@ async function offerTicket(env, chatId, messageId, text) {
   });
 }
 
-async function isChatAdmin(env, chatId, userId) {
+async function chatMember(env, chatId, userId) {
   const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getChatMember`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ chat_id: chatId, user_id: userId }),
   });
   const body = await res.json().catch(() => null);
-  return ["creator", "administrator"].includes(body?.result?.status);
+  return body?.result;
+}
+
+async function isChatAdmin(env, chatId, userId) {
+  return ["creator", "administrator"].includes((await chatMember(env, chatId, userId))?.status);
+}
+
+// Anyone can write to a bot privately, so only members of an allowed group are listened to there.
+async function isGroupMember(env, userId) {
+  for (const groupId of parseIdSet(env.ALLOWED_CHAT_IDS)) {
+    const m = await chatMember(env, groupId, userId);
+    if (["creator", "administrator", "member"].includes(m?.status) || m?.is_member) return true;
+  }
+  return false;
 }
 
 async function handleButton(env, q) {
   const data = String(q.data || "").match(/^t:(bug|wish|no):(\d+)$/);
   const chatId = q.message?.chat?.id;
   const answer = (text) => tgCall(env, "answerCallbackQuery", { callback_query_id: q.id, text });
-  if (!data || !parseIdSet(env.ALLOWED_CHAT_IDS).has(chatId)) return answer();
+  // In a private chat only stored (group members') messages can turn into tickets.
+  const own = q.message?.chat?.type === "private" && chatId === q.from.id;
+  if (!data || !(own || parseIdSet(env.ALLOWED_CHAT_IDS).has(chatId))) return answer();
   const [, kind, id] = data;
   const msg = await env.DB.prepare("SELECT user_id FROM messages WHERE chat_id=? AND message_id=?")
     .bind(chatId, Number(id))
@@ -347,6 +372,8 @@ async function handleUpdate(env, update) {
   // Fail closed: an empty ALLOWED_CHAT_IDS allows no chat.
   const chatOk = allowedChats.has(chatId);
   const staffOk = chatOk || (m.chat.type === "private" && userId !== null && admins.has(userId));
+  const canReport = async () =>
+    chatOk || (m.chat.type === "private" && userId !== null && (await isGroupMember(env, userId)));
 
   const cmdMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/);
   if (cmdMatch) {
@@ -359,7 +386,7 @@ async function handleUpdate(env, update) {
     }
 
     if (cmd === "bug" || cmd === "wish") {
-      if (!chatOk) return;
+      if (!(await canReport())) return;
       let text = argStr;
       let src = m.message_id;
       if (m.reply_to_message) {
@@ -491,7 +518,7 @@ async function handleUpdate(env, update) {
   }
 
   // Collect ordinary group messages
-  if (m.chat.type === "private" || (m.from?.is_bot && m.sender_chat?.id !== chatId) || !chatOk) return;
+  if ((m.from?.is_bot && m.sender_chat?.id !== chatId) || !(await canReport())) return;
   if (update.edited_message) return;
   const author = formatAuthor(m.from);
   const replyTo = m.reply_to_message ? m.reply_to_message.message_id : null;
@@ -600,7 +627,7 @@ export default {
 
     // Ticket from a collected chat message, so nobody has to type /bug or /wish.
     if (request.method === "POST" && url.pathname === "/items") {
-      const body = await request.json().catch(() => null);
+      const body = await readJson(request);
       const { chat_id, message_id, kind, text } = body || {};
       if (!Number.isInteger(chat_id) || !Number.isInteger(message_id) || !Object.hasOwn(KINDS, kind)) {
         return jsonResp({ error: "expected {chat_id, message_id, kind, text?}" }, 400);
@@ -615,14 +642,9 @@ export default {
       request.method === "POST" && url.pathname.match(/^\/items\/(\d+)\/status$/);
     if (statusMatch) {
       const id = Number(statusMatch[1]);
-      let body;
-      try {
-        body = await request.json();
-      } catch {
-        return jsonResp({ error: "invalid json" }, 400);
-      }
+      const body = await readJson(request);
       if (!body || typeof body !== "object") {
-        return jsonResp({ error: "json object expected" }, 400);
+        return jsonResp({ error: "UTF-8 json object expected" }, 400);
       }
       const status = body.status;
       const note = String(body.note || "").trim();
@@ -637,7 +659,7 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/items/done") {
-      const body = await request.json().catch(() => null);
+      const body = await readJson(request);
       const list = body?.items;
       if (!Array.isArray(list) || !list.every((x) => Number.isInteger(x?.id) && x.id > 0)) {
         return jsonResp({ error: "expected {items: [{id, note}]}" }, 400);

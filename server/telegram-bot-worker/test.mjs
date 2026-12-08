@@ -90,4 +90,22 @@ assert.deepEqual(await hook(del(8)), ["getChatMember", "sendMessage"]);
 assert.match(sent[1][1].text, /администратор/);
 assert.deepEqual(await hook(del(9)), ["getChatMember", "sendMessage"]);
 assert.match(sent[1][1].text, /^Удалено/);
+// A cp1251 body is refused before anything is stored or sent.
+sent.length = 0;
+const cp1251 = new Request("http://x/items/3/status", {
+  method: "POST",
+  headers: { Authorization: "Bearer k" },
+  body: Buffer.from('{"status":"done","note":"òåñò"}', "latin1"),
+});
+assert.equal((await worker.fetch(cp1251, { DB, API_TOKEN: "k" })).status, 400);
+assert.equal(sent.length, 0);
+// Private chat: group members are offered a ticket, strangers are ignored.
+const status = globalThis.fetch;
+const dm = (id) => ({ message: { chat: { id, type: "private" }, message_id: 11, from: { id }, text } });
+assert.deepEqual(await hook(dm(9)), ["getChatMember", "sendMessage"]);
+globalThis.fetch = async (url, init) => {
+  await status(url, init);
+  return new Response(JSON.stringify({ result: { status: "left" } }));
+};
+assert.deepEqual(await hook(dm(12)), ["getChatMember"]);
 console.log("ok");
