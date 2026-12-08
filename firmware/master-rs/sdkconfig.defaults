@@ -42,3 +42,8 @@ CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 # search. The default of 10 sockets (16 active connections) left room for about 6 slaves.
 CONFIG_LWIP_MAX_SOCKETS=40
 CONFIG_LWIP_MAX_ACTIVE_TCP=40
+
+# Web server: the request header buffer (default 512 bytes) overflowed on mobile browsers (Yandex
+# Browser: long User-Agent + Client Hints + cookies) and the server answered "Header fields are too
+# long for the server to interpret". One buffer per server (not per socket), so +1.5 KB of heap.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
