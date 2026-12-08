@@ -3,6 +3,7 @@ export type AppShortcut =
   | "upload"
   | "fullscreen"
   | "save"
+  | "saveAs"
   | "new"
   | "open"
   | "pinLeft"
@@ -72,6 +73,7 @@ export function matchAppShortcut(e: ShortcutEventLike): AppShortcut | null {
   const is = (expectedCode: string, expectedKey: string) =>
     code ? code === expectedCode : key === expectedKey;
 
+  if (is("KeyS", "s") && e.shiftKey) return "saveAs";
   if (is("KeyS", "s")) return "save";
   if (is("KeyN", "n")) return "new";
   if (is("KeyO", "o")) return "open";

@@ -48,6 +48,7 @@ describe("matchAppShortcut", () => {
 
   it("matches save, new, open, and panel pinning shortcuts regardless of layout", () => {
     expect(matchAppShortcut(keyEvent({ key: "ы", code: "KeyS" }))).toBe("save");
+    expect(matchAppShortcut(keyEvent({ key: "Ы", code: "KeyS", shiftKey: true }))).toBe("saveAs");
     expect(matchAppShortcut(keyEvent({ key: "т", code: "KeyN" }))).toBe("new");
     expect(matchAppShortcut(keyEvent({ key: "щ", code: "KeyO" }))).toBe("open");
     expect(matchAppShortcut(keyEvent({ key: "Д", code: "KeyL", shiftKey: true }))).toBe("pinLeft");

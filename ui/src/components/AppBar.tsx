@@ -44,6 +44,8 @@ interface BurgerMenuProps {
   onOpen: () => void;
   onOpenExample?: (id: string) => void;
   onSave: () => void;
+  /** «Сохранить как…»; absent where it makes no sense (browser demo). */
+  onSaveAs?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onCheck: () => void;
@@ -95,6 +97,7 @@ function BurgerMenu({
   onOpen,
   onOpenExample,
   onSave,
+  onSaveAs,
   onUndo,
   onRedo,
   onCheck,
@@ -189,6 +192,9 @@ function BurgerMenu({
               disabled={demoMode ? !hasProject : !hasProject || !hasPath || !status?.dirty}
               onClick={() => pick(onSave)}
             />
+            {onSaveAs && (
+              <MenuAction label="Сохранить как…" shortcut="Ctrl+Shift+S" disabled={!hasProject} onClick={() => pick(onSaveAs)} />
+            )}
             {!demoMode && (
               <>
                 <MenuAction
@@ -415,6 +421,8 @@ export interface AppBarProps {
   onOpen: () => void;
   onOpenExample?: (id: string) => void;
   onSave: () => void;
+  /** «Сохранить как…»; absent where it makes no sense (browser demo). */
+  onSaveAs?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onOpenSettings: (tab: SettingsTab) => void;
@@ -466,6 +474,7 @@ export function AppBar({
   onOpen,
   onOpenExample,
   onSave,
+  onSaveAs,
   onUndo,
   onRedo,
   onOpenSettings,
@@ -536,6 +545,7 @@ export function AppBar({
         onOpen={onOpen}
         onOpenExample={onOpenExample}
         onSave={onSave}
+        onSaveAs={onSaveAs}
         onUndo={onUndo}
         onRedo={onRedo}
         onCheck={onCheck}

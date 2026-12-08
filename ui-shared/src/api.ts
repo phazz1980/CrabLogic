@@ -672,10 +672,10 @@ export function pickProjectFile(): Promise<string | null> {
   return invoke<string | null>("pick_project_file");
 }
 
-/** The system "save as" dialog for a project pulled from the board; null when cancelled. */
-export function pickSaveProjectFile(): Promise<string | null> {
+/** The system "save as" dialog (the board copy by default); null when cancelled. */
+export function pickSaveProjectFile(title?: string, fileName?: string): Promise<string | null> {
   if (!isTauri()) return mockCall(null);
-  return invoke<string | null>("pick_save_project_file");
+  return invoke<string | null>("pick_save_project_file", { title, fileName });
 }
 
 /** A board found in the network; `only_port` — only TCP 4040 answered, nothing else is known. */
@@ -716,6 +716,9 @@ export function pullProject(link: string | null, password: string | null, output
 /** `force` writes over a project file that another program changed (the error starts with `CHANGED_ON_DISK`). */
 export const CHANGED_ON_DISK = "changed-on-disk:";
 
+/** `saveProjectAs` without `overwrite` refuses an existing file; the error starts with `ALREADY_EXISTS`. */
+export const ALREADY_EXISTS = "already-exists:";
+
 export function saveProject(force = false): Promise<Status> {
   if (!isTauri()) {
     mockStatus = { ...mockStatus, dirty: false };
@@ -724,12 +727,12 @@ export function saveProject(force = false): Promise<Status> {
   return invoke<Status>("save_project", { force });
 }
 
-export function saveProjectAs(path: string): Promise<Status> {
+export function saveProjectAs(path: string, overwrite = false): Promise<Status> {
   if (!isTauri()) {
     mockStatus = { ...mockStatus, path, name: path.split(/[\/]/).pop() ?? path, dirty: false };
     return mockCall(mockStatus);
   }
-  return invoke<Status>("save_project_as", { path });
+  return invoke<Status>("save_project_as", { path, overwrite });
 }
 
 export function undo(): Promise<Status> {

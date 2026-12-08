@@ -724,6 +724,31 @@ export default function App() {
       }
     }
   }, [demoMode, runAction, showError, showInfo, status?.path]);
+  /** «Сохранить как…»: the file the user picks becomes the project file; an existing file is asked about first. */
+  const saveAs = useCallback(async () => {
+    if (demoMode || !api.isTauri() || !status?.name) return;
+    const stem = status.path?.split(/[\/]/).pop()?.replace(/\.crab$/i, "") ?? status.name;
+    let target: string | null;
+    try {
+      target = await api.pickSaveProjectFile("Сохранить проект как", `${stem}.crab`);
+    } catch (e) {
+      showError(e);
+      return;
+    }
+    if (!target) return;
+    const file = target;
+    try {
+      await runAction("Сохранено", () => api.saveProjectAs(file), false, true);
+    } catch (e) {
+      if (!errorText(e).startsWith(api.ALREADY_EXISTS)) return showError(e);
+      if (!window.confirm("Файл с таким именем уже есть. Перезаписать его?")) return;
+      try {
+        await runAction("Сохранено", () => api.saveProjectAs(file, true), false, true);
+      } catch (e2) {
+        showError(e2);
+      }
+    }
+  }, [demoMode, runAction, showError, status?.name, status?.path]);
   // Autosave only refreshes the status: no revision bump, no toast.
   const autosave = useCallback(() => {
     const id = ++seq.current;
@@ -771,7 +796,7 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [demoMode, autosaveMinutes, status?.dirty, status?.path, autosave]);
 
-  // Keyboard shortcuts: Ctrl+S save, Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+O open.
+  // Keyboard shortcuts: Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+O open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const action = matchAppShortcut(e);
@@ -789,6 +814,9 @@ export default function App() {
           break;
         case "save":
           void save();
+          break;
+        case "saveAs":
+          void saveAs();
           break;
         case "new":
           requestNewProject();
@@ -812,7 +840,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [demoMode, save, undo, redo, check, upload, busy, status?.name, requestNewProject, requestOpen, leftPinned, rightPinned, setLeftPinned, setRightPinned]);
+  }, [demoMode, save, saveAs, undo, redo, check, upload, busy, status?.name, requestNewProject, requestOpen, leftPinned, rightPinned, setLeftPinned, setRightPinned]);
 
   return (
     <div className="flex h-full flex-col">
@@ -840,6 +868,7 @@ export default function App() {
         onOpen={requestOpen}
         onOpenExample={(id) => void openDemoExample(id)}
         onSave={save}
+        onSaveAs={!demoMode && api.isTauri() ? () => void saveAs() : undefined}
         onUndo={undo}
         onRedo={redo}
         onOpenSettings={(tab) => setSettingsTab(tab)}

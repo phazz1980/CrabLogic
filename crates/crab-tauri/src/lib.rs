@@ -91,16 +91,19 @@ async fn pick_project_file() -> Option<String> {
     None
 }
 
-/// Asks where to save the project read from the board; `None` when cancelled. The name gets
-/// the project extension when the chosen one has none.
+/// Asks where to save a project (the board copy by default, or «Сохранить как»); `None` when
+/// cancelled. The name gets the project extension when the chosen one has none.
 #[cfg(not(target_os = "android"))]
 #[tauri::command]
-async fn pick_save_project_file() -> Option<String> {
+async fn pick_save_project_file(
+    title: Option<String>,
+    file_name: Option<String>,
+) -> Option<String> {
     use crab_core::project::PROJECT_EXT;
     let file = rfd::AsyncFileDialog::new()
-        .set_title("Сохранить проект с платы")
+        .set_title(title.as_deref().unwrap_or("Сохранить проект с платы"))
         .add_filter("Проект CrabLogic", &[PROJECT_EXT])
-        .set_file_name("с_платы.crab")
+        .set_file_name(file_name.as_deref().unwrap_or("с_платы.crab"))
         .save_file()
         .await?;
     let mut path = file.path().to_path_buf();
@@ -112,7 +115,10 @@ async fn pick_save_project_file() -> Option<String> {
 
 #[cfg(target_os = "android")]
 #[tauri::command]
-async fn pick_save_project_file() -> Option<String> {
+async fn pick_save_project_file(
+    _title: Option<String>,
+    _file_name: Option<String>,
+) -> Option<String> {
     None
 }
 
@@ -124,9 +130,13 @@ fn save_project(state: Shared<'_>, force: Option<bool>) -> Result<Status, String
 }
 
 #[tauri::command]
-fn save_project_as(state: Shared<'_>, path: String) -> Result<Status, String> {
+fn save_project_as(
+    state: Shared<'_>,
+    path: String,
+    overwrite: Option<bool>,
+) -> Result<Status, String> {
     let mut app = lock(&state)?;
-    app.save_as(&PathBuf::from(path))?;
+    app.save_as(&PathBuf::from(path), overwrite.unwrap_or(false))?;
     remember(&app);
     Ok(app.status())
 }

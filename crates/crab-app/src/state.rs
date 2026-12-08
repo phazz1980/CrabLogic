@@ -235,6 +235,9 @@ pub struct DeviceItem {
 /// Start of the error `save` returns when the project file was changed by another program; the front end matches it.
 pub const CHANGED_ON_DISK: &str = "changed-on-disk:";
 
+/// Start of the error `save_as` returns when the target file exists and `overwrite` is off.
+pub const ALREADY_EXISTS: &str = "already-exists:";
+
 /// Modification time and length of a project file; `None` for a folder or a missing file.
 fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
@@ -414,9 +417,13 @@ impl AppState {
         Ok(())
     }
 
-    /// Writes the open project to `path` and makes that file the project file.
-    pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
+    /// Writes the open project to `path` and makes that file the project file. An existing file is
+    /// refused unless `overwrite` is set (see [`ALREADY_EXISTS`]); a failed write keeps the current path.
+    pub fn save_as(&mut self, path: &Path, overwrite: bool) -> Result<(), String> {
         let project = self.project.as_mut().ok_or(NO_PROJECT)?;
+        if !overwrite && path.exists() {
+            return Err(format!("{ALREADY_EXISTS} в этом месте уже есть файл"));
+        }
         let previous = std::mem::replace(&mut project.path, path.to_owned());
         if let Err(e) = project.save() {
             project.path = previous;
@@ -2184,7 +2191,7 @@ mod tests {
     fn save_as_then_reopen_equals() {
         let mut state = open_pump();
         let path = temp_file("save-as");
-        state.save_as(&path).expect("save_as");
+        state.save_as(&path, false).expect("save_as");
         assert!(!state.status().dirty);
 
         let mut reopened = AppState::new();
@@ -2198,10 +2205,38 @@ mod tests {
     }
 
     #[test]
+    fn save_as_moves_the_current_path_and_refuses_an_existing_file() {
+        let mut state = open_pump();
+        let first = temp_file("as-first");
+        let second = first.with_file_name("second.crab");
+        state.save_as(&first, false).expect("save under a new path");
+        assert_eq!(state.status().path, Some(first.display().to_string()));
+
+        state
+            .save_as(&second, false)
+            .expect("save under another new path");
+        assert_eq!(state.status().path, Some(second.display().to_string()));
+
+        let err = state
+            .save_as(&first, false)
+            .expect_err("existing file refused");
+        assert!(err.starts_with(ALREADY_EXISTS), "{err}");
+        assert_eq!(
+            state.status().path,
+            Some(second.display().to_string()),
+            "path kept after refusal"
+        );
+
+        state.save_as(&first, true).expect("overwrite when asked");
+        assert_eq!(state.status().path, Some(first.display().to_string()));
+        std::fs::remove_dir_all(first.parent().expect("parent")).ok();
+    }
+
+    #[test]
     fn save_is_refused_after_the_file_changed_on_disk() {
         let mut state = open_pump();
         let path = temp_file("changed");
-        state.save_as(&path).expect("save_as");
+        state.save_as(&path, false).expect("save_as");
         state.save().expect("save after own save");
         state.save().expect("second own save");
 
