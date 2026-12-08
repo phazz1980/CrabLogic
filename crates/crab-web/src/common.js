@@ -201,6 +201,25 @@ function addPorts(sel, refs) {
     sel.appendChild(group);
   }
 }
+// Variables with no block of the kind (`var_get` reads, `var_set` writes) on the sheets yet:
+// choosing one puts the block there (`fromList`).
+function addVariables(sel, kind, fits) {
+  // As `VarType::signal`: every integer type is one `int` signal.
+  const signal = (t) => (t === "bool" ? "bool" : t === "float" || t === "double" ? "float" : t === "String" ? "string" : "int");
+  const there = new Set(blocksOf().filter((x) => x.type === kind).map((x) => x.var));
+  const spare = (schema.logic.var || []).filter((v) => !there.has(v.name) && fits(signal(v.type)));
+  if (!spare.length) return;
+  const group = document.createElement("optgroup");
+  group.label = "Переменные";
+  for (const v of spare) group.appendChild(new Option(v.name, `var:${v.name}`));
+  sel.appendChild(group);
+}
+// The port chosen in a list; a variable gets its block first.
+async function fromList(value, write) {
+  if (!value.startsWith("var:")) return value;
+  const made = await api("add_variable_block", { var: value.slice(4), write });
+  return `${made.id}.${write ? "in" : "out"}`;
+}
 function sources(inputType) {
   // all block outputs of a compatible type (the schema view lists the active ports)
   const out = [];
@@ -225,29 +244,12 @@ function bindingsSection(el, b) {
       sel.appendChild(new Option("— не подключено —", ""));
       const from = sources(inp.type);
       addPorts(sel, from);
-      // A variable with no reading block yet: choosing it puts one on a sheet.
-      const read = new Set(blocksOf().filter((x) => x.type === "var_get").map((x) => x.var));
-      // As `VarType::signal`: every integer type is one `int` signal.
-      const signal = (t) => (t === "bool" ? "bool" : t === "float" || t === "double" ? "float" : t === "String" ? "string" : "int");
-      const spare = (schema.logic.var || []).filter((v) => !read.has(v.name) && canFeed(signal(v.type), inp.type));
-      if (spare.length) {
-        const group = document.createElement("optgroup");
-        group.label = "Переменные";
-        for (const v of spare) group.appendChild(new Option(v.name, `var:${v.name}`));
-        sel.appendChild(group);
-      }
+      addVariables(sel, "var_get", (t) => canFeed(t, inp.type));
       if (cur && ![...sel.options].some((o) => o.value === cur)) sel.appendChild(new Option(refLabel(cur), cur));
       sel.value = cur;
       sel.onchange = () => act(async () => {
         if (!sel.value) await api("disconnect", { to: `${b.id}.${inp.name}` });
-        else {
-          let source = sel.value;
-          if (source.startsWith("var:")) {
-            const made = await api("add_variable_block", { var: source.slice(4), write: false });
-            source = `${made.id}.out`;
-          }
-          await api("connect", { from: source, to: `${b.id}.${inp.name}` });
-        }
+        else await api("connect", { from: await fromList(sel.value, false), to: `${b.id}.${inp.name}` });
       });
       const lab = document.createElement("label");
       lab.className = "f";
@@ -278,11 +280,12 @@ function bindingsSection(el, b) {
         }
       }
       addPorts(sel, targets);
+      addVariables(sel, "var_set", (t) => canFeed(o.type, t));
       if (cur && ![...sel.options].some((op) => op.value === cur)) sel.appendChild(new Option(refLabel(cur), cur));
       sel.value = cur;
       sel.onchange = () => act(async () => {
         if (cur) await api("disconnect", { to: cur });
-        if (sel.value) await api("connect", { from, to: sel.value });
+        if (sel.value) await api("connect", { from, to: await fromList(sel.value, true) });
       });
       const lab = document.createElement("label");
       lab.className = "f";
