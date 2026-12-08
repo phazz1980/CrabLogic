@@ -30,7 +30,7 @@ export const FALLBACK_GLYPH: Glyph = { kind: "icon", icon: "library" };
 const TEXT_BY_KIND: Record<string, string> = {
   and: "&",
   bit_and: "&",
-  or: "≥1",
+  or: "OR",
   xor: "=1",
   bit_or: "|",
   bit_xor: "^",

@@ -1,7 +1,7 @@
 [block]
 type = "or"
 name = "ИЛИ"
-symbol = "≥1"
+symbol = "OR"
 group = "Базовые элементы"
 description = "Выход true, если хотя бы один из входов (2–16) true."
 

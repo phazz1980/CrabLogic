@@ -127,7 +127,7 @@ const KINDS: Record<string, KindDef> = {
     name: "ИЛИ",
     group: "Базовые элементы",
     description: "Истина, если хотя бы один вход истинен.",
-    symbol: "≥1",
+    symbol: "OR",
     shape: "box",
     inputs: bools("a", "b"),
     outputs: bools("out"),

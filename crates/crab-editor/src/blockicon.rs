@@ -31,7 +31,7 @@ pub fn glyph(kind: &str, group: &str) -> Glyph {
     use Glyph::*;
     let text = match kind {
         "and" | "bit_and" => "&",
-        "or" => "≥1",
+        "or" => "OR",
         "xor" => "=1",
         "bit_or" => "|",
         "bit_xor" => "^",
