@@ -174,6 +174,24 @@ fn save_project_as(
     Ok(app.status())
 }
 
+/// SSIDs remembered on this computer for the parameter `param` of the block type `kind` (the
+/// choices of the SSID field).
+#[tauri::command]
+fn saved_keys(kind: String, param: String) -> Result<Vec<String>, String> {
+    let store = crab_core::LocalValues::open_default().map_err(|e| e.to_string())?;
+    Ok(store.keys(&kind, &param).map(str::to_owned).collect())
+}
+
+/// The value remembered for `key` (e.g. the password of an SSID); `None` when there is none.
+#[tauri::command]
+fn saved_value(kind: String, param: String, key: String) -> Result<Option<String>, String> {
+    let store = crab_core::LocalValues::open_default().map_err(|e| e.to_string())?;
+    Ok(store
+        .get(&kind, &param, &key)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned))
+}
+
 #[tauri::command]
 fn undo(state: Shared<'_>) -> Result<Status, String> {
     let mut app = lock(&state)?;
@@ -985,6 +1003,8 @@ pub fn run() {
             pick_save_project_file,
             save_project,
             save_project_as,
+            saved_keys,
+            saved_value,
             undo,
             redo,
             status,

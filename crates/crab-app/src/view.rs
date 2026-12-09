@@ -225,6 +225,10 @@ pub struct ParamInfo {
     pub description: String,
     /// The parameter is an input of the block (see `param_in`).
     pub as_input: bool,
+    /// This parameter is the key of values kept on this computer (`local` in `block.toml`): the name
+    /// of the parameter they belong to (e.g. `password` for `ssid`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_for: Option<String>,
     /// For a board pin: the pins of the board that fit it; ones other blocks hold cannot be chosen.
     /// `None` for other parameters, a block on an expander or a board without a pin table.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -437,6 +441,11 @@ pub fn block_info(p: &Project, lib: &Library, id: &str) -> Result<BlockInfo, Str
             choices: param.choices.clone(),
             description: param.description.clone(),
             as_input: block.param_in.contains(&param.name),
+            saved_for: def
+                .params
+                .iter()
+                .find(|p| p.local.as_deref() == Some(param.name.as_str()))
+                .map(|p| p.name.clone()),
         })
         .collect();
     Ok(BlockInfo {

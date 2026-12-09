@@ -439,6 +439,8 @@ export interface ParamInfo {
   as_input: boolean;
   /** Board pins a `pin` param can take, when the board has a pin table; taken ones are not free. */
   pins?: PinChoice[];
+  /** This param is the key of values kept on this computer; the name of the param they belong to. */
+  saved_for?: string | null;
 }
 
 export interface PinChoice {
@@ -982,6 +984,18 @@ export function runCommand(name: string, args: unknown): Promise<unknown> {
 export function logicView(): Promise<LogicView> {
   if (!hasBackend()) return mockCall(mockLogicView());
   return callBackend<LogicView>("logic_view");
+}
+
+/** Keys (SSIDs) remembered on this computer for the parameter `param` of the block type `kind`. */
+export function savedKeys(kind: string, param: string): Promise<string[]> {
+  if (!hasBackend()) return mockCall([]);
+  return callBackend<string[]>("saved_keys", { kind, param });
+}
+
+/** The value remembered for `key` (e.g. a password of an SSID), or null when there is none. */
+export function savedValue(kind: string, param: string, key: string): Promise<string | null> {
+  if (!hasBackend()) return mockCall(null);
+  return callBackend<string | null>("saved_value", { kind, param, key });
 }
 
 /** Properties of one block: its parameters with current values. */

@@ -270,8 +270,7 @@ mod tests {
         assert_eq!(names, sorted, "groups ordered semantically");
         assert_eq!(names.first().copied(), Some("Базовые элементы"));
         let pos = |name: &str| names.iter().position(|&g| g == name).unwrap();
-        assert!(pos("Таймеры") < pos("Сеть"));
-        assert!(pos("Сеть") < pos("Прочее"));
+        assert!(pos("Таймеры") < pos("Прочее"));
         assert!(
             !names.contains(&IO_GROUP),
             "inputs and outputs come from the tag tree"

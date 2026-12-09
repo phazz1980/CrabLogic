@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crab_core::library::{ParamDef, ParamKind};
 use crab_core::panel_element::ElementDef;
+use crab_core::LocalValues;
 use crab_core::{Block, Library, Project, WireLink};
 use crab_schematic::edit;
 use crab_schematic::hit::{add_point_index, bus_hit, hit_at, port_at, power_feed, PowerEnd};
@@ -414,7 +415,23 @@ impl AppState {
             .map_err(|e| format!("Не удалось сохранить проект: {e}"))?;
         self.disk_stamp = file_stamp(&project.path);
         self.dirty = false;
+        self.remember_local();
         Ok(())
+    }
+
+    /// Remembers the SSIDs and Wi-Fi passwords of the open project on this computer, as the egui
+    /// editor does on save (`local.rs`). The project file keeps its values. A store that cannot be
+    /// written does not fail the save of the project.
+    fn remember_local(&self) {
+        let (Some(project), Ok(mut store)) = (&self.project, LocalValues::open_default()) else {
+            return;
+        };
+        let before = store.clone();
+        project.remember_local(&self.library, &mut store);
+        if store != before {
+            // shortcut: a failed write of the settings file is silent, the next save writes it again.
+            let _ = store.save();
+        }
     }
 
     /// Writes the open project to `path` and makes that file the project file. An existing file is
@@ -431,6 +448,7 @@ impl AppState {
         }
         self.disk_stamp = file_stamp(path);
         self.dirty = false;
+        self.remember_local();
         Ok(())
     }
 

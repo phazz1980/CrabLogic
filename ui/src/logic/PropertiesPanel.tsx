@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "react";
 import { SettingsIcon } from "@/components/SettingsIcon";
 import * as api from "@crab/shared/api";
 import type { BlockInfo, I2cTree, ParamInfo, VariableInfo } from "@crab/shared/api";
@@ -164,11 +164,12 @@ function DurationField({ param, onCommit }: { param: ParamInfo; onCommit: (v: st
   );
 }
 
-/** Text parameter. Commits on blur or Enter. */
-function TextField({ param, onCommit }: { param: ParamInfo; onCommit: (v: string) => void }) {
+/** Text parameter. Commits on blur or Enter. `keys` are offered as choices (saved SSIDs). */
+function TextField({ param, onCommit, keys = [] }: { param: ParamInfo; onCommit: (v: string) => void; keys?: string[] }) {
   const current = String(param.value ?? "");
   const [draft, setDraft] = useState(current);
   useEffect(() => setDraft(current), [current]);
+  const listId = useId();
 
   const commit = () => {
     const text = draft.trim();
@@ -176,17 +177,47 @@ function TextField({ param, onCommit }: { param: ParamInfo; onCommit: (v: string
   };
 
   return (
-    <input
-      type="text"
-      className={INPUT_CLASS}
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
-      }}
-    />
+    <>
+      <input
+        type="text"
+        className={INPUT_CLASS}
+        value={draft}
+        list={keys.length > 0 ? listId : undefined}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
+      />
+      {keys.length > 0 && (
+        <datalist id={listId}>
+          {keys.map((k) => (
+            <option key={k} value={k} />
+          ))}
+        </datalist>
+      )}
+    </>
   );
+}
+
+/** Keys remembered on this computer for a key parameter (saved SSIDs); empty when none or unreadable. */
+function useSavedKeys(kind: string | undefined, param: string | undefined): string[] {
+  const [keys, setKeys] = useState<string[]>([]);
+  useEffect(() => {
+    if (!kind || !param) return;
+    let cancelled = false;
+    // The choices are a convenience: a failed read leaves the field as a plain text box.
+    api
+      .savedKeys(kind, param)
+      .then((k) => {
+        if (!cancelled) setKeys(k);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, param]);
+  return keys;
 }
 
 /**
@@ -207,6 +238,7 @@ export function ParamField({
   onCommit: (v: unknown) => void;
   stacked?: boolean;
 }) {
+  const savedKeys = useSavedKeys(param.saved_for ? blockKind : undefined, param.saved_for ?? undefined);
   let control: ReactNode;
   if (param.choices.length > 0) {
     const index = param.choices.findIndex((c) => c.value === param.value);
@@ -270,7 +302,7 @@ export function ParamField({
   } else if (param.kind === "duration") {
     control = <DurationField param={param} onCommit={onCommit} />;
   } else {
-    control = <TextField param={param} onCommit={onCommit} />;
+    control = <TextField param={param} onCommit={onCommit} keys={savedKeys} />;
   }
 
   const hint = [param.description, param.as_input ? "Можно подать со входа блока." : ""].filter(Boolean).join("\n");
@@ -421,13 +453,16 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
     }
     try {
       const own = { name: "set_params", args: { id: info.id, params: { [name]: value } } };
-      if (holder) {
-        // One edit, one undo step: the old holder loses the pin, this block takes it.
-        const free = { name: "set_params", args: { id: holder.block, params: { [holder.param]: -1 } } };
-        await api.runCommand("batch", { commands: [free, own] });
-      } else {
-        await api.runCommand(own.name, own.args);
-      }
+      // A saved SSID brings its saved password (the `local` value of the block) along.
+      const dependent = info.params.find((p) => p.name === name)?.saved_for;
+      const saved = dependent && typeof value === "string" ? await api.savedValue(info.kind, dependent, value) : null;
+      const cmds: { name: string; args: Record<string, unknown> }[] = [];
+      // One edit, one undo step: the old holder loses the pin, this block takes it.
+      if (holder) cmds.push({ name: "set_params", args: { id: holder.block, params: { [holder.param]: -1 } } });
+      cmds.push(own);
+      if (dependent && saved !== null) cmds.push({ name: "set_params", args: { id: info.id, params: { [dependent]: saved } } });
+      if (cmds.length === 1) await api.runCommand(own.name, own.args);
+      else await api.runCommand("batch", { commands: cmds });
     } catch (e) {
       onError(e);
     }
