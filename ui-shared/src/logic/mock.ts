@@ -926,6 +926,7 @@ const MUTATING = new Set([
   "set_variable",
   "remove_variable",
   "add_variable_block",
+  "set_var_write_enable",
   "sheet_edit",
   "set_expander",
   "data_edit",
@@ -1314,6 +1315,21 @@ export function mockCommand(name: string, args: unknown): { result: unknown; cha
           varWrite: write,
         });
         return { id };
+      }
+      case "set_var_write_enable": {
+        const id = str(a, "block");
+        const block = s.blocks.find((x) => x.id === id);
+        if (!block?.varName) throw new Error(`Нет блока переменной «${id}»`);
+        const params = { ...block.params };
+        if (a.on === true) {
+          block.kind = "var_set";
+          block.varWrite = true;
+          params.write_enable = true;
+        } else {
+          delete params.write_enable;
+        }
+        block.params = params;
+        return null;
       }
       default:
         throw new Error(`Неизвестная команда: ${name}`);

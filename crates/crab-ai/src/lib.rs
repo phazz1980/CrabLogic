@@ -276,6 +276,14 @@ pub fn tools() -> Vec<Tool> {
             }, "required": ["var", "write"]}),
         },
         Tool {
+            name: "set_var_write_enable",
+            description: "Включить или выключить вход разрешения записи En у одного блока переменной (var_get или var_set). С En значение пишется в переменную, только пока En = true. Включение превращает блок чтения без связей в запись.",
+            input_schema: json!({"type": "object", "properties": {
+                "block": {"type": "string", "description": "id блока переменной"},
+                "on": {"type": "boolean"}
+            }, "required": ["block", "on"]}),
+        },
+        Tool {
             name: "delete_from_sheet",
             description: "Убрать блок с листа, как Delete в редакторе: сервис (Wi-Fi, MQTT и т. п.) и вход или выход платы (тег) остаются в проекте, их связи и место пропадают; копия тега удаляется; прочие блоки удаляются вместе с связями.",
             input_schema: json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
@@ -842,6 +850,18 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 Ok(())
             })?;
             Ok(json!({"id": new_id, "check": report(ctx.project(), &lib)}))
+        }
+        "set_var_write_enable" => {
+            let block = s("block")?;
+            let on = args
+                .get("on")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "нужен логический аргумент «on»".to_owned())?;
+            ctx.edit(&mut |p| {
+                p.set_var_write_enable(&lib, &block, on)
+                    .map_err(|e| e.to_string())
+            })?;
+            Ok(ok(ctx, &lib))
         }
         "delete_from_sheet" => {
             let id = s("id")?;

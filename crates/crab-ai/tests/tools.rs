@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crab_ai::{call, tools, Context};
-use crab_core::{Library, Project};
+use crab_core::{Library, ParamValue, Project};
 use serde_json::{json, Value};
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -1911,4 +1911,50 @@ fn the_schema_view_lists_the_ports_of_variable_blocks() {
     let id = made["id"].as_str().unwrap();
     let schema = run(&mut c, "get_schema", json!({})).unwrap();
     assert_eq!(schema["view"][id]["outputs"][0]["type"], "int");
+}
+
+#[test]
+fn var_write_enable() {
+    let mut c = ctx("write_enable");
+    run(
+        &mut c,
+        "set_variable",
+        json!({"name": "limit", "type": "float"}),
+    )
+    .unwrap();
+    let id = run(
+        &mut c,
+        "add_variable_block",
+        json!({"var": "limit", "write": false}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    run(
+        &mut c,
+        "set_var_write_enable",
+        json!({"block": id, "on": true}),
+    )
+    .unwrap();
+    let block = c.project.logic.block(&id).unwrap();
+    assert_eq!(block.kind, "var_set");
+    assert_eq!(
+        block.params.get("write_enable"),
+        Some(&ParamValue::Bool(true))
+    );
+    run(
+        &mut c,
+        "set_var_write_enable",
+        json!({"block": id, "on": false}),
+    )
+    .unwrap();
+    assert!(!c
+        .project
+        .logic
+        .block(&id)
+        .unwrap()
+        .params
+        .contains_key("write_enable"));
+    assert!(run(&mut c, "set_var_write_enable", json!({"block": id})).is_err());
 }

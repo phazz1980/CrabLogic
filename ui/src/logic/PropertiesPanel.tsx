@@ -303,8 +303,26 @@ export interface PropertiesPanelProps {
   onError: (e: unknown) => void;
 }
 
-/** Properties of the selected block: its name, description and parameters. */
+/** The write enable of a variable block, shown as its own row (the block gets the En input). */
+const WRITE_ENABLE = "write_enable";
+function writeEnableParam(info: BlockInfo): ParamInfo {
+  const on = info.params.find((p) => p.name === WRITE_ENABLE)?.value === true;
+  return {
+    name: WRITE_ENABLE,
+    label: "Вход разрешения записи (En)",
+    kind: "bool",
+    value: on,
+    default: false,
+    min: null,
+    max: null,
+    choices: [],
+    description:
+      "Только для этого блока: у него появляется логический вход En; значение записывается в переменную, только пока En = true.",
+    as_input: false,
+  };
+}
 /** Blocks that stand on the project's shared I²C bus: their pins come from it, not from the block. */
+/** Properties of the selected block: its name, description and parameters. */
 const I2C_KINDS = ["lcd", "oled", "pcf8574_in", "pcf8574_out"];
 
 export function PropertiesPanel({ blockId, revision, onEdited, onError }: PropertiesPanelProps) {
@@ -314,7 +332,8 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
   const [busOpen, setBusOpen] = useState(false);
   const onBus = info !== null && I2C_KINDS.includes(info.kind);
   const [variable, setVariable] = useState<VariableInfo | null>(null);
-  const varName = info && (info.kind === "var_get" || info.kind === "var_set") ? info.params.find((p) => p.name === "var")?.value : undefined;
+  const varBlock = info !== null && (info.kind === "var_get" || info.kind === "var_set");
+  const varName = info && varBlock ? info.params.find((p) => p.name === "var")?.value : undefined;
 
   // The variable of a read or write block: its type is changed here, on the block.
   useEffect(() => {
@@ -409,6 +428,17 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
       } else {
         await api.runCommand(own.name, own.args);
       }
+    } catch (e) {
+      onError(e);
+    }
+    await onEdited();
+  };
+
+  /** The write enable En of a variable block: only this block gets the input. */
+  const setWriteEnable = async (on: boolean) => {
+    if (!info) return;
+    try {
+      await api.runCommand("set_var_write_enable", { block: info.id, on });
     } catch (e) {
       onError(e);
     }
@@ -516,18 +546,27 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
               </select>
             </label>
           )}
-          {info.params.length === 0 && !info.widgets?.length ? (
+          {varBlock && (
+            <ParamField
+              key={`write_enable:${revision}`}
+              param={writeEnableParam(info)}
+              onCommit={(v) => void setWriteEnable(v === true)}
+            />
+          )}
+          {info.params.length === 0 && !info.widgets?.length && !varBlock ? (
             <div className="px-1 text-xs text-muted-foreground">У блока нет параметров.</div>
           ) : (
-            info.params.map((p) => (
-              <ParamField
-                key={`${p.name}:${revision}`}
-                param={p}
-                blockKind={info.kind}
-                busPin={onBus && bus ? (p.name === "sda" ? bus.sda : p.name === "scl" ? bus.scl : undefined) : undefined}
-                onCommit={(v) => void setParam(p.name, v)}
-              />
-            ))
+            info.params
+              .filter((p) => !(varBlock && p.name === WRITE_ENABLE))
+              .map((p) => (
+                <ParamField
+                  key={`${p.name}:${revision}`}
+                  param={p}
+                  blockKind={info.kind}
+                  busPin={onBus && bus ? (p.name === "sda" ? bus.sda : p.name === "scl" ? bus.scl : undefined) : undefined}
+                  onCommit={(v) => void setParam(p.name, v)}
+                />
+              ))
           )}
         </CardContent>
       </Card>
