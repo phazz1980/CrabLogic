@@ -60,7 +60,7 @@ pub const RADIO_KINDS: [&str; 3] = ["lora_e220", "lora_point", "lora_centre"];
 
 /// UART blocks of exchange: added from the «UART» folder of the left panel (they wait in the tree
 /// until they are dragged onto a sheet) and stay in the tree when taken off a sheet.
-pub const UART_KINDS: [&str; 2] = ["uart_read", "uart_send"];
+pub const UART_KINDS: [&str; 3] = ["uart_read", "uart_send", "uart_config"];
 
 /// Modbus blocks: added and removed from the «Сеть → Modbus» folder of the left panel, not from the
 /// library.

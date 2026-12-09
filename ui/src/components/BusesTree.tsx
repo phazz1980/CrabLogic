@@ -259,7 +259,13 @@ export function UartFolder({ uart, actions }: { uart: UartTree; actions: BusActi
   };
 
   return (
-    <SubGroup card title="UART" defaultOpen={used}>
+    <SubGroup
+      card
+      title="UART"
+      defaultOpen={used}
+      addTitle="Добавить блок настройки UART (скорость и выводы со схемы)"
+      onAdd={() => bus({ action: "add", kind: "uart_config" })}
+    >
       <p className="px-2 text-[11px] leading-snug text-muted-foreground">
         USB — заливка, отладка и монитор порта, без настроек. UART0 у ESP32 занят USB-мостом, у ESP32-C3/S3 — свободный
         порт.

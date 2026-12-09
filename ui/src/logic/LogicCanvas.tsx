@@ -13,7 +13,6 @@ import {
 import {
   Background,
   Controls,
-  MiniMap,
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
@@ -802,13 +801,6 @@ function CanvasInner({
                       style={{ backgroundColor: "var(--md-surface)" }}
                     >
                       <Background gap={10} size={1} bgColor="var(--md-surface)" color={dark ? "#3f4450" : "#cfd3db"} />
-                      <MiniMap
-                        pannable
-                        zoomable
-                        nodeColor={dark ? "#4a4f5a" : "#c9cbd1"}
-                        maskColor={dark ? "rgba(0, 0, 0, 0.55)" : "rgba(255, 255, 255, 0.6)"}
-                        style={{ background: "var(--md-surface-container)", width: 160, height: 100 }}
-                      />
                       <Controls showInteractive={false} />
                     </ReactFlow>
                     </WireBendContext.Provider>
