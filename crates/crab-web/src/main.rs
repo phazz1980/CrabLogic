@@ -438,14 +438,14 @@ mod designer_tests {
         let (status, ctype, body) = get("/screens");
         assert!(status.contains("200") && ctype.starts_with("text/html"));
         assert!(
-            body.contains("Дисплеи"),
+            body.contains("Экраны дисплеев"),
             "{}",
             &body[..body.len().min(300)]
         );
         assert!(!body.contains("{{VERSION}}"));
         // the query string does not change the route
         let (status, _, body) = get("/screens?display=lcd");
-        assert!(status.contains("200") && body.contains("Дисплеи"));
+        assert!(status.contains("200") && body.contains("Экраны дисплеев"));
         let (status, ctype, body) = get("/common.js");
         assert!(status.contains("200") && ctype.starts_with("application/javascript"));
         assert!(body.contains("function api("));
@@ -455,7 +455,7 @@ mod designer_tests {
         assert!(status.contains("200") && ctype.starts_with("application/javascript"));
         assert!(body.contains("window.crabFont"));
         let (_, _, body) = get("/designer");
-        assert!(body.contains("Веб-интерфейс ESP32") && !body.contains("Дисплеи — "));
+        assert!(body.contains("Веб-интерфейс ESP32") && !body.contains("Экраны дисплеев — "));
         assert!(get("/nope").0.contains("404"));
     }
 }

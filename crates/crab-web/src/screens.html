@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CrabLogic — дисплеи</title>
+<title>CrabLogic — экраны дисплеев</title>
 <link rel="stylesheet" href="/common.css">
 <style>
 #screens { margin-bottom: 4px; flex-wrap: wrap; }
@@ -55,7 +55,7 @@
 </head>
 <body>
 <header>
-  <h1>Дисплеи</h1>
+  <h1>Экраны дисплеев</h1>
   <a class="navlink" href="/designer">Веб-интерфейс →</a>
 </header>
 
@@ -207,14 +207,6 @@ function widgetEl(b, g) {
   el.appendChild(rs);
   dragScreenWidget(el, rs, b, g);
   el.addEventListener("dblclick", () => openProps(b.id));
-  el.oncontextmenu = (ev) => {
-    ev.preventDefault();
-    selected = b.id;
-    showMenu(ev.clientX, ev.clientY, [["Удалить виджет", () => act(async () => {
-      await api("remove_block", { id: b.id });
-      selected = null;
-    })]]);
-  };
   return el;
 }
 
@@ -332,24 +324,15 @@ function renderDispProps(d) {
 // ---- properties window of a screen widget ----
 // Screen, column, row and size are set with the mouse on the screen: these are not fields.
 const PLACE_PARAMS = new Set(["display", "screen", "x", "y", "w", "h"]);
-let propsOf = null, propsSnap = null;
+let propsOf = null;
 function openProps(id) {
-  const b = blocksOf().find((x) => x.id === id);
   propsOf = id;
-  propsSnap = b ? snapshotOf(b) : null;
   renderDialog();
   document.querySelector(".dlg input, .dlg select")?.focus();
 }
 function closeProps() {
   propsOf = null;
-  propsSnap = null;
   renderDialog();
-}
-// The values at opening: «Отмена» puts them back (the fields apply at once), «Сохранить» keeps them.
-function snapshotOf(b) {
-  const params = {};
-  for (const p of types[b.type].params) if (!PLACE_PARAMS.has(p.name)) params[p.name] = val(b, p);
-  return params;
 }
 function renderDialog() {
   const old = document.querySelector(".dlg-back");
@@ -393,17 +376,10 @@ function renderDialog() {
   const del = document.createElement("button");
   del.textContent = "Удалить виджет";
   del.onclick = () => act(async () => { await api("remove_block", { id: b.id }); propsOf = null; selected = null; });
-  const cancel = document.createElement("button");
-  cancel.textContent = "Отмена";
-  const snap = propsSnap;
-  cancel.onclick = () => act(async () => { if (snap) await api("set_params", { id: b.id, params: snap }); closeProps(); });
-  const save = document.createElement("button");
-  save.textContent = "Сохранить";
-  save.onclick = closeProps;
-  const acts = document.createElement("div");
-  acts.className = "row";
-  acts.append(cancel, save);
-  foot.append(del, acts);
+  const close = document.createElement("button");
+  close.textContent = "Закрыть";
+  close.onclick = closeProps;
+  foot.append(del, close);
   dlg.appendChild(foot);
   back.appendChild(dlg);
   if (old) old.replaceWith(back); else document.body.appendChild(back);
@@ -412,14 +388,6 @@ function renderDialog() {
 document.addEventListener("keydown", (ev) => {
   if (propsOf || ev.key !== "Enter" || !selected || ev.target.closest?.("input, select, textarea, #side")) return;
   if (blocksOf().some((x) => x.id === selected && DISP_KINDS.includes(x.type))) { ev.preventDefault(); openProps(selected); }
-});
-
-// Delete (or Backspace) removes the selected screen widget, as on the page constructor.
-document.addEventListener("keydown", (ev) => {
-  if (propsOf || (ev.key !== "Delete" && ev.key !== "Backspace") || !selected || ev.target.closest?.("input, select, textarea, #side")) return;
-  if (!blocksOf().some((x) => x.id === selected && DISP_KINDS.includes(x.type))) return;
-  ev.preventDefault();
-  act(async () => { await api("remove_block", { id: selected }); selected = null; });
 });
 
 // ---- menu ----

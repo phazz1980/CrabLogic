@@ -202,7 +202,7 @@ description = "Порядок наложения на странице: видж
 [[param]]
 name = "color"
 type = "string"
-label = "Цвет текста"
+label = "Цвет"
 default = ""
 description = "Основной цвет виджета: #rrggbb или название. Пусто — по умолчанию"
 

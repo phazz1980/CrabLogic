@@ -60,6 +60,12 @@
 #tabs .tab input { width: 130px; padding: 0 4px; font: inherit; }
 #tabs .add { flex: none; border: 0; background: transparent; font-size: 16px; line-height: 1; padding: 4px 8px; color: var(--muted); }
 #tabs .add:hover { color: var(--text); background: var(--cell); }
+.menu { position: fixed; z-index: 60; min-width: 190px; padding: 4px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .25); }
+.menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 5px 10px; font-size: 13px; }
+.menu button:hover:not(:disabled) { background: var(--cell); }
+.menu button:disabled { color: var(--muted); cursor: default; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 /* The widget palette is on the right, above the page settings: narrow tiles, several in a row. */
 body { grid-template-columns: minmax(0, 1fr) 300px; }
 header, #status { grid-column: 1 / 3; }
@@ -87,7 +93,7 @@ body.embed #status { grid-column: 1; }
   <h1>Веб-интерфейс ESP32</h1>
   <button id="addHost" hidden>Добавить блок «Веб-интерфейс»</button>
   <span class="hint" id="hostHint"></span>
-  <a class="navlink" href="/screens">Дисплеи →</a>
+  <a class="navlink" href="/screens">Экраны дисплеев →</a>
 </header>
 
 
@@ -288,14 +294,6 @@ function frameEl(b, el) {
   fr.append(cap, rs);
   fr.title = (String(widgetParam(b, "caption", "")) || b.id) + " — двойной щелчок: свойства";
   fr.addEventListener("dblclick", () => openProps(b.id));
-  fr.oncontextmenu = (ev) => {
-    ev.preventDefault();
-    if (!picked.has(b.id)) pick([b.id]);
-    showMenu(ev.clientX, ev.clientY, [["Удалить виджет", () => act(async () => {
-      await batch(removeCmds([...picked].filter((id) => frames.has(id))));
-      pick([]);
-    })]]);
-  };
   drag(fr, rs, b, el);
   return fr;
 }
@@ -501,6 +499,31 @@ function deletePage(names, host, i) {
     curPage = Math.max(1, Math.min(curPage > i + 1 ? curPage - 1 : curPage, keep.length));
   });
 }
+function closeMenu() {
+  document.querySelector(".menu")?.remove();
+}
+// A small menu at (x, y): items are [text, action, disabled] or "-" for a line.
+function showMenu(x, y, items) {
+  closeMenu();
+  const m = document.createElement("div");
+  m.className = "menu";
+  m.setAttribute("role", "menu");
+  for (const it of items) {
+    if (it === "-") { m.appendChild(document.createElement("hr")); continue; }
+    const [text, run, disabled] = it;
+    const b = document.createElement("button");
+    b.textContent = text;
+    b.disabled = !!disabled;
+    b.onclick = () => { closeMenu(); run(); };
+    m.appendChild(b);
+  }
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 4) + "px";
+  m.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
+}
+document.addEventListener("pointerdown", (ev) => { if (!ev.target.closest(".menu")) closeMenu(); }, true);
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu(); }, true);
 function startRename(tab, names, host, i) {
   const inp = document.createElement("input");
   inp.value = pageName(names, i);
@@ -744,25 +767,16 @@ function renderProps() {
 // ---- properties window of a widget ----
 // Placement is set with the mouse on the page, the layer by the buttons: these are not fields.
 const PLACE_PARAMS = new Set(["page", "col", "row", "w", "h", "layer"]);
-let propsOf = null, propsSnap = null;
+let propsOf = null;
 function openProps(id) {
-  const b = blocksOf().find((x) => x.id === id);
   propsOf = id;
-  propsSnap = b ? snapshotOf(b) : null;
   renderDialog();
   const first = document.querySelector(".dlg input, .dlg select");
   if (first) first.focus();
 }
 function closeProps() {
   propsOf = null;
-  propsSnap = null;
   renderDialog();
-}
-// The values at opening: «Отмена» puts them back (the fields apply at once), «Сохранить» keeps them.
-function snapshotOf(b) {
-  const params = {};
-  for (const p of types[b.type].params) if (!PLACE_PARAMS.has(p.name)) params[p.name] = val(b, p);
-  return params;
 }
 // The widget's layer goes above (or below) every other widget of its page.
 function layerCmd(b, top) {
@@ -827,17 +841,10 @@ function renderDialog() {
   const del = document.createElement("button");
   del.textContent = "Удалить виджет";
   del.onclick = () => act(async () => { await api("remove_block", { id: b.id }); propsOf = null; pick([]); });
-  const cancel = document.createElement("button");
-  cancel.textContent = "Отмена";
-  const snap = propsSnap;
-  cancel.onclick = () => act(async () => { if (snap) await api("set_params", { id: b.id, params: snap }); closeProps(); });
-  const save = document.createElement("button");
-  save.textContent = "Сохранить";
-  save.onclick = closeProps;
-  const acts = document.createElement("div");
-  acts.className = "row";
-  acts.append(cancel, save);
-  foot.append(del, acts);
+  const close = document.createElement("button");
+  close.textContent = "Закрыть";
+  close.onclick = closeProps;
+  foot.append(del, close);
   dlg.appendChild(foot);
   back.appendChild(dlg);
   if (old) old.replaceWith(back); else document.body.appendChild(back);
