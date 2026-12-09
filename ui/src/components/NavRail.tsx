@@ -8,7 +8,7 @@ export type Mode = "logic" | "panel" | "screens" | "web";
 const ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "logic", label: "Логика", icon: Workflow },
   { mode: "panel", label: "Щит", icon: PanelsTopLeft },
-  { mode: "screens", label: "Экраны", icon: Monitor },
+  { mode: "screens", label: "Дисплеи", icon: Monitor },
   { mode: "web", label: "Веб", icon: Globe },
 ];
 

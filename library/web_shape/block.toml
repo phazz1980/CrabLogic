@@ -77,7 +77,7 @@ description = "Толщина линии или контура в пикселя
 [[param]]
 name = "color"
 type = "string"
-label = "Цвет"
+label = "Цвет текста"
 default = ""
 description = "Цвет линии или контура: #rrggbb или название, например red. Пусто — цвет текста страницы"
 

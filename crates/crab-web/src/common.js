@@ -108,6 +108,31 @@ if (EMBED) document.addEventListener("keydown", (ev) => {
   ev.preventDefault();
   toEditor({ type: "crab-key", code: ev.code, shift: ev.shiftKey });
 });
+function closeMenu() {
+  document.querySelector(".menu")?.remove();
+}
+// A small menu at (x, y): items are [text, action, disabled] or "-" for a line.
+function showMenu(x, y, items) {
+  closeMenu();
+  const m = document.createElement("div");
+  m.className = "menu";
+  m.setAttribute("role", "menu");
+  for (const it of items) {
+    if (it === "-") { m.appendChild(document.createElement("hr")); continue; }
+    const [text, run, disabled] = it;
+    const b = document.createElement("button");
+    b.textContent = text;
+    b.disabled = !!disabled;
+    b.onclick = () => { closeMenu(); run(); };
+    m.appendChild(b);
+  }
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 4) + "px";
+  m.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
+}
+document.addEventListener("pointerdown", (ev) => { if (!ev.target.closest(".menu")) closeMenu(); }, true);
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu(); }, true);
 // items: [{ key, name }]; onAdd(key) is called on a click. Rebuilt only when the item list changes.
 function buildPalette(items, onAdd, title) {
   const el = $("palette");
@@ -330,6 +355,7 @@ function paramField(b, p) {
     pick.style.width = "44px";
     txt.value = v || "";
     if (/^#[0-9a-f]{6}$/i.test(txt.value)) pick.value = txt.value;
+    txt.oninput = () => { txt.value = txt.value.replace(/[^0-9a-zA-Z#]/g, ""); };
     txt.onchange = () => set(b, p.name, txt.value.trim());
     pick.onchange = () => set(b, p.name, pick.value);
     inp.append(txt, pick);
