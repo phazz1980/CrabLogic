@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { Button } from "@/components/ui/button";
+
+/** Bytes of the archive downloaded so far; `total` is null when the server does not say. */
+interface DownloadProgress {
+  received: number;
+  total: number | null;
+}
+
+const mb = (bytes: number) => (bytes / 1048576).toFixed(1);
 
 /** Fired by «Справка → Проверить обновления»: the check runs and always answers. */
 export const CHECK_UPDATE_EVENT = "crab-check-update";
@@ -30,6 +39,7 @@ const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in 
  */
 export function UpdateNotice() {
   const [shown, setShown] = useState<Shown | null>(null);
+  const [progress, setProgress] = useState<DownloadProgress | null>(null);
   // A version the user postponed is not offered again by the periodic check.
   const postponed = useRef<string | null>(null);
 
@@ -62,13 +72,18 @@ export function UpdateNotice() {
   if (!shown) return null;
   const close = () => setShown(null);
   const install = async (url: string) => {
+    setProgress(null);
     setShown({ kind: "installing" });
+    const unlisten = await listen<DownloadProgress>("update-progress", (e) => setProgress(e.payload));
     try {
       await invoke("install_update", { url });
     } catch (e) {
       setShown({ kind: "error", text: String(e) });
+    } finally {
+      unlisten();
     }
   };
+  const percent = progress?.total ? Math.min(100, (progress.received / progress.total) * 100) : null;
   return (
     <div
       role="status"
@@ -78,6 +93,21 @@ export function UpdateNotice() {
         <>
           <div className="font-medium">Скачиваю и устанавливаю обновление…</div>
           <div className="text-xs text-muted-foreground">Программа перезапустится сама. Не закрывайте её.</div>
+          {progress && (
+            <div className="mt-2">
+              <div className="h-2 w-full overflow-hidden rounded bg-muted">
+                <div
+                  className={`h-full bg-primary transition-[width] ${percent === null ? "animate-pulse" : ""}`}
+                  style={{ width: percent === null ? "100%" : `${percent}%` }}
+                />
+              </div>
+              <div className="mt-1 text-xs text-muted-foreground">
+                {progress.total
+                  ? `${mb(progress.received)} из ${mb(progress.total)} МБ`
+                  : `${mb(progress.received)} МБ`}
+              </div>
+            </div>
+          )}
         </>
       )}
       {shown.kind === "checking" && <div className="font-medium">Проверяю обновления…</div>}
@@ -92,7 +122,7 @@ export function UpdateNotice() {
               ))}
             </ul>
           )}
-          <div className="mt-3 flex justify-end gap-2">
+          <div className="mt-3 flex flex-wrap justify-end gap-2">
             <Button
               type="button"
               size="sm"

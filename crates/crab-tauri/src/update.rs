@@ -1,7 +1,17 @@
 //! Check for a newer release of the program on GitHub (the repository is public: no token).
 
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use std::io::{Read, Write};
+use tauri::Emitter;
+
+/// Event with the progress of the archive download: bytes so far and the size, if the server says.
+const PROGRESS_EVENT: &str = "update-progress";
+
+#[derive(Clone, Serialize)]
+struct DownloadProgress {
+    received: u64,
+    total: Option<u64>,
+}
 use std::time::Duration;
 
 const REPO: &str = "phazz1980/CrabLogic";
@@ -159,8 +169,12 @@ fn install_dir() -> Result<std::path::PathBuf, String> {
     }
 }
 
-/// Downloads the archive to `dest`.
-fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
+/// Downloads the archive to `dest`; `progress` gets the bytes so far and the total size, if known.
+fn download(
+    url: &str,
+    dest: &std::path::Path,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
@@ -173,10 +187,24 @@ fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
         )
         .call()
         .map_err(|e| format!("не удалось скачать: {e}"))?;
+    let total = response
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok());
     let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
     let mut reader = response.into_reader().take(MAX_ARCHIVE + 1);
-    let got =
-        std::io::copy(&mut reader, &mut file).map_err(|e| format!("загрузка прервана: {e}"))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut got = 0u64;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("загрузка прервана: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        got += n as u64;
+        progress(got, total);
+    }
     if got > MAX_ARCHIVE {
         return Err("архив больше допустимого размера".into());
     }
@@ -279,12 +307,15 @@ pub async fn install_update(app: tauri::AppHandle, url: String) -> Result<(), St
     let dir = install_dir()?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe_name = exe.file_name().ok_or("нет имени программы")?.to_owned();
+    let events = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let work = std::env::temp_dir().join("crablogic-update");
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
         let archive = work.join("release.zip");
-        download(&url, &archive)?;
+        download(&url, &archive, &mut |received, total| {
+            let _ = events.emit(PROGRESS_EVENT, DownloadProgress { received, total });
+        })?;
         let unpacked = work.join("new");
         unpack(&archive, &unpacked)?;
         if !unpacked.join(&exe_name).is_file() {
