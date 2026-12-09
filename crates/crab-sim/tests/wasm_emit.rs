@@ -2046,3 +2046,21 @@ fn restart_block_asks_once_after_the_guard_and_can_be_cancelled() {
     m.step(50).unwrap();
     assert_eq!(m.io().restart_request, None);
 }
+
+/// The counter in the count, sawtooth and triangle modes (with and without reset) gives the same
+/// numbers in the module as in the simulation.
+#[test]
+fn counter_modes_match_the_simulation() {
+    compare(
+        "crates/crab-sim/tests/fixtures/wasm_counter_modes",
+        7,
+        400,
+        20,
+    );
+    compare(
+        "crates/crab-sim/tests/fixtures/wasm_counter_modes",
+        7,
+        300,
+        90,
+    );
+}

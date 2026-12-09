@@ -1,9 +1,9 @@
 [block]
 type = "ntp"
-name = "Время по NTP"
+name = "Часы"
 symbol = "NTP"
-group = "Сеть"
-description = "Точное время и дата из интернета (SNTP) через Wi-Fi или Ethernet: часы, минуты, день недели и т. д. Нужен блок «Wi-Fi клиент» или «Ethernet W5500»."
+group = "Прочее"
+description = "Точное время и дата из интернета (SNTP): часы, минуты, день недели и т. д. Работает через Wi-Fi или Ethernet: нужен блок «Wi-Fi клиент» или «Ethernet»."
 memory = true
 single = true
 shared = "network"

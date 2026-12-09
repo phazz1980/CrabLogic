@@ -71,6 +71,8 @@ pub enum DiagKind {
     /// Network blocks (MQTT, web page, NTP, Modbus TCP) in a project with no Wi-Fi and no Ethernet:
     /// they stay in the project and are not built.
     NetworkOff,
+    /// The «Часы» (NTP) block takes time through a Wi-Fi or Ethernet block that the project lacks.
+    NtpNet,
     /// The electrical panel (`panel.toml`): designations, bindings to inputs and outputs, loads.
     /// Reported by [`crate::check_panel`], never by the schema check.
     Panel,
@@ -131,6 +133,7 @@ impl DiagKind {
         DiagKind::StepOverPeriod,
         DiagKind::Array,
         DiagKind::NetworkOff,
+        DiagKind::NtpNet,
         DiagKind::Panel,
         DiagKind::Geometry,
         DiagKind::OrderAmbiguous,
@@ -185,6 +188,7 @@ impl DiagKind {
             DiagKind::StepOverPeriod => "step-over-period",
             DiagKind::Array => "array",
             DiagKind::NetworkOff => "network-off",
+            DiagKind::NtpNet => "ntp-net",
             DiagKind::Panel => "panel",
             DiagKind::Geometry => "geometry",
             DiagKind::OrderAmbiguous => "order-ambiguous",

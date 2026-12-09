@@ -3,7 +3,7 @@ type = "counter"
 name = "Счётчик"
 symbol = "CTUD"
 group = "Счётчики"
-description = "Считает передние фронты: up прибавляет 1, down вычитает 1, reset обнуляет."
+description = "Считает передние фронты: up прибавляет 1, down вычитает 1, reset обнуляет. Режимы: пила и треугольник ходят между min и max."
 memory = true
 
 [[input]]
@@ -22,9 +22,46 @@ description = "Счёт вниз по переходу false → true"
 name = "reset"
 type = "bool"
 default = false
-description = "Пока true — счётчик равен 0"
+description = "Пока true — счётчик равен 0 (в режимах пила и треугольник — min)"
 
 [[output]]
 name = "count"
 type = "int"
 fast = true
+
+[[param]]
+name = "mode"
+type = "int"
+label = "Режим"
+default = 0
+min = 0
+max = 2
+description = "Счёт — обычный счёт; пила — вверх до max, затем снова с min; треугольник — вверх до max, затем вниз до min, и так по кругу"
+
+[[param.choice]]
+value = 0
+label = "счёт"
+
+[[param.choice]]
+value = 1
+label = "пила"
+
+[[param.choice]]
+value = 2
+label = "треугольник"
+
+[[param]]
+name = "min"
+type = "int"
+label = "Минимум"
+default = 0
+when = "mode != 0"
+description = "Нижняя граница для пилы и треугольника"
+
+[[param]]
+name = "max"
+type = "int"
+label = "Максимум"
+default = 100
+when = "mode != 0"
+description = "Верхняя граница для пилы и треугольника"

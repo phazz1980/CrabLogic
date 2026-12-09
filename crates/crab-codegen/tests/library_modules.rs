@@ -394,3 +394,12 @@ fn schema_errors_stop_generation() {
     let error = modules(&project, &library()).unwrap_err();
     assert!(error.contains("pump"), "{error}");
 }
+
+/// The counter in the `sawtooth` and `triangle` modes (its min and max) builds a module; the
+/// numbers are checked against the simulation in `crab-sim/tests/wasm_emit.rs`.
+#[test]
+fn counter_shapes_build_modules() {
+    let lib = library();
+    let project = Project::load(repo("crates/crab-sim/tests/fixtures/wasm_counter_modes")).unwrap();
+    modules(&project, &lib).unwrap();
+}

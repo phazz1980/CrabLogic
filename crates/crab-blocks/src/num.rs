@@ -312,4 +312,58 @@ mod tests {
         c.step(&ctx, &mut out);
         assert_eq!(out[0], f64::from(i32::MIN));
     }
+
+    /// The output after every scan of a counter with `params`, fed with the (up, down, reset) scans.
+    fn counter_run(params: &[f64], scans: &[[f64; 3]]) -> Vec<f64> {
+        let mut c = behavior("counter").unwrap();
+        let mut out = [0.0];
+        let active = [true; 3];
+        scans
+            .iter()
+            .map(|inputs| {
+                let ctx = Ctx {
+                    now_ms: 0,
+                    inputs,
+                    active: &active,
+                    params,
+                    texts: &[],
+                    param_texts: &[],
+                    bench: &crate::NO_BENCH,
+                };
+                c.step(&ctx, &mut out);
+                out[0]
+            })
+            .collect()
+    }
+
+    /// `n` pulses on input `input`: a scan with it high, a scan with it low.
+    fn pulses(n: usize, input: usize) -> Vec<[f64; 3]> {
+        let mut high = [0.0; 3];
+        high[input] = 1.0;
+        (0..n).flat_map(|_| [high, [0.0; 3]]).collect()
+    }
+
+    #[test]
+    fn counter_shapes_follow_their_ranges() {
+        // Triangle 0..3: up pulses walk 1, 2, 3, then turn down to 0 and up again.
+        let tri = [2.0, 0.0, 3.0];
+        let seen = counter_run(&tri, &pulses(9, 0));
+        assert_eq!(
+            seen.iter().step_by(2).copied().collect::<Vec<_>>(),
+            [1.0, 2.0, 3.0, 2.0, 1.0, 0.0, 1.0, 2.0, 3.0]
+        );
+        // Sawtooth 2..5: up from 5 goes back to 2; a value below min goes to min first.
+        let saw = [1.0, 2.0, 5.0];
+        let seen = counter_run(&saw, &pulses(9, 0));
+        assert_eq!(
+            seen.iter().step_by(2).copied().collect::<Vec<_>>(),
+            [2.0, 3.0, 4.0, 5.0, 2.0, 3.0, 4.0, 5.0, 2.0]
+        );
+        // Down from min goes to max.
+        assert_eq!(counter_run(&saw, &pulses(1, 1)), [5.0, 5.0]);
+        // Reset gives min in the ranged modes and 0 in plain counting.
+        let reset = [0.0, 0.0, 1.0];
+        assert_eq!(counter_run(&saw, &[reset]), [2.0]);
+        assert_eq!(counter_run(&[0.0, 2.0, 5.0], &[reset]), [0.0]);
+    }
 }

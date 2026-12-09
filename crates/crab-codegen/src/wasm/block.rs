@@ -1,6 +1,118 @@
 use super::*;
 
 impl<'a, 'p> Emitter<'a, 'p> {
+    /// Counter over `min..=max` (params 1 and 2) for the modes `sawtooth` and `triangle`; the same
+    /// rules as `crab_blocks::Counter`. Sawtooth: up goes to min from max (or below min), down goes
+    /// to max from min (or above max). Triangle: an up or down edge is one step in the current
+    /// direction; the direction turns at the ends. Reset gives min. The caller stores the edges.
+    fn counter_range(&mut self, inst: &Instance, triangle: bool, up: u32, down: u32) {
+        let (lo, hi, v) = (self.tmp_i(), self.tmp_i(), self.tmp_i());
+        self.param_as(inst, 1, Ty::I);
+        self.op(I::LocalSet(lo));
+        self.param_as(inst, 2, Ty::I);
+        self.op(I::LocalSet(hi));
+        let dir = if triangle { self.state_i() } else { 0 };
+        self.flag(inst, 2);
+        self.choose(
+            Ty::I,
+            |e| e.op(I::LocalGet(lo)),
+            |e| {
+                e.out_get(inst, 0);
+                e.op(I::LocalSet(v));
+                if triangle {
+                    e.edge_flag(inst, 0, up);
+                    e.edge_flag(inst, 1, down);
+                    e.op(I::I32Or);
+                    e.op(I::If(BlockType::Empty));
+                    e.op(I::GlobalGet(dir));
+                    e.op(I::I32Eqz);
+                    e.op(I::If(BlockType::Empty));
+                    e.op(I::LocalGet(v));
+                    e.op(I::LocalGet(hi));
+                    e.op(I::I32GeS);
+                    e.op(I::If(BlockType::Empty));
+                    e.c_i(1);
+                    e.op(I::GlobalSet(dir));
+                    e.add_local(v, -1);
+                    e.op(I::Else);
+                    e.add_local(v, 1);
+                    e.op(I::End);
+                    e.op(I::Else);
+                    e.op(I::LocalGet(v));
+                    e.op(I::LocalGet(lo));
+                    e.op(I::I32LeS);
+                    e.op(I::If(BlockType::Empty));
+                    e.c_i(0);
+                    e.op(I::GlobalSet(dir));
+                    e.add_local(v, 1);
+                    e.op(I::Else);
+                    e.add_local(v, -1);
+                    e.op(I::End);
+                    e.op(I::End);
+                    e.op(I::End);
+                } else {
+                    e.edge_flag(inst, 0, up);
+                    e.op(I::If(BlockType::Empty));
+                    e.op(I::LocalGet(v));
+                    e.op(I::LocalGet(hi));
+                    e.op(I::I32GeS);
+                    e.op(I::LocalGet(v));
+                    e.op(I::LocalGet(lo));
+                    e.op(I::I32LtS);
+                    e.op(I::I32Or);
+                    e.choose(
+                        Ty::I,
+                        |e| e.op(I::LocalGet(lo)),
+                        |e| {
+                            e.op(I::LocalGet(v));
+                            e.c_i(1);
+                            e.op(I::I32Add);
+                        },
+                    );
+                    e.op(I::LocalSet(v));
+                    e.op(I::End);
+                    e.edge_flag(inst, 1, down);
+                    e.op(I::If(BlockType::Empty));
+                    e.op(I::LocalGet(v));
+                    e.op(I::LocalGet(lo));
+                    e.op(I::I32LeS);
+                    e.op(I::LocalGet(v));
+                    e.op(I::LocalGet(hi));
+                    e.op(I::I32GtS);
+                    e.op(I::I32Or);
+                    e.choose(
+                        Ty::I,
+                        |e| e.op(I::LocalGet(hi)),
+                        |e| {
+                            e.op(I::LocalGet(v));
+                            e.c_i(1);
+                            e.op(I::I32Sub);
+                        },
+                    );
+                    e.op(I::LocalSet(v));
+                    e.op(I::End);
+                }
+                e.op(I::LocalGet(v));
+            },
+        );
+    }
+
+    /// The flag of input `i` rose since the last scan (`state` keeps the last value).
+    fn edge_flag(&mut self, inst: &Instance, i: usize, state: u32) {
+        self.flag(inst, i);
+        self.op(I::GlobalGet(state));
+        self.op(I::I32Eqz);
+        self.op(I::I32And);
+    }
+
+    /// `local += delta`.
+    fn add_local(&mut self, local: u32, delta: i32) {
+        self.op(I::LocalGet(local));
+        self.c_i(delta);
+        self.op(I::I32Add);
+        self.op(I::LocalSet(local));
+    }
+
     /// Emits the block; the value of type `Ty` it leaves on the stack is output 0.
     pub(super) fn block(&mut self, inst: &Instance) -> Result<(), WasmError> {
         // Widgets, menu items and the menu are served by the display they belong to.
@@ -569,25 +681,31 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 Ty::I
             }
             "counter" => {
+                // The mode is a constant: `count` (0) emits the plain counter, as before.
+                let mode = self.const_param(inst, 0)? as i64;
                 let (up, down) = (self.state_i(), self.state_i());
-                self.flag(inst, 2);
-                self.choose(
-                    Ty::I,
-                    |e| e.c_i(0),
-                    |e| {
-                        e.out_get(inst, 0);
-                        e.flag(inst, 0);
-                        e.op(I::GlobalGet(up));
-                        e.op(I::I32Eqz);
-                        e.op(I::I32And);
-                        e.op(I::I32Add);
-                        e.flag(inst, 1);
-                        e.op(I::GlobalGet(down));
-                        e.op(I::I32Eqz);
-                        e.op(I::I32And);
-                        e.op(I::I32Sub);
-                    },
-                );
+                if mode == 1 || mode == 2 {
+                    self.counter_range(inst, mode == 2, up, down);
+                } else {
+                    self.flag(inst, 2);
+                    self.choose(
+                        Ty::I,
+                        |e| e.c_i(0),
+                        |e| {
+                            e.out_get(inst, 0);
+                            e.flag(inst, 0);
+                            e.op(I::GlobalGet(up));
+                            e.op(I::I32Eqz);
+                            e.op(I::I32And);
+                            e.op(I::I32Add);
+                            e.flag(inst, 1);
+                            e.op(I::GlobalGet(down));
+                            e.op(I::I32Eqz);
+                            e.op(I::I32And);
+                            e.op(I::I32Sub);
+                        },
+                    );
+                }
                 self.flag(inst, 0);
                 self.op(I::GlobalSet(up));
                 self.flag(inst, 1);

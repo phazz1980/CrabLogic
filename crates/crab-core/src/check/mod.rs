@@ -37,7 +37,7 @@ use self::cycle::check_cycle;
 pub use self::display::{screen_size, LCD_CYRILLIC_LIMIT};
 pub use self::flow::*;
 use self::graph::*;
-use self::network::check_network_key;
+use self::network::{check_network_key, check_ntp_source};
 pub use self::panel::{check_panel, panel_binding, panel_tags, PanelTag};
 use self::retain::check_retain_fast;
 pub use self::types::*;
@@ -135,6 +135,7 @@ pub fn check_project(project: &Project, lib: &Library) -> Report {
     }
     explain_left_out(whole, project, &mut report);
     check_network_key(project, &mut report);
+    check_ntp_source(project, &mut report);
     // An unused tag waits in the project tree: neither its inputs nor its parameters
     // (like `pin`) need to be filled until it is placed on a sheet.
     let unused = project.unused_tags(lib);

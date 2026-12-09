@@ -423,23 +423,58 @@ impl Behavior for Debounce {
     }
 }
 
+/// Counter. Params: mode (0 count, 1 sawtooth, 2 triangle), min, max. Same as the module
+/// (`crab-codegen` `counter_range`): sawtooth wraps max→min on up and min→max on down, triangle
+/// takes one step per up or down edge and turns at the ends.
 #[derive(Default)]
 struct Counter {
     up: bool,
     down: bool,
+    down_dir: bool,
 }
 
 impl Behavior for Counter {
     fn step(&mut self, ctx: &Ctx, out: &mut [f64]) {
+        let mode = ctx.param(0) as i32;
+        let (lo, hi) = (ctx.param(1) as i32, ctx.param(2) as i32);
+        let up = ctx.flag(0) && !self.up;
+        let down = ctx.flag(1) && !self.down;
         if ctx.flag(2) {
-            out[0] = 0.0;
+            out[0] = if mode == 0 { 0.0 } else { f64::from(lo) };
         } else {
             let mut n = out[0] as i32;
-            if ctx.flag(0) && !self.up {
-                n = n.wrapping_add(1);
-            }
-            if ctx.flag(1) && !self.down {
-                n = n.wrapping_sub(1);
+            match mode {
+                1 => {
+                    if up {
+                        n = if n >= hi || n < lo { lo } else { n + 1 };
+                    }
+                    if down {
+                        n = if n <= lo || n > hi { hi } else { n - 1 };
+                    }
+                }
+                2 if up || down => {
+                    if self.down_dir {
+                        if n <= lo {
+                            self.down_dir = false;
+                            n += 1;
+                        } else {
+                            n -= 1;
+                        }
+                    } else if n >= hi {
+                        self.down_dir = true;
+                        n -= 1;
+                    } else {
+                        n += 1;
+                    }
+                }
+                _ => {
+                    if up {
+                        n = n.wrapping_add(1);
+                    }
+                    if down {
+                        n = n.wrapping_sub(1);
+                    }
+                }
             }
             out[0] = f64::from(n);
         }

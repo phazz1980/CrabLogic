@@ -1,0 +1,70 @@
+[[block]]
+id = "up"
+type = "generator"
+time_on = "100ms"
+time_off = "100ms"
+
+[[block]]
+id = "down"
+type = "generator"
+time_on = "130ms"
+time_off = "170ms"
+
+[[block]]
+id = "reset"
+type = "generator"
+time_on = "300ms"
+time_off = "2s"
+
+[[block]]
+id = "saw"
+type = "counter"
+mode = 1
+min = 2
+max = 5
+
+[[block]]
+id = "tri"
+type = "counter"
+mode = 2
+min = 0
+max = 3
+
+[[block]]
+id = "tri_reset"
+type = "counter"
+mode = 2
+min = -2
+max = 2
+
+[[block]]
+id = "plain"
+type = "counter"
+
+[[link]]
+from = "up.out"
+to = "saw.up"
+[[link]]
+from = "down.out"
+to = "saw.down"
+[[link]]
+from = "reset.out"
+to = "saw.reset"
+[[link]]
+from = "up.out"
+to = "tri.up"
+[[link]]
+from = "down.out"
+to = "tri.down"
+[[link]]
+from = "up.out"
+to = "tri_reset.up"
+[[link]]
+from = "reset.out"
+to = "tri_reset.reset"
+[[link]]
+from = "up.out"
+to = "plain.up"
+[[link]]
+from = "down.out"
+to = "plain.down"

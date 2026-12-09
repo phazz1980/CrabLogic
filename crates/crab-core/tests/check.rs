@@ -1045,6 +1045,40 @@ fn network_blocks_are_left_out_while_every_provider_is_off() {
         .any(|b| b.kind.starts_with("mqtt")));
 }
 
+/// The «Часы» block (type `ntp`) is a network block: with no Wi-Fi and no Ethernet it is left out
+/// (`network-off`); with one provider it must find the block its «Сеть» parameter names (`ntp-net`).
+#[test]
+fn ntp_clock_needs_the_network_block_it_names() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/ntp")).unwrap();
+    assert!(!check_project_kinds(&project, &lib).contains(&DiagKind::NtpNet));
+
+    // Ethernet added, the clock still names Wi-Fi (the default): the Wi-Fi block is missing.
+    let eth: crab_core::Block =
+        toml::from_str("id = \"lan\"\ntype = \"ethernet\"\nchip = \"lan8720\"").unwrap();
+    project.logic.blocks.retain(|b| b.kind != "wifi");
+    project.logic.blocks.push(eth);
+    assert!(check_project_kinds(&project, &lib).contains(&DiagKind::NtpNet));
+
+    // The clock takes Ethernet: the warning is gone.
+    let clock = project
+        .logic
+        .blocks
+        .iter_mut()
+        .find(|b| b.kind == "ntp")
+        .unwrap();
+    clock
+        .params
+        .insert("net".into(), crab_core::ParamValue::Text("ethernet".into()));
+    assert!(!check_project_kinds(&project, &lib).contains(&DiagKind::NtpNet));
+
+    // No network block at all: the clock is left out and the network warning says so.
+    project.logic.blocks.retain(|b| b.kind != "ethernet");
+    let kinds = check_project_kinds(&project, &lib);
+    assert!(kinds.contains(&DiagKind::NetworkOff), "{kinds:?}");
+    assert!(!kinds.contains(&DiagKind::NtpNet), "{kinds:?}");
+}
+
 fn check_project_kinds(project: &Project, lib: &Library) -> Vec<DiagKind> {
     crab_core::check_project(project, lib)
         .diagnostics
