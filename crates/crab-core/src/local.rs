@@ -257,16 +257,6 @@ impl LocalValues {
         changed
     }
 
-    /// Remembers the keys and values of `local` parameters of the block; the block keeps them.
-    pub fn remember_block(&mut self, def: &BlockDef, block: &Block) {
-        for (param, key) in locals(def, block) {
-            match block.params.get(&param) {
-                Some(value) => self.set(&block.kind, &param, &key, &value.to_string()),
-                None => self.remember(&block.kind, &param, &key),
-            }
-        }
-    }
-
     /// Puts the stored values of `local` parameters into the block.
     /// A value missing from the store keeps the default.
     pub fn fill_block(&self, def: &BlockDef, block: &mut Block) {
@@ -293,17 +283,6 @@ impl Project {
             changed |= store.take_block(&def, &mut self.logic.blocks[i]);
         }
         changed
-    }
-
-    /// Remembers the keys and values of `local` parameters in `store` without
-    /// removing them from the blocks (the project file keeps them too).
-    pub fn remember_local(&self, lib: &Library, store: &mut LocalValues) {
-        for block in &self.logic.blocks {
-            let Some(lb) = lib.resolve(&self.logic, block) else {
-                continue;
-            };
-            store.remember_block(&lb.def, block);
-        }
     }
 
     /// A copy with the values of `local` parameters taken from `store`, for
@@ -402,30 +381,6 @@ local = "ssid"
         store.remember("wifi", "password", "Гости");
         let keys: Vec<&str> = store.keys("wifi", "password").collect();
         assert_eq!(keys, ["Гости", "Дача"]);
-    }
-
-    #[test]
-    fn saved_keys_are_listed_and_fill_the_password_after_save() {
-        let lib = library();
-        let mut store = LocalValues::default();
-        let p = project();
-        p.remember_local(&lib, &mut store);
-        // The file keeps the password; the store gets the SSID and its value.
-        assert_eq!(
-            p.logic.blocks[0].params.get("password"),
-            Some(&ParamValue::Text("secret".into()))
-        );
-        assert_eq!(store.keys("wifi", "password").collect::<Vec<_>>(), ["Дача"]);
-        assert_eq!(store.get("wifi", "password", "Дача"), Some("secret"));
-
-        // Choosing the SSID in another block: the stored password is filled in.
-        let mut other = project();
-        other.logic.blocks[0].params.remove("password");
-        let filled = other.with_local(&lib, &store);
-        assert_eq!(
-            filled.logic.blocks[0].params.get("password"),
-            Some(&ParamValue::Text("secret".into()))
-        );
     }
 
     #[test]

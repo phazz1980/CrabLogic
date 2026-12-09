@@ -410,37 +410,47 @@ impl AppState {
                 "{CHANGED_ON_DISK} файл проекта изменён другой программой"
             ));
         }
+        self.take_local_values()?;
+        let project = self.project.as_ref().ok_or(NO_PROJECT)?;
         project
             .save()
             .map_err(|e| format!("Не удалось сохранить проект: {e}"))?;
         self.disk_stamp = file_stamp(&project.path);
         self.dirty = false;
-        self.remember_local();
         Ok(())
     }
 
-    /// Remembers the SSIDs and Wi-Fi passwords of the open project on this computer, as the egui
-    /// editor does on save (`local.rs`). The project file keeps its values. A store that cannot be
-    /// written does not fail the save of the project.
-    fn remember_local(&self) {
-        let (Some(project), Ok(mut store)) = (&self.project, LocalValues::open_default()) else {
-            return;
+    /// Moves Wi-Fi passwords and other `local` values out of the open project into this computer's
+    /// store, as the egui editor does: the project file is written without them, and loading to the
+    /// board takes them back from the store. The project changes only after the store is written, so
+    /// a store that cannot be written refuses the save instead of losing the passwords.
+    fn take_local_values(&mut self) -> Result<(), String> {
+        let Some(project) = self.project.as_ref() else {
+            return Ok(());
         };
+        let fail = |e: &dyn std::fmt::Display| format!("Пароли Wi-Fi не сохранены на этом ПК: {e}");
+        let mut store = LocalValues::open_default().map_err(|e| fail(&e))?;
         let before = store.clone();
-        project.remember_local(&self.library, &mut store);
+        let mut moved = project.clone();
+        let changed = moved.take_local(&self.library, &mut store);
         if store != before {
-            // shortcut: a failed write of the settings file is silent, the next save writes it again.
-            let _ = store.save();
+            store.save().map_err(|e| fail(&e))?;
         }
+        if changed {
+            self.project = Some(moved);
+        }
+        Ok(())
     }
 
     /// Writes the open project to `path` and makes that file the project file. An existing file is
     /// refused unless `overwrite` is set (see [`ALREADY_EXISTS`]); a failed write keeps the current path.
     pub fn save_as(&mut self, path: &Path, overwrite: bool) -> Result<(), String> {
-        let project = self.project.as_mut().ok_or(NO_PROJECT)?;
+        self.project.as_ref().ok_or(NO_PROJECT)?;
         if !overwrite && path.exists() {
             return Err(format!("{ALREADY_EXISTS} в этом месте уже есть файл"));
         }
+        self.take_local_values()?;
+        let project = self.project.as_mut().ok_or(NO_PROJECT)?;
         let previous = std::mem::replace(&mut project.path, path.to_owned());
         if let Err(e) = project.save() {
             project.path = previous;
@@ -448,7 +458,6 @@ impl AppState {
         }
         self.disk_stamp = file_stamp(path);
         self.dirty = false;
-        self.remember_local();
         Ok(())
     }
 
