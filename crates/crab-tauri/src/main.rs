@@ -1,6 +1,13 @@
 // Hides the console window on Windows release builds; `--console` brings one back (see `console`).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// A release binary without `custom-protocol` embeds no UI and opens `devUrl` (`http://127.0.0.1:5173`).
+#[cfg(all(not(debug_assertions), not(test)))]
+const _: () = assert!(
+    !tauri::is_dev(),
+    "release build of crab-tauri requires `--features custom-protocol` (otherwise it opens http://127.0.0.1:5173)"
+);
+
 /// Start options for finding out why the window does not open (a video card driver, WebView2):
 /// `--console` shows a console with the start steps and panics, `--no-gpu` starts WebView2
 /// without video acceleration. `CRAB_CONSOLE=1` / `CRAB_NO_GPU=1` do the same without arguments.
