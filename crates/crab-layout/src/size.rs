@@ -20,15 +20,16 @@ pub const MIN_BOX_W: i32 = 64;
 /// library symbol (`&`, `TON`) or the block name.
 pub fn block_title(block: &Block, def: Option<&BlockDef>) -> String {
     if widget_tag(block, def) {
-        let name = match block.params.get("caption") {
-            Some(ParamValue::Text(t)) if !t.trim().is_empty() => t,
-            _ => block.tag.as_ref().unwrap_or(&block.id),
-        };
-        let page = if crab_core::project::is_screen_kind(&block.kind) {
-            "Экран"
+        let is_screen = crab_core::project::is_screen_kind(&block.kind);
+        let name = if is_screen {
+            match block.params.get("caption") {
+                Some(ParamValue::Text(t)) if !t.trim().is_empty() => t,
+                _ => block.tag.as_ref().unwrap_or(&block.id),
+            }
         } else {
-            "Веб"
+            block.tag.as_ref().unwrap_or(&block.id)
         };
+        let page = if is_screen { "Экран" } else { "Веб" };
         return format!("{page}:{name}");
     }
     if let Some(var) = block.var_name() {

@@ -11,6 +11,7 @@ memory = true
 name = "in"
 type = "float"
 optional = true
+when = "not output_only"
 description = "Пока вход подключён, каждое его изменение записывается в виджет и на выход; значение, выставленное на странице, держится до следующего изменения входа"
 
 [[output]]
@@ -29,6 +30,14 @@ type = "bool"
 label = "Разрешить запись"
 default = true
 description = "Пользователь может менять значение на странице; выключено — виджет только показывает значение входа"
+
+[[param]]
+name = "output_only"
+type = "bool"
+show = "hidden"
+label = "Только выход"
+default = false
+description = "Убирает вход блока на схеме — виджет работает только как выход"
 
 [[param]]
 name = "integer"

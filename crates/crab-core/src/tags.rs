@@ -236,6 +236,7 @@ fqbn = \"x:y:z\"
         let mut p = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: Default::default(),
             config,
             logic: Logic::default(),

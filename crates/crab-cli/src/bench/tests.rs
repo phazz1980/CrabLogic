@@ -717,6 +717,7 @@ fn the_plan_joins_the_project_stands_into_one_module() {
     let fresh = |chip: Chip| match chip {
         Chip::Esp32 => 209_612u32,
         Chip::Esp32c3 => 89_436,
+        Chip::Esp32s3 => unreachable!("CHIPS has esp32 and esp32c3 only"),
     };
     for chip in CHIPS {
         let core = core_chip(chip);
@@ -759,5 +760,22 @@ fn the_plan_joins_the_project_stands_into_one_module() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn esp32s3_stands_build() {
+    let lib = library();
+    let secrets = Secrets::parse(FAKE).unwrap();
+    for stand in standard_stands() {
+        let built = build_project(&stand, Chip::Esp32s3, Some(&secrets))
+            .unwrap_or_else(|e| panic!("stand {} failed on esp32s3: {e}", stand.id));
+        let report = crab_core::check_project(&built.project, &lib);
+        let errors: Vec<_> = report.errors().collect();
+        assert!(
+            errors.is_empty(),
+            "stand {} check errors on esp32s3: {errors:?}",
+            stand.id,
+        );
     }
 }

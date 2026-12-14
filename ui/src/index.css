@@ -73,11 +73,11 @@
 }
 
 html.dark {
-  --md-warning: #ffb951;
-  --signal-bool: #e1e1e1;
-  --signal-int: #6088ff;
-  --signal-float: #c47878;
-  --signal-string: #c882e6;
+  --md-warning: #f1fa8c;
+  --signal-bool: #f8f8f2;
+  --signal-int: #8be9fd;
+  --signal-float: #ffb86c;
+  --signal-string: #ff79c6;
 }
 
 html,

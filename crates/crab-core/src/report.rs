@@ -279,6 +279,7 @@ mod tests {
         let mut project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: "t.crab".into(),
             config,
             logic,

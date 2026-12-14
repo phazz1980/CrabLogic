@@ -162,8 +162,8 @@ export function NetworkTree({
   };
 
   return (
-    <SubGroup card title="Сеть" defaultOpen={modbusUsed || network.services.some((s) => s.on && s.kind !== "web_ui")}>
-      {network.services.filter((s) => s.kind !== "web_ui").map(serviceRow)}
+    <SubGroup card title="Сеть" defaultOpen={modbusUsed || network.services.some((s) => s.on)}>
+      {network.services.map(serviceRow)}
       {modbus}
     </SubGroup>
   );

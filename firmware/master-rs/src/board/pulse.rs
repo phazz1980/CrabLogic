@@ -34,9 +34,9 @@ pub(super) const IDLE_US: u32 = 300;
 /// Glitches shorter than this are ignored, ns.
 const FILTER_NS: u32 = 1000;
 /// Hardware memory of one channel, symbols (two levels each).
-#[cfg(target_arch = "riscv32")]
+#[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
 const MEM_SYMBOLS: usize = 48;
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 const MEM_SYMBOLS: usize = 128;
 /// Our buffer: all levels, the end marker and a spare symbol.
 const BUF_SYMBOLS: usize = MAX_LEVELS / 2 + 2;
@@ -251,9 +251,9 @@ fn levels(symbols: &[u32], out: &mut [u16]) -> usize {
 }
 
 /// LEDC channel for the self-test: the last one, because `analog::pwm_write` takes the first free.
-#[cfg(all(feature = "selftest", target_arch = "riscv32"))]
+#[cfg(all(feature = "selftest", chip = "esp32c3"))]
 const TEST_CHANNEL: sys::ledc_channel_t = 5;
-#[cfg(all(feature = "selftest", not(target_arch = "riscv32")))]
+#[cfg(all(feature = "selftest", any(chip = "esp32", chip = "esp32s3")))]
 const TEST_CHANNEL: sys::ledc_channel_t = 7;
 #[cfg(feature = "selftest")]
 const TEST_MODE: sys::ledc_mode_t = sys::ledc_mode_t_LEDC_LOW_SPEED_MODE;
@@ -278,10 +278,12 @@ unsafe extern "C" fn stop_pwm(_arg: *mut c_void) {
 #[cfg(feature = "selftest")]
 fn pin_problem(pin: i32) -> Option<&'static str> {
     use crab_master_rs::eth_cfg::{pin_problem, Chip};
-    #[cfg(target_arch = "riscv32")]
+    #[cfg(chip = "esp32c3")]
     let chip = Chip::Esp32c3;
-    #[cfg(not(target_arch = "riscv32"))]
+    #[cfg(chip = "esp32")]
     let chip = Chip::Esp32;
+    #[cfg(chip = "esp32s3")]
+    let chip = Chip::Esp32s3;
     if chip == Chip::Esp32 && matches!(pin, 1 | 3) {
         return Some("console");
     }

@@ -1,23 +1,106 @@
 // The web constructor in the frame and the editor's panels around it: the panels hold the view
-// switches («Правка», width) and the widget list, the frame gets them as `crab-designer` messages.
+// switches («Правка», width, theme), dynamic page properties, and widget list, communicating via
+// `crab-designer` and universal `cl` v2 postMessage protocols.
 
-export type Width = "" | "768" | "390";
+export type Width = string;
 
 export interface PaletteItem {
   key: string;
   name: string;
 }
 
+export interface WidgetTagDef {
+  key: string;
+  label: string;
+  type: "bool" | "number" | "string";
+  optional?: boolean;
+}
+
+export interface WidgetPropDef {
+  key: string;
+  label: string;
+  type: "text" | "number" | "bool" | "select" | "color" | "password";
+  default?: unknown;
+  min?: number;
+  max?: number;
+  step?: number | "any";
+  placeholder?: string;
+  hint?: string;
+  options?: { value: string; label: string }[];
+}
+
+export interface WidgetManifest {
+  type: string;
+  title: string;
+  description: string;
+  aliases?: string[];
+  icon: string;
+  iconSvg: string;
+  defaultLayer?: number;
+  size: { w: number; h: number };
+  minSize?: { w: number; h: number };
+  phoneFull?: boolean;
+  tags: WidgetTagDef[];
+  props: WidgetPropDef[];
+}
+
+export interface PagePropOption {
+  value: string;
+  label: string;
+}
+
+export interface PagePropDef {
+  key: string;
+  label: string;
+  type: "text" | "password" | "bool" | "color" | "number" | "select";
+  default?: unknown;
+  min?: number;
+  max?: number;
+  step?: number;
+  placeholder?: string;
+  hint?: string;
+  options?: PagePropOption[];
+}
+
+export interface ViewModeDef {
+  id: string;
+  label: string;
+  width: number;
+  iconSvg: string;
+}
+
+export interface DashboardSchema {
+  apiVersion: number;
+  formatVersion: number;
+  grid?: { cols: number; rows: number; cell: number };
+  widgets: WidgetManifest[];
+  pageProps: PagePropDef[];
+  viewModes: ViewModeDef[];
+}
+
 export interface DesignerView {
   edit: boolean;
   width: Width;
+  theme: "light" | "dark";
   /** The palette the page in the frame offers (the screens: widgets or menu items). */
   palette: { title: string; items: PaletteItem[] } | null;
   /** The display shown in the screen constructor. */
   display: string | null;
+  /** Self-describing schema exported by CrabDashbord (widgets, pageProps, viewModes). */
+  schema: DashboardSchema | null;
+  /** Latest exported panel state from CrabDashbord. */
+  panel: Record<string, unknown> | null;
 }
 
-let view: DesignerView = { edit: true, width: "", palette: null, display: null };
+let view: DesignerView = {
+  edit: true,
+  width: "",
+  theme: "light",
+  palette: null,
+  display: null,
+  schema: null,
+  panel: null,
+};
 let target: (() => Window | null | undefined) | null = null;
 const listeners = new Set<() => void>();
 
@@ -33,9 +116,14 @@ export const wantWidget = (id: string | null) => {
 };
 export const wantedWidget = () => wanted;
 
-/** Sends a message to the constructor, if it is shown. */
+/** Sends a message to the constructor in CrabLogic format, if it is shown. */
 export function sendToDesigner(message: Record<string, unknown>): void {
   target?.()?.postMessage({ type: "crab-designer", ...message }, "*");
+}
+
+/** Sends a universal `cl` protocol message to the embedded constructor, if it is shown. */
+export function sendClMessage(message: Record<string, unknown>): void {
+  target?.()?.postMessage(message, "*");
 }
 
 export function designerView(): DesignerView {
@@ -43,14 +131,19 @@ export function designerView(): DesignerView {
 }
 
 /** Changes the view switches and tells the frame. */
-export function setDesignerView(next: Partial<Pick<DesignerView, "edit" | "width">>): void {
+export function setDesignerView(next: Partial<Pick<DesignerView, "edit" | "width" | "theme">>): void {
   view = { ...view, ...next };
-  sendToDesigner({ edit: view.edit, width: view.width });
+  const patch: Record<string, unknown> = { edit: view.edit, width: view.width };
+  if (next.theme !== undefined) patch.theme = view.theme;
+  sendToDesigner(patch);
+  sendClMessage({ cl: "view", ...patch });
   notify();
 }
 
-/** What the page in the frame reported: its palette, its display. */
-export function setFromDesigner(next: Partial<Pick<DesignerView, "palette" | "display">>): void {
+/** What the page in the frame reported: its palette, display, schema, panel, or view state. */
+export function setFromDesigner(
+  next: Partial<Pick<DesignerView, "palette" | "display" | "schema" | "panel" | "theme" | "width" | "edit">>,
+): void {
   view = { ...view, ...next };
   notify();
 }

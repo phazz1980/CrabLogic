@@ -19,8 +19,8 @@ pub const HOLD_MS: u32 = 5000;
 const MIN_MS: u32 = 200;
 /// Deadline in cycle periods.
 const PERIODS: u32 = 100;
-/// GPIOs the table covers (ESP32: 0–39, C3: 0–21).
-const PINS: usize = 40;
+/// GPIOs the table covers (ESP32: 0–39, C3: 0–21, S3: 0–48).
+const PINS: usize = 49;
 
 /// Safe state of an output for the trip: 0 none, 1 low, 2 high, 3 hold, 4 a DAC code (in the high
 /// byte).
@@ -99,7 +99,7 @@ fn trip() -> ! {
         let high = match state & 0xFF {
             1 => false,
             2 => true,
-            #[cfg(not(target_arch = "riscv32"))]
+            #[cfg(chip = "esp32")]
             4 => {
                 super::analog::dac_write_from_isr(pin as u8, (state >> 8) as u8);
                 continue;

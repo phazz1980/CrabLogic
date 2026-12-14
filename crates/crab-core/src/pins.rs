@@ -30,6 +30,8 @@ pub fn master_chip_mismatch(board: &BoardConfig, caps: &[String]) -> Option<Stri
     let has = |cap: &str| caps.iter().any(|c| c == cap);
     let found = if has("rv32imc") {
         "ESP32-C3"
+    } else if has("xtensa-esp32s3") {
+        "ESP32-S3"
     } else if has("xtensa-esp32") {
         "ESP32"
     } else {
@@ -259,13 +261,12 @@ impl Chip {
         }
     }
 
-    /// `modcaps=` entry that names the CPU of the master for this chip; `None` while there is no
-    /// master for it (ESP32-S3).
+    /// `modcaps=` entry that names the CPU of the master for this chip.
     pub fn cpu_cap(self) -> Option<&'static str> {
         match self {
             Self::Esp32 => Some("xtensa-esp32"),
             Self::Esp32C3 | Self::Esp32C3SuperMini => Some("rv32imc"),
-            Self::Esp32S3 => None,
+            Self::Esp32S3 => Some("xtensa-esp32s3"),
         }
     }
 
@@ -635,12 +636,14 @@ mod tests {
             master_chip_mismatch(&classic, &caps("aot,xtensa-esp32")),
             None
         );
-        // An old master (no CPU in modcaps) and a chip without a master are not judged.
+        // An old master (no CPU in modcaps) is not judged.
         assert_eq!(master_chip_mismatch(&c3, &caps("flashmod")), None);
-        assert_eq!(
-            master_chip_mismatch(&board("esp32:esp32:esp32s3"), &caps("rv32imc")),
-            None
-        );
+        let s3 = board("esp32:esp32:esp32s3");
+        assert_eq!(master_chip_mismatch(&s3, &caps("aot,xtensa-esp32s3")), None);
+        assert!(master_chip_mismatch(&s3, &caps("rv32imc"))
+            .is_some_and(|m| m.contains("ESP32-C3, а проект для ESP32-S3")));
+        assert!(master_chip_mismatch(&classic, &caps("xtensa-esp32s3"))
+            .is_some_and(|m| m.contains("ESP32-S3, а проект для ESP32")));
     }
 
     #[test]

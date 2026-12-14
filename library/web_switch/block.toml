@@ -11,6 +11,7 @@ memory = true
 name = "in"
 type = "bool"
 optional = true
+when = "not output_only"
 description = "Импульс на входе (переход в true) переключает состояние, как нажатие на странице. Если запись выключена, виджет показывает значение входа"
 
 [[output]]
@@ -24,6 +25,14 @@ type = "bool"
 label = "Разрешить запись"
 default = true
 description = "Пользователь может менять значение на странице; выключено — виджет только показывает значение входа"
+
+[[param]]
+name = "output_only"
+type = "bool"
+show = "hidden"
+label = "Только выход"
+default = false
+description = "Убирает вход блока на схеме — виджет работает только как выход"
 
 [[param]]
 name = "caption"

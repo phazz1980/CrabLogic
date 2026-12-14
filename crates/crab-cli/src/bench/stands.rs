@@ -17,6 +17,7 @@ use super::secrets::{Net, Secrets, WifiSettings};
 pub enum Chip {
     Esp32,
     Esp32c3,
+    Esp32s3,
 }
 
 /// Pins a stand may use on a chip: ones that are free on a bare dev board.
@@ -35,6 +36,7 @@ impl Chip {
         match name {
             "esp32" => Some(Self::Esp32),
             "esp32c3" => Some(Self::Esp32c3),
+            "esp32s3" => Some(Self::Esp32s3),
             _ => None,
         }
     }
@@ -43,6 +45,7 @@ impl Chip {
         match self {
             Self::Esp32 => "esp32",
             Self::Esp32c3 => "esp32c3",
+            Self::Esp32s3 => "esp32s3",
         }
     }
 
@@ -53,7 +56,7 @@ impl Chip {
     /// Work blocks of the whole-project stand (`specs/module-ram`): what the board must take.
     pub fn project_blocks(self) -> usize {
         match self {
-            Self::Esp32 => 200,
+            Self::Esp32 | Self::Esp32s3 => 200,
             Self::Esp32c3 => 150,
         }
     }
@@ -73,6 +76,13 @@ impl Chip {
                 adc: &[0, 1, 2, 3, 4],
                 i2c: (8, 9),
                 uart: (1, 6, 7),
+            },
+            Self::Esp32s3 => Pins {
+                out: 4,
+                gpio: &[4, 5, 6, 7, 15, 16, 17, 18, 21, 38],
+                adc: &[1, 2, 3, 4, 5, 6],
+                i2c: (8, 9),
+                uart: (1, 17, 18),
             },
         }
     }
@@ -376,6 +386,7 @@ impl Builder {
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: PathBuf::from("bench").join(format!("{name}.crab")),
             config: ProjectConfig {
                 project: ProjectInfo {
@@ -447,6 +458,8 @@ impl Builder {
     fn chip(&self) -> Chip {
         if self.project.config.board.fqbn.ends_with("c3") {
             Chip::Esp32c3
+        } else if self.project.config.board.fqbn.ends_with("s3") {
+            Chip::Esp32s3
         } else {
             Chip::Esp32
         }

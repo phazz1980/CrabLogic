@@ -34,6 +34,8 @@ pub enum AotTarget {
     /// Classic ESP32: needs a wamrc built with Espressif's LLVM (`firmware/master-rs/tools/build-wamrc.cmd`);
     /// the image is pre-linked by `aot_xtensa::prelink` after wamrc.
     XtensaEsp32,
+    /// ESP32-S3: same Xtensa wamrc (`--cpu=esp32s3`) and `aot_xtensa::prelink`.
+    XtensaEsp32S3,
 }
 
 impl AotTarget {
@@ -53,6 +55,14 @@ impl AotTarget {
             AotTarget::XtensaEsp32 => &[
                 "--target=xtensa",
                 "--cpu=esp32",
+                "--xip",
+                "--disable-simd",
+                "--disable-ref-types",
+                "--bounds-checks=1",
+            ],
+            AotTarget::XtensaEsp32S3 => &[
+                "--target=xtensa",
+                "--cpu=esp32s3",
                 "--xip",
                 "--disable-simd",
                 "--disable-ref-types",
@@ -154,7 +164,7 @@ pub fn ensure_for(
 ) -> Result<PathBuf, WamrcError> {
     match target {
         AotTarget::Riscv32Imc => ensure(manual, cancel, on_line, progress),
-        AotTarget::XtensaEsp32 => {
+        AotTarget::XtensaEsp32 | AotTarget::XtensaEsp32S3 => {
             let env = std::env::var_os(ENV_VAR_XTENSA).map(PathBuf::from);
             match locate_in(None, env.as_deref(), tool_dir_xtensa().as_deref()) {
                 Some(p) => Ok(p),
@@ -369,7 +379,7 @@ pub(crate) fn cache_key(wasm: &[u8], target: AotTarget) -> String {
         hasher.update(arg.as_bytes());
         hasher.update([0]);
     }
-    if target == AotTarget::XtensaEsp32 {
+    if matches!(target, AotTarget::XtensaEsp32 | AotTarget::XtensaEsp32S3) {
         // The cached image is the pre-linked one: a change of `prelink` must not reuse old files.
         hasher.update(b"prelink-1 ");
     }
@@ -413,7 +423,7 @@ pub fn compile(
     let _ = std::fs::remove_file(&wasm_path);
     let _ = std::fs::remove_file(&out_path);
     let mut image = result?;
-    if target == AotTarget::XtensaEsp32 {
+    if matches!(target, AotTarget::XtensaEsp32 | AotTarget::XtensaEsp32S3) {
         image =
             crate::aot_xtensa::prelink(&image).map_err(|e| WamrcError::Failed(e.to_string()))?;
     }
@@ -784,10 +794,12 @@ mod tests {
         let raw_out = t.0.join("raw.aot");
         let wasm_path = t.0.join("m.wasm");
         std::fs::write(&wasm_path, wasm).unwrap();
-        let raw = run_wamrc(&exe, AotTarget::XtensaEsp32, &wasm_path, &raw_out).unwrap();
-        let image = compile(&exe, wasm, AotTarget::XtensaEsp32, &cache).unwrap();
-        assert!(image.starts_with(b" aot"));
-        assert_eq!(crate::aot_xtensa::prelink(&image).unwrap(), image);
-        assert_eq!(crate::aot_xtensa::prelink(&raw).unwrap(), image);
+        for target in [AotTarget::XtensaEsp32, AotTarget::XtensaEsp32S3] {
+            let raw = run_wamrc(&exe, target, &wasm_path, &raw_out).unwrap();
+            let image = compile(&exe, wasm, target, &cache).unwrap();
+            assert_eq!(image.get(..4), Some(&b"\x00aot"[..]));
+            assert_eq!(crate::aot_xtensa::prelink(&image).unwrap(), image);
+            assert_eq!(crate::aot_xtensa::prelink(&raw).unwrap(), image);
+        }
     }
 }

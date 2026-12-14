@@ -18,10 +18,12 @@ use crab_master_rs::bus_cfg::{i2c_open_rule, spi_open_rule, Claims, Request};
 use crab_master_rs::eth_cfg::Chip;
 use esp_idf_svc::sys;
 
-#[cfg(target_arch = "riscv32")]
+#[cfg(chip = "esp32c3")]
 pub(super) const CHIP: Chip = Chip::Esp32c3;
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 pub(super) const CHIP: Chip = Chip::Esp32;
+#[cfg(chip = "esp32s3")]
+pub(super) const CHIP: Chip = Chip::Esp32s3;
 
 const I2C_PORT: sys::i2c_port_t = 0;
 /// One transaction waits this long, milliseconds.
@@ -39,10 +41,11 @@ static I2C: Mutex<I2cShared> = Mutex::new(I2cShared {
     users: 0,
 });
 
-/// SPI controller of drivers: the classic ESP32 keeps SPI2 for the W5500, the C3 has only SPI2.
-#[cfg(target_arch = "riscv32")]
+/// SPI controller of drivers: the classic ESP32 keeps SPI2 for the W5500, the C3 has only SPI2;
+/// ESP32-S3 also uses SPI3 so SPI2 stays free for W5500.
+#[cfg(chip = "esp32c3")]
 const SPI_HOST: sys::spi_host_device_t = sys::spi_host_device_t_SPI2_HOST;
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(any(chip = "esp32", chip = "esp32s3"))]
 const SPI_HOST: sys::spi_host_device_t = sys::spi_host_device_t_SPI3_HOST;
 
 /// An ESP-IDF SPI device handle (a raw pointer, only touched under the `SPI` lock).
@@ -462,7 +465,7 @@ impl Bus {
             return 0;
         }
         if setup {
-            #[cfg(target_arch = "riscv32")]
+            #[cfg(chip = "esp32c3")]
             if super::eth::spi2_taken() {
                 super::eth::push_note(
                     "SPI for drivers: SPI2 is taken by the W5500 Ethernet (the C3 has no other SPI)"

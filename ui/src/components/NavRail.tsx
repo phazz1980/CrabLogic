@@ -15,10 +15,11 @@ const ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
 export interface NavRailProps {
   mode: Mode;
   onModeChange: (mode: Mode) => void;
+  webEnabled?: boolean;
 }
 
 /** Left navigation rail: switches between the logic, panel (shield) and built-in web views. */
-export function NavRail({ mode, onModeChange }: NavRailProps) {
+export function NavRail({ mode, onModeChange, webEnabled = false }: NavRailProps) {
   const item = ({ mode: itemMode, label, icon: Icon }: (typeof ITEMS)[number]) => {
     const selected = itemMode === mode;
     return (
@@ -48,7 +49,7 @@ export function NavRail({ mode, onModeChange }: NavRailProps) {
       aria-label="Разделы"
       className="flex w-16 shrink-0 flex-col items-center gap-2 border-r border-border bg-card py-3 text-card-foreground"
     >
-      {ITEMS.filter((i) => i.mode !== "panel").map(item)}
+      {ITEMS.filter((i) => i.mode !== "panel" && (i.mode !== "web" || webEnabled)).map(item)}
 
       <div className="mt-auto flex flex-col items-center gap-2">
         {ITEMS.filter((i) => i.mode === "panel").map(item)}

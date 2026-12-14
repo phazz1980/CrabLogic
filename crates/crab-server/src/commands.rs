@@ -42,7 +42,7 @@ pub async fn execute(
         "project_tree" => ok(session.lock_state()?.tree()?),
         "logic_view" => ok(session.lock_state()?.logic_view()?),
         "library_view" => ok(session.lock_state()?.library_view()),
-        "open_web_preview" => ok("/designer?view=1"),
+        "open_web_preview" => ok("/view.html?source=crab&adapter=sim"),
 
         // ---- editing ----
         "undo" => {

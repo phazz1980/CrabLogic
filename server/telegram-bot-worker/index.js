@@ -677,6 +677,20 @@ export default {
       return jsonResp({ ok: true, done: done.map((i) => i.id), skipped, announced });
     }
 
+    // A free-text announcement (a release) to the group; no chat_id: the chat of the latest item.
+    if (request.method === "POST" && url.pathname === "/announce") {
+      const body = await readJson(request);
+      const text = String(body?.text || "").trim();
+      if (!text) return jsonResp({ error: "expected {text}" }, 400);
+      let chatId = body.chat_id;
+      if (chatId == null) {
+        const row = await env.DB.prepare("SELECT chat_id FROM items WHERE CAST(chat_id AS TEXT) LIKE '-100%' ORDER BY id DESC LIMIT 1").first();
+        chatId = row?.chat_id;
+      }
+      if (chatId == null) return jsonResp({ error: "no chat" }, 404);
+      return jsonResp({ ok: await replyText(env, chatId, text) });
+    }
+
     return jsonResp({ error: "not found" }, 404);
   },
 };

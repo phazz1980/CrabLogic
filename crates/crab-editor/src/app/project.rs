@@ -233,6 +233,7 @@ impl EditorApp {
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: path.to_owned(),
             config: ProjectConfig {
                 project: ProjectInfo {

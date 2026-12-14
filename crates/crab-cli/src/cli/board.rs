@@ -99,7 +99,7 @@ pub(crate) fn run_flash_master(
             .board
             .fqbn
             .clone(),
-        (None, None) => return Err("укажите проект или --chip esp32 / esp32c3".into()),
+        (None, None) => return Err("укажите проект или --chip esp32 / esp32c3 / esp32s3".into()),
     };
     let dir = firmware
         .or_else(flash::firmware_dir)

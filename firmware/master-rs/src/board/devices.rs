@@ -11,28 +11,40 @@ use esp_idf_svc::sys;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Pins a module may drive on the C3: 11–17 are the SPI flash, 18–19 the USB console.
-#[cfg(target_arch = "riscv32")]
+#[cfg(chip = "esp32c3")]
 fn usable(pin: u8) -> bool {
     matches!(pin, 0..=10 | 20 | 21)
 }
 
 /// Pins a module may read on the C3: the same as it may drive.
-#[cfg(target_arch = "riscv32")]
+#[cfg(chip = "esp32c3")]
 fn readable(pin: u8) -> bool {
     usable(pin)
 }
 
 /// Pins a module may drive on the ESP32: 1 and 3 are the console (UART0), 6–11 the SPI flash,
 /// 34–39 are inputs only.
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 fn usable(pin: u8) -> bool {
     matches!(pin, 0 | 2 | 4 | 5 | 12..=19 | 21..=23 | 25..=27 | 32 | 33)
 }
 
 /// Pins a module may read on the ESP32: the outputs and the input-only 34–39.
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 fn readable(pin: u8) -> bool {
     usable(pin) || (34..=39).contains(&pin)
+}
+
+/// Pins a module may drive on the ESP32-S3: 19–20 are USB, 26–32 SPI flash, 33–37 octal PSRAM.
+#[cfg(chip = "esp32s3")]
+fn usable(pin: u8) -> bool {
+    matches!(pin, 0..=18 | 21 | 38..=48)
+}
+
+/// Pins a module may read on the ESP32-S3: the same as it may drive.
+#[cfg(chip = "esp32s3")]
+fn readable(pin: u8) -> bool {
+    usable(pin)
 }
 
 /// Pins already set up as outputs, bit per pin: the setup is done once, not at every write.
@@ -50,13 +62,12 @@ fn write_pin(pin: u8, high: bool) {
     // SAFETY: the pin number was checked; the calls only change this pin.
     unsafe {
         if word.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-            // Some ESP32 pins (12–15 are JTAG) boot with another function: take them as GPIO
-            // (a DAC channel of the pin is freed first).
-            #[cfg(not(target_arch = "riscv32"))]
-            {
-                analog::dac_release(pin);
-                sys::gpio_reset_pin(pin as i32);
-            }
+            // Some ESP32/ESP32-S3 pins (12–15 / 39–42 are JTAG) boot with another function: take them
+            // as GPIO (a DAC channel on the classic ESP32 is freed first).
+            #[cfg(chip = "esp32")]
+            analog::dac_release(pin);
+            #[cfg(any(chip = "esp32", chip = "esp32s3"))]
+            sys::gpio_reset_pin(pin as i32);
             sys::gpio_set_direction(pin as i32, sys::gpio_mode_t_GPIO_MODE_OUTPUT);
         }
         sys::gpio_set_level(pin as i32, high as u32);
@@ -81,7 +92,7 @@ fn read_pin(pin: u8, pullup: bool) -> i32 {
     // SAFETY: the pin number was checked; the calls only change this pin.
     unsafe {
         if !output && INPUTS[word].fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-            #[cfg(not(target_arch = "riscv32"))]
+            #[cfg(any(chip = "esp32", chip = "esp32s3"))]
             sys::gpio_reset_pin(pin as i32);
             sys::gpio_set_direction(pin as i32, sys::gpio_mode_t_GPIO_MODE_INPUT);
             let pull = if pullup {
@@ -118,9 +129,9 @@ pub fn uptime_ms() -> u64 {
 /// The levels the pins are driven to (GPIO_OUT_REG), bit per pin: what an output is set to,
 /// whatever is connected to it. On the ESP32 only pins 0–31 (32 and 33 are in GPIO_OUT1_REG).
 pub fn out_register() -> u32 {
-    #[cfg(target_arch = "riscv32")]
+    #[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
     const GPIO_OUT_REG: *const u32 = 0x6000_4004 as *const u32;
-    #[cfg(not(target_arch = "riscv32"))]
+    #[cfg(chip = "esp32")]
     const GPIO_OUT_REG: *const u32 = 0x3FF4_4004 as *const u32;
     // SAFETY: a readable register of the chip; reading has no side effects.
     unsafe { GPIO_OUT_REG.read_volatile() }
@@ -134,7 +145,7 @@ impl Hal for BoardHal {
     fn safe(&self, pin: u8, use_: PinUse, fault: Fault) {
         if use_ == PinUse::Dac {
             // 0 V or the set value; the channel stays set up and driven.
-            #[cfg(not(target_arch = "riscv32"))]
+            #[cfg(chip = "esp32")]
             analog::dac_write(
                 pin,
                 match fault {
@@ -213,15 +224,15 @@ impl BoardDevices {
                 if usable(pin) {
                     // LEDC takes the pin over: a later `gpio_write` sets it up again.
                     forget_output(i32::from(pin));
-                    #[cfg(not(target_arch = "riscv32"))]
+                    #[cfg(chip = "esp32")]
                     analog::dac_release(pin);
                     analog::pwm_write(pin, a(1));
                 }
                 None
             }
             id::DAC_WRITE => {
-                // The ESP32 only: the C3 has no DAC (its modules never pass the `dac` capability).
-                #[cfg(not(target_arch = "riscv32"))]
+                // The classic ESP32 only: C3 and S3 have no DAC (their modules never pass `dac`).
+                #[cfg(chip = "esp32")]
                 {
                     let pin = (a(0) & 0xFF) as u8;
                     // The DAC takes the pin over (once): a later `gpio_write` or `pwm_write` frees it.

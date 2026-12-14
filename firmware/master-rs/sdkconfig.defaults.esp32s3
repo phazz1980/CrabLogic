@@ -1,0 +1,17 @@
+# ESP32-S3 DevKitC N16R8 (added by ESP-IDF on top of sdkconfig.defaults for this target):
+# console is the built-in USB Serial/JTAG (already in sdkconfig.defaults).
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+
+# Network tasks of ESP-IDF on core 0, away from the sheets on core 1.
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+CONFIG_MQTT_TASK_CORE_SELECTION_ENABLED=y
+CONFIG_MQTT_USE_CORE_0=y
+
+# Octal PSRAM (stage 1: enabled in the build; modules and their data stay in internal RAM;
+# boards without PSRAM boot as well).
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_USE_CAPS_ALLOC=y

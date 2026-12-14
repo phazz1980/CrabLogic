@@ -40,7 +40,9 @@ pub fn url<R: Runtime>(app: &AppHandle<R>) -> Result<String, String> {
             *PORT.get_or_init(|| port)
         }
     };
-    Ok(format!("http://127.0.0.1:{port}/designer?view=1"))
+    Ok(format!(
+        "http://127.0.0.1:{port}/view.html?source=crab&adapter=sim"
+    ))
 }
 
 /// Answers one request and closes the connection.
@@ -158,6 +160,7 @@ mod tests {
     #[test]
     fn a_viewer_reads_but_cannot_edit() {
         let ok = |m, p| check(m, p, "127.0.0.1:5000", 5000);
+        assert_eq!(ok("GET", "/view.html?source=crab&adapter=sim"), None);
         assert_eq!(ok("GET", "/designer?view=1"), None);
         assert_eq!(ok("POST", "/api/get_schema"), None);
         assert!(ok("POST", "/api/set_params").is_some());

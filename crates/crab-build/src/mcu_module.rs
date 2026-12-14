@@ -516,6 +516,8 @@ impl MasterInfo {
             Some(AotTarget::Riscv32Imc)
         } else if has("xtensa-esp32") {
             Some(AotTarget::XtensaEsp32)
+        } else if has("xtensa-esp32s3") {
+            Some(AotTarget::XtensaEsp32S3)
         } else {
             None
         }
@@ -1113,6 +1115,10 @@ end
         assert_eq!(
             info_with(&["aot", "xtensa-esp32"]).aot_target(),
             Some(AotTarget::XtensaEsp32)
+        );
+        assert_eq!(
+            info_with(&["aot", "xtensa-esp32s3"]).aot_target(),
+            Some(AotTarget::XtensaEsp32S3)
         );
         assert_eq!(info_with(&["aot"]).aot_target(), None);
         assert_eq!(info_with(&["rv32imc"]).aot_target(), None);

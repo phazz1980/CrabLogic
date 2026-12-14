@@ -8,7 +8,7 @@ use super::*;
 
 /// Widgets the master holds, the layout it can keep (`g_webItems`, `g_webLayout`).
 const MAX_WIDGETS: usize = 32;
-const MAX_LAYOUT: usize = 8191;
+const MAX_LAYOUT: usize = 32767;
 
 /// What a widget looks like to the page and to the master's table.
 struct Widget {
@@ -111,6 +111,10 @@ impl Emitter<'_, '_> {
             "web_led" => w.kind = "led",
             "web_text" => {
                 w.kind = "text";
+                w.table_kind = 1;
+            }
+            "web_logger" => {
+                w.kind = "logger";
                 w.table_kind = 1;
             }
             "web_icon" => {
@@ -333,6 +337,34 @@ impl Emitter<'_, '_> {
             table.extend_from_slice(&[0; 12]);
         }
         layout.push_str("]}");
+        if let Some(raw_dash) = &self.program.project.dashboard {
+            if let Ok(mut dash_val) = serde_json::from_str::<serde_json::Value>(raw_dash) {
+                let id_to_idx: std::collections::HashMap<&str, usize> = widgets
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, inst)| (inst.block.id.as_str(), idx))
+                    .collect();
+                if let Some(arr) = dash_val.get_mut("widgets").and_then(|v| v.as_array_mut()) {
+                    for item in arr {
+                        if let Some(obj) = item.as_object_mut() {
+                            if let Some(id) = obj.get("id").and_then(|v| v.as_str()) {
+                                if let Some(&idx) = id_to_idx.get(id) {
+                                    obj.insert("i".to_owned(), serde_json::json!(idx));
+                                }
+                            }
+                        }
+                    }
+                }
+                if sys_net {
+                    if let Some(obj) = dash_val.as_object_mut() {
+                        obj.insert("sysNet".to_owned(), serde_json::json!(widgets.len()));
+                    }
+                }
+                if let Ok(compact) = serde_json::to_string(&dash_val) {
+                    layout = compact;
+                }
+            }
+        }
         if layout.len() > MAX_LAYOUT {
             return Err(self.unsupported(
                 ui,
@@ -389,6 +421,36 @@ impl Emitter<'_, '_> {
             ];
             net_init = Some((lines.join("\n"), widgets.len() as i32));
         }
+        let tag_names: String = widgets
+            .iter()
+            .map(|i| i.block.id.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mqtt_base: Option<String> =
+            program
+                .blocks
+                .iter()
+                .find(|i| i.block.kind == "mqtt")
+                .map(|mqtt_inst| {
+                    let raw_prefix = self.text_param(ui, "mqtt_prefix");
+                    let prefix = raw_prefix.trim().trim_matches('/');
+                    let prefix = if prefix.is_empty() {
+                        "flprog/webui"
+                    } else {
+                        prefix
+                    };
+                    let raw_id = self.text_param(ui, "mqtt_device_id");
+                    let mut dev_id = raw_id.trim();
+                    let fallback_id;
+                    if dev_id.is_empty() {
+                        fallback_id = self.text_param(mqtt_inst, "client_id");
+                        dev_id = fallback_id.trim();
+                    }
+                    if dev_id.is_empty() {
+                        dev_id = "esp_webui_1";
+                    }
+                    format!("{prefix}/{dev_id}")
+                });
         let done = self.state_i();
         self.op(I::GlobalGet(done));
         self.op(I::I32Eqz);
@@ -416,6 +478,16 @@ impl Emitter<'_, '_> {
         for (n, text) in texts {
             let s = self.const_str(text.as_bytes());
             self.net_call4(20, [A::C(n as i32), s.ptr(), s.len(), A::C(0)]);
+            self.op(I::Drop);
+        }
+        if !tag_names.is_empty() {
+            let s = self.const_str(tag_names.as_bytes());
+            self.net_call4(17, [A::C(7), s.ptr(), s.len(), A::C(0)]);
+            self.op(I::Drop);
+        }
+        if let Some(base) = mqtt_base {
+            let s = self.const_str(base.as_bytes());
+            self.net_call4(17, [A::C(6), s.ptr(), s.len(), A::C(0)]);
             self.op(I::Drop);
         }
         self.net_call4(17, [A::C(63), A::C(0), A::C(0), A::C(0)]);
@@ -533,6 +605,7 @@ impl Emitter<'_, '_> {
                     | "web_value"
                     | "web_chart"
                     | "web_text"
+                    | "web_logger"
             )
         {
             return Ok(true);
@@ -545,7 +618,7 @@ impl Emitter<'_, '_> {
                 self.net_call4(19, [A::C(idx), A::F(x), A::C(0), A::C(0)]);
                 self.op(I::Drop);
             }
-            "web_text" => {
+            "web_text" | "web_logger" => {
                 let s = self.str_in(inst, "in")?;
                 self.net_call4(20, [A::C(idx), s.ptr(), s.len(), A::C(0)]);
                 self.op(I::Drop);
@@ -609,6 +682,60 @@ impl Emitter<'_, '_> {
                     self.op(I::LocalSet(on));
                     self.net_call4(24, [A::C(idx), A::L(on), A::C(0), A::C(0)]);
                     self.op(I::Drop);
+                }
+                if Self::web_driven(inst) {
+                    let s = self.str_in(inst, "in")?;
+                    let ptr = self.tmp_i();
+                    let len = self.tmp_i();
+                    let i = self.tmp_i();
+                    let h = self.tmp_i();
+                    self.push_arg(s.ptr());
+                    self.op(I::LocalSet(ptr));
+                    self.push_arg(s.len());
+                    self.op(I::LocalSet(len));
+                    // FNV-1a hash of the input string so page edits survive until `in` changes.
+                    self.c_i(-2128831035i32);
+                    self.op(I::LocalSet(h));
+                    self.c_i(0);
+                    self.op(I::LocalSet(i));
+                    self.op(I::Block(BlockType::Empty));
+                    self.op(I::Loop(BlockType::Empty));
+                    self.op(I::LocalGet(i));
+                    self.op(I::LocalGet(len));
+                    self.op(I::I32GeU);
+                    self.op(I::BrIf(1));
+                    self.op(I::LocalGet(h));
+                    self.op(I::LocalGet(ptr));
+                    self.op(I::LocalGet(i));
+                    self.op(I::I32Add);
+                    self.op(I::I32Load8U(Self::mem_arg(0, 0)));
+                    self.op(I::I32Xor);
+                    self.c_i(16777619);
+                    self.op(I::I32Mul);
+                    self.op(I::LocalSet(h));
+                    self.op(I::LocalGet(i));
+                    self.c_i(1);
+                    self.op(I::I32Add);
+                    self.op(I::LocalSet(i));
+                    self.op(I::Br(0));
+                    self.op(I::End);
+                    self.op(I::End);
+                    let inited = self.state_i();
+                    let last_h = self.state_i();
+                    self.op(I::GlobalGet(inited));
+                    self.op(I::I32Eqz);
+                    self.op(I::LocalGet(h));
+                    self.op(I::GlobalGet(last_h));
+                    self.op(I::I32Ne);
+                    self.op(I::I32Or);
+                    self.op(I::If(BlockType::Empty));
+                    self.c_i(1);
+                    self.op(I::GlobalSet(inited));
+                    self.op(I::LocalGet(h));
+                    self.op(I::GlobalSet(last_h));
+                    self.net_call4(20, [A::C(idx), A::L(ptr), A::L(len), A::C(0)]);
+                    self.op(I::Drop);
+                    self.op(I::End);
                 }
                 if let Some(buf) = self.out_buf(inst, "out") {
                     self.net_call4(22, [A::C(idx), buf.ptr(), buf.cap(), A::C(0)]);

@@ -11,18 +11,15 @@
 #include "wasm.h"
 #include "aot_runtime.h"
 #include "sdkconfig.h"
+#if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32S3
+#include "soc/soc.h"
+#endif
 #if CONFIG_IDF_TARGET_ESP32
 #include "esp_memory_utils.h"
 #include "esp_log.h"
 #include "esp_mmu_map.h"
 #include "spi_flash_mmap.h"
 #endif
-
-// ESP32-C3: the instruction and data buses share one MMU table, so flash mapped at
-// DROM 0x3C.. is also visible to the CPU at IROM 0x42.. with the same offset.
-#define DROM_LOW 0x3C000000u
-#define DROM_HIGH 0x3C800000u
-#define IBUS_DELTA 0x06000000u
 
 // Native stack kept free below a module call (WAMR checks it on every call).
 #define STACK_GUARD 3072
@@ -83,16 +80,19 @@ static struct {
 // table at the instruction-bus alias of the text. Returns -1 if the text is not in DROM.
 static int aot_to_ibus(AOTModule *a)
 {
-#if CONFIG_IDF_TARGET_ESP32C3
+#if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32S3
+    // ESP32-C3 and ESP32-S3: the instruction and data buses share one MMU table, so flash mapped
+    // at DROM (SOC_DROM_LOW..SOC_DROM_HIGH) is also visible to the CPU at IROM (SOC_IROM_LOW..).
+    const uint32_t ibus_delta = (uint32_t)SOC_IROM_LOW - (uint32_t)SOC_DROM_LOW;
     uint32_t i;
-    if ((uint32_t)a->code < DROM_LOW || (uint32_t)a->code >= DROM_HIGH)
+    if ((uint32_t)a->code < (uint32_t)SOC_DROM_LOW || (uint32_t)a->code >= (uint32_t)SOC_DROM_HIGH)
         return -1;
     for (i = 0; i < a->func_count; i++) {
         uint32_t p = (uint32_t)a->func_ptrs[i];
-        if (p >= DROM_LOW && p < DROM_HIGH)
-            a->func_ptrs[i] = (void *)(p + IBUS_DELTA);
+        if (p >= (uint32_t)SOC_DROM_LOW && p < (uint32_t)SOC_DROM_HIGH)
+            a->func_ptrs[i] = (void *)(p + ibus_delta);
     }
-    a->code = (void *)((uint32_t)a->code + IBUS_DELTA);
+    a->code = (void *)((uint32_t)a->code + ibus_delta);
     return 0;
 #elif CONFIG_IDF_TARGET_ESP32
     uint32_t i, slot, text_low, text_high;

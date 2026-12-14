@@ -138,9 +138,10 @@ fn run_inner(args: BenchArgs, library: Option<&Path>) -> Result<(), String> {
     let info =
         mm::wait_for_master_info(&mut serial, Duration::from_secs(8)).map_err(|e| e.to_string())?;
     let chip = match args.chip.as_deref() {
-        Some(name) => Chip::from_name(name).ok_or("--chip: esp32 или esp32c3")?,
+        Some(name) => Chip::from_name(name).ok_or("--chip: esp32, esp32c3 или esp32s3")?,
         None => match info.aot_target() {
             Some(crab_build::wamrc::AotTarget::XtensaEsp32) => Chip::Esp32,
+            Some(crab_build::wamrc::AotTarget::XtensaEsp32S3) => Chip::Esp32s3,
             Some(crab_build::wamrc::AotTarget::Riscv32Imc) => Chip::Esp32c3,
             None => return Err("не удалось определить чип по мастеру: укажите --chip".into()),
         },

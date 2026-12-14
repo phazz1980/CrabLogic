@@ -184,7 +184,8 @@ pub fn widget_choices(p: &Project, lib: &Library, kind: &str) -> Vec<WidgetChoic
                 Some(ParamValue::Int(v)) => *v,
                 _ => 1,
             };
-            let group = if crab_core::project::is_screen_kind(&b.kind) {
+            let is_screen = crab_core::project::is_screen_kind(&b.kind);
+            let group = if is_screen {
                 match b.params.get("display") {
                     Some(ParamValue::Text(d)) if !d.is_empty() => {
                         format!("{d} · экран {}", int("screen"))
@@ -198,10 +199,15 @@ pub fn widget_choices(p: &Project, lib: &Library, kind: &str) -> Vec<WidgetChoic
                     .get(n - 1)
                     .map_or_else(|| format!("Страница {n}"), |name| format!("{n}. {name}"))
             };
+            let title = if is_screen {
+                format!("{caption} · {name} ({})", b.id)
+            } else {
+                b.id.clone()
+            };
             WidgetChoice {
                 group,
                 id: b.id.clone(),
-                title: format!("{caption} · {name} ({})", b.id),
+                title,
                 placed: std::iter::once(b.id.as_str())
                     .chain(p.logic.tag_copies(&b.id))
                     .any(|id| p.layout.blocks.contains_key(id)),
@@ -782,7 +788,7 @@ mod tests {
         let card = block(&view, "shown");
         assert_eq!(
             (card.shape, card.label.as_str(), card.page),
-            ("set", "Веб:Давление", Some("web"))
+            ("set", "Веб:shown", Some("web"))
         );
         assert_eq!(card.sheet, block(&view, "pressure").sheet);
         assert!(card.x > block(&view, "pressure").x);

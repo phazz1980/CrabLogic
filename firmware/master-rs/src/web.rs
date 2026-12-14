@@ -5,6 +5,7 @@
 //! [`WebState::net_op`] from the `net` import and [`WebState::tick`] from its loop, and keeps
 //! what must survive a reset (layout, saved network form) in flash.
 
+use alloc::borrow::ToOwned;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -15,7 +16,7 @@ pub const MAX_WIDGETS: usize = 32;
 /// Text of a widget, bytes.
 pub const MAX_TEXT: usize = 128;
 /// Layout JSON, bytes (exclusive).
-pub const MAX_LAYOUT: usize = 8192;
+pub const MAX_LAYOUT: usize = 32768;
 /// Fields of the network form: ssid, password, dhcp, ip, gateway, subnet, ap ssid, ap password,
 /// mode, ap delay.
 pub const NET_FIELDS: usize = 10;
@@ -145,6 +146,7 @@ pub fn percent_decode(text: &str) -> String {
 pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
+    pub content_encoding: Option<&'static str>,
     pub body: Vec<u8>,
 }
 
@@ -153,6 +155,7 @@ impl Response {
         Self {
             status,
             content_type,
+            content_encoding: None,
             body: body.into(),
         }
     }
@@ -261,7 +264,8 @@ fn clip_text(bytes: &[u8]) -> Vec<u8> {
 
 /// The whole state of the page.
 pub struct WebState {
-    page: &'static str,
+    page: &'static [u8],
+    page_gzip: bool,
     widgets: Vec<Widget>,
     layout: Vec<u8>,
     password: String,
@@ -279,13 +283,30 @@ pub struct WebState {
     scan_wanted: bool,
     /// Wrong passwords in a row (the page is on the network: no guessing without limit).
     limiter: crate::netauth::Limiter,
+    // FlprogWebUI Client MQTT bridge (active only when MQTT is enabled in the project).
+    tag_names: Vec<String>,
+    mqtt_base: String,
+    mqtt_active: bool,
+    mqtt_active_ms: u32,
+    mqtt_last_state_ms: u32,
+    mqtt_last_state_json: Vec<u8>,
 }
 
 impl WebState {
     /// `page` is the HTML of the page (`crab_blocks::device_page()`).
     pub fn new(page: &'static str) -> Self {
+        Self::from_bytes(page.as_bytes(), false)
+    }
+
+    /// `page_gz` is the gzip-compressed HTML page (`device_page.html.gz`).
+    pub fn new_gzip(page_gz: &'static [u8]) -> Self {
+        Self::from_bytes(page_gz, true)
+    }
+
+    fn from_bytes(page: &'static [u8], page_gzip: bool) -> Self {
         Self {
             page,
+            page_gzip,
             widgets: Vec::new(),
             layout: Vec::new(),
             password: String::new(),
@@ -301,6 +322,12 @@ impl WebState {
             net_dirty: false,
             scan_wanted: false,
             limiter: Default::default(),
+            tag_names: Vec::new(),
+            mqtt_base: String::new(),
+            mqtt_active: false,
+            mqtt_active_ms: 0,
+            mqtt_last_state_ms: 0,
+            mqtt_last_state_json: Vec::new(),
         }
     }
 
@@ -486,6 +513,19 @@ impl WebState {
                     self.load_net_defaults(&String::from_utf8_lossy(&t), d);
                 }
             }
+            6 if c > 0 && c <= 128 => {
+                if let Some(t) = mem.read(b, c, 128) {
+                    self.mqtt_base = String::from_utf8_lossy(&t).trim_matches('/').to_owned();
+                }
+            }
+            7 if c > 0 && c < 2048 => {
+                if let Some(t) = mem.read(b, c, 2048) {
+                    self.tag_names = String::from_utf8_lossy(&t)
+                        .split('\n')
+                        .map(str::to_owned)
+                        .collect();
+                }
+            }
             63 => self.complete = true,
             _ => {}
         }
@@ -602,6 +642,34 @@ impl WebState {
     }
 }
 
+fn extract_json_field(json: &str, key: &str) -> Option<String> {
+    let pat = alloc::format!("\"{key}\"");
+    let k = json.find(&pat)?;
+    let rest = &json[k + pat.len()..];
+    let colon = rest.find(':')?;
+    let val = rest[colon + 1..].trim_start();
+    if let Some(after_q) = val.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = after_q.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(esc) = chars.next() {
+                    out.push(esc);
+                }
+            } else if c == '"' {
+                return Some(out);
+            } else {
+                out.push(c);
+            }
+        }
+        return Some(out);
+    }
+    let end = val
+        .find([',', '}', ' ', '\t', '\r', '\n'])
+        .unwrap_or(val.len());
+    Some(val[..end].to_owned())
+}
+
 const JSON: &str = "application/json";
 const PLAIN: &str = "text/plain";
 const HTML: &str = "text/html; charset=utf-8";
@@ -658,10 +726,10 @@ impl WebState {
         }
     }
 
-    /// Without a password the page only reads: writes (`/ui/set`, `/ui/net`) need one.
+    /// Without a password widgets can be controlled, while network settings (`/ui/net`) still need one.
     fn allowed(&mut self, req: &Request, now_ms: u64) -> bool {
         if self.password.is_empty() {
-            return !matches!(req.path.as_str(), "/ui/set" | "/ui/net");
+            return req.path != "/ui/net";
         }
         if !self.limiter.allows(now_ms) {
             return false;
@@ -676,22 +744,30 @@ impl WebState {
         }
     }
 
-    /// Answers a request of the page. The page itself is public; everything it reads or writes
-    /// needs the header of the own page and the password (argument `k`).
+    /// Answers a request of the page. The page itself and `/ping` are public; `/config`, `/state`
+    /// and `/set` support external FlprogWebUI clients; `/ui/*` also require the `X-Crab` header.
     pub fn handle(&mut self, req: &Request, sys: &SystemInfo) -> Response {
         if req.path == "/" {
             return self.page_response();
         }
-        let known = match req.path.as_str() {
-            "/ui/layout" | "/ui/state" | "/ui/set" | "/ui/hist" => true,
-            "/ui/info" => self.system,
-            "/ui/net" | "/ui/scan" => self.net_on,
-            _ => false,
-        };
+        if req.path == "/ping" {
+            if self.layout.is_empty() {
+                return Response::new(503, PLAIN, "not ready");
+            }
+            return Response::new(200, PLAIN, "ESP32-WEBUI");
+        }
+        let client_api = matches!(req.path.as_str(), "/config" | "/state" | "/set");
+        let known = client_api
+            || match req.path.as_str() {
+                "/ui/layout" | "/ui/state" | "/ui/set" | "/ui/hist" => true,
+                "/ui/info" => self.system,
+                "/ui/net" | "/ui/scan" => self.net_on,
+                _ => false,
+            };
         if !known {
             return Response::new(404, PLAIN, "not found");
         }
-        if !req.own_page {
+        if !client_api && !req.own_page {
             return Response::new(403, PLAIN, "foreign");
         }
         if !host_ok(&req.host) {
@@ -701,7 +777,7 @@ impl WebState {
             return Response::new(403, PLAIN, "auth");
         }
         match req.path.as_str() {
-            "/ui/layout" => {
+            "/ui/layout" | "/config" => {
                 if self.layout.is_empty() {
                     Response::new(200, JSON, "{\"i\":[]}")
                 } else {
@@ -709,7 +785,14 @@ impl WebState {
                 }
             }
             "/ui/state" => self.state_json(),
+            "/state" => Response::new(200, JSON, self.state_obj_json()),
             "/ui/set" => self.set(req),
+            "/set" => {
+                if let (Some(var), Some(val)) = (req.arg("var"), req.arg("value")) {
+                    self.apply_var(var, val);
+                }
+                Response::new(200, PLAIN, "ok")
+            }
             "/ui/hist" => self.hist_json(req),
             "/ui/net" => self.net_set(req),
             "/ui/scan" => {
@@ -717,6 +800,151 @@ impl WebState {
                 Response::new(200, PLAIN, sys.scan.clone())
             }
             _ => Response::new(200, JSON, Self::info_json(sys)),
+        }
+    }
+
+    /// Base MQTT topic for FlprogWebUI Client (`None` when MQTT is not enabled in the project).
+    pub fn mqtt_base(&self) -> Option<&str> {
+        (!self.mqtt_base.is_empty() && self.complete).then_some(self.mqtt_base.as_str())
+    }
+
+    /// Handles an incoming MQTT message on `<base>/sync` or `<base>/set` and returns
+    /// `(topic, payload, retain)` publications to enqueue.
+    pub fn mqtt_on_message(
+        &mut self,
+        topic: &str,
+        payload: &[u8],
+        now_ms: u32,
+    ) -> Vec<(String, Vec<u8>, bool)> {
+        if self.mqtt_base.is_empty() || !self.complete {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let msg = core::str::from_utf8(payload).unwrap_or("").trim();
+        if topic.ends_with("/sync") {
+            if msg == "off" {
+                self.mqtt_active = false;
+            } else if msg == "keep" {
+                self.mqtt_active = true;
+                self.mqtt_active_ms = now_ms;
+            } else {
+                self.mqtt_active = true;
+                self.mqtt_active_ms = now_ms;
+                let cfg = if self.layout.is_empty() {
+                    b"{\"i\":[]}".to_vec()
+                } else {
+                    self.layout.clone()
+                };
+                out.push((alloc::format!("{}/config", self.mqtt_base), cfg, true));
+                let st = self.state_obj_json();
+                self.mqtt_last_state_json = st.clone();
+                self.mqtt_last_state_ms = now_ms;
+                out.push((alloc::format!("{}/state", self.mqtt_base), st, false));
+            }
+            return out;
+        }
+        if topic.ends_with("/set") {
+            let (var, val) = if msg.starts_with('{') {
+                (
+                    extract_json_field(msg, "var").unwrap_or_default(),
+                    extract_json_field(msg, "value").unwrap_or_default(),
+                )
+            } else if let Some((a, b)) = msg.split_once('=') {
+                (a.trim().to_owned(), b.trim().to_owned())
+            } else {
+                (String::new(), String::new())
+            };
+            if !var.is_empty() {
+                self.apply_var(&var, &val);
+                self.mqtt_active = true;
+                self.mqtt_active_ms = now_ms;
+                let st = self.state_obj_json();
+                self.mqtt_last_state_json = st.clone();
+                self.mqtt_last_state_ms = now_ms;
+                out.push((alloc::format!("{}/state", self.mqtt_base), st, false));
+            }
+        }
+        out
+    }
+
+    /// Periodic MQTT state publisher (every 500ms while a remote client is active, 15s timeout).
+    pub fn mqtt_poll(&mut self, now_ms: u32) -> Option<(String, Vec<u8>)> {
+        if self.mqtt_base.is_empty() || !self.complete || !self.mqtt_active {
+            return None;
+        }
+        if now_ms.wrapping_sub(self.mqtt_active_ms) >= 15_000 {
+            self.mqtt_active = false;
+            return None;
+        }
+        if now_ms.wrapping_sub(self.mqtt_last_state_ms) < 500 {
+            return None;
+        }
+        self.mqtt_last_state_ms = now_ms;
+        let st = self.state_obj_json();
+        if st == self.mqtt_last_state_json {
+            return None;
+        }
+        self.mqtt_last_state_json = st.clone();
+        Some((alloc::format!("{}/state", self.mqtt_base), st))
+    }
+
+    fn state_obj_json(&self) -> Vec<u8> {
+        let mut o = vec![b'{'];
+        for (i, w) in self.widgets.iter().enumerate() {
+            if i > 0 {
+                o.push(b',');
+            }
+            o.push(b'"');
+            if let Some(name) = self.tag_names.get(i).filter(|s| !s.is_empty()) {
+                json_esc(&mut o, name.as_bytes());
+            } else {
+                o.extend_from_slice(alloc::format!("w{i}").as_bytes());
+            }
+            o.extend_from_slice(b"\":");
+            if w.kind == KIND_NUMBER || w.kind == KIND_CHART {
+                o.extend_from_slice(fmt_num(w.value, usize::from(w.dec)).as_bytes());
+            } else {
+                o.push(b'"');
+                if w.kind != KIND_SECRET {
+                    json_esc(&mut o, &w.text);
+                }
+                o.push(b'"');
+            }
+        }
+        o.push(b'}');
+        o
+    }
+
+    fn apply_var(&mut self, var: &str, val: &str) {
+        let idx = self
+            .tag_names
+            .iter()
+            .position(|t| t == var)
+            .or_else(|| var.strip_prefix('w').and_then(|n| n.parse::<usize>().ok()));
+        let Some(w) = idx
+            .and_then(|i| self.widgets.get_mut(i))
+            .filter(|w| w.rw && !w.locked)
+        else {
+            return;
+        };
+        if w.kind >= KIND_TEXT_INPUT && w.kind != KIND_CHART {
+            let t: Vec<u8> = val
+                .bytes()
+                .map(|b| if b == b'\n' || b == b'\r' { b' ' } else { b })
+                .collect();
+            w.text = clip_text(&t);
+        } else if w.kind == KIND_NUMBER {
+            let mut f = if val.eq_ignore_ascii_case("true") {
+                1.0
+            } else if val.eq_ignore_ascii_case("false") {
+                0.0
+            } else {
+                to_float(val)
+            };
+            if w.hi > w.lo {
+                f = f.clamp(w.lo, w.hi);
+            }
+            w.value = f;
         }
     }
 
@@ -728,7 +956,11 @@ impl WebState {
                 "<!DOCTYPE html><meta charset=\"utf-8\"><title>CRAB</title><p>Страница не загружена",
             );
         }
-        Response::new(200, HTML, self.page)
+        let mut resp = Response::new(200, HTML, self.page);
+        if self.page_gzip {
+            resp.content_encoding = Some("gzip");
+        }
+        resp
     }
 
     fn state_json(&self) -> Response {
@@ -939,13 +1171,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_password_reads_but_does_not_write() {
+    fn empty_password_allows_widget_writes_but_not_net() {
         let mut w = board("", true);
         assert_eq!(get(&mut w, "/ui/state", &[]).status, 200);
         assert_eq!(get(&mut w, "/ui/layout", &[]).status, 200);
         assert_eq!(get(&mut w, "/ui/info", &[]).status, 200);
         let r = get(&mut w, "/ui/set", &[("i", "0"), ("v", "1")]);
-        assert_eq!((r.status, r.text().as_str()), (403, "auth"));
+        assert_eq!((r.status, r.text().as_str()), (200, "ok"));
         assert_eq!(get(&mut w, "/ui/net", &[("n", "0")]).status, 403);
     }
 
@@ -1213,5 +1445,84 @@ mod tests {
         assert_eq!(r.arg("k"), Some(""));
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(Request::from_uri("GET", "/").query.len(), 0);
+    }
+
+    #[test]
+    fn flprog_webui_http_ping_config_state_and_set() {
+        let mut w = WebState::new("<html>");
+        let mut ram = vec![0u8; 512];
+        let layout = br#"{"version":1,"title":"Test"}"#;
+        ram[0..layout.len()].copy_from_slice(layout);
+        let tbl = row(0, 1, 1, 0, 0.0, 100.0, 42.0);
+        ram[128..144].copy_from_slice(&tbl);
+        let tags = b"temp_sp";
+        ram[256..256 + tags.len()].copy_from_slice(tags);
+        let mut mem = Mem::new(Some(&mut ram));
+        w.net_op(17, 1, 0, layout.len() as i32, 0, &mut mem, 0);
+        w.net_op(17, 2, 128, 1, 0, &mut mem, 0);
+        w.net_op(17, 7, 256, tags.len() as i32, 0, &mut mem, 0);
+        w.net_op(17, 63, 0, 0, 0, &mut mem, 0);
+
+        let sys = SystemInfo::default();
+        let req = |uri: &str| {
+            let mut r = Request::from_uri("GET", uri);
+            r.host = "192.168.1.10".into();
+            r
+        };
+        assert_eq!(
+            w.handle(&Request::from_uri("GET", "/ping"), &sys).text(),
+            "ESP32-WEBUI"
+        );
+        assert_eq!(
+            w.handle(&req("/config"), &sys).text(),
+            r#"{"version":1,"title":"Test"}"#
+        );
+        assert_eq!(w.handle(&req("/state"), &sys).text(), r#"{"temp_sp":42.0}"#);
+        assert_eq!(
+            w.handle(&req("/set?var=temp_sp&value=55"), &sys).text(),
+            "ok"
+        );
+        assert_eq!(w.handle(&req("/state"), &sys).text(), r#"{"temp_sp":55.0}"#);
+    }
+
+    #[test]
+    fn flprog_webui_mqtt_sync_set_and_timeout() {
+        let mut w = WebState::new("<html>");
+        let mut ram = vec![0u8; 512];
+        let layout = br#"{"version":1,"title":"MQTT"}"#;
+        ram[0..layout.len()].copy_from_slice(layout);
+        let tbl = row(0, 1, 0, 0, 0.0, 1.0, 0.0);
+        ram[128..144].copy_from_slice(&tbl);
+        let tags = b"pump";
+        ram[256..256 + tags.len()].copy_from_slice(tags);
+        let base = b"flprog/webui/esp1";
+        ram[300..300 + base.len()].copy_from_slice(base);
+        let mut mem = Mem::new(Some(&mut ram));
+        w.net_op(17, 1, 0, layout.len() as i32, 0, &mut mem, 0);
+        w.net_op(17, 2, 128, 1, 0, &mut mem, 0);
+        w.net_op(17, 7, 256, tags.len() as i32, 0, &mut mem, 0);
+        w.net_op(17, 63, 0, 0, 0, &mut mem, 0);
+        assert_eq!(w.mqtt_base(), None);
+
+        w.net_op(17, 6, 300, base.len() as i32, 0, &mut mem, 0);
+        assert_eq!(w.mqtt_base(), Some("flprog/webui/esp1"));
+
+        let pubs = w.mqtt_on_message("flprog/webui/esp1/sync", b"all", 1000);
+        assert_eq!(pubs.len(), 2);
+        assert_eq!(pubs[0].0, "flprog/webui/esp1/config");
+        assert!(pubs[0].2);
+        assert_eq!(pubs[1].0, "flprog/webui/esp1/state");
+        assert_eq!(pubs[1].1, br#"{"pump":0}"#);
+
+        let pubs = w.mqtt_on_message(
+            "flprog/webui/esp1/set",
+            br#"{"var":"pump","value":"1"}"#,
+            1200,
+        );
+        assert_eq!(pubs.len(), 1);
+        assert_eq!(pubs[0].1, br#"{"pump":1}"#);
+
+        // Inactive after 15s without sync/set
+        assert!(w.mqtt_poll(16_300).is_none());
     }
 }

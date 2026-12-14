@@ -513,6 +513,7 @@ fn blank_project(path: &Path, name: &str) -> Project {
         layout: Default::default(),
         panel: Default::default(),
         panel_layout: Default::default(),
+        dashboard: None,
     }
 }
 

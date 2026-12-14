@@ -66,6 +66,7 @@ mod tests {
         Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: Default::default(),
             config: toml::from_str(
                 "[project]\nname = \"p\"\n[board]\nfqbn = \"esp32:esp32:esp32\"\n",
@@ -126,6 +127,7 @@ mod tests {
         Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: Default::default(),
             config: toml::from_str(&src).unwrap(),
             logic: toml::from_str(&blocks).unwrap(),

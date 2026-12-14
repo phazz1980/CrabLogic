@@ -12,6 +12,7 @@ struct Snapshot {
     layout: Layout,
     panel: Panel,
     panel_layout: crab_core::PanelLayout,
+    dashboard: Option<String>,
 }
 
 pub struct Doc {
@@ -224,6 +225,7 @@ impl Doc {
                     .filter(|b| is_web_kind(&b.kind))
                     .cloned(),
             );
+            p.dashboard = other.dashboard.clone();
             Ok(())
         });
     }
@@ -319,6 +321,7 @@ impl Doc {
             layout: self.project.layout.clone(),
             panel: self.project.panel.clone(),
             panel_layout: self.project.panel_layout.clone(),
+            dashboard: self.project.dashboard.clone(),
         }
     }
 
@@ -327,6 +330,7 @@ impl Doc {
         self.project.layout = s.layout;
         self.project.panel = s.panel;
         self.project.panel_layout = s.panel_layout;
+        self.project.dashboard = s.dashboard;
     }
 }
 

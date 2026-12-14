@@ -7,7 +7,7 @@ use crate::edit::EditError;
 use crate::{Library, Project};
 
 /// Widgets of the web page, in the order of the list of kinds.
-pub const WEB_WIDGETS: [&str; 16] = [
+pub const WEB_WIDGETS: [&str; 17] = [
     "web_value",
     "web_label",
     "web_led",
@@ -20,6 +20,7 @@ pub const WEB_WIDGETS: [&str; 16] = [
     "web_input",
     "web_text_input",
     "web_text",
+    "web_logger",
     "web_icon",
     "web_image",
     "web_shape",

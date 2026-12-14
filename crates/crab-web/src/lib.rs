@@ -1,7 +1,17 @@
 //! Static pages of the web constructors, shared by the `crablogic-web` server and the Tauri shell
 //! (which serves them through its own `crab://` scheme).
 
-pub const DESIGNER: &str = include_str!("designer.html");
+pub const DESIGNER: &str = include_str!("dashbord/index.html");
+pub const VIEW_HTML: &str = include_str!("dashbord/view.html");
+pub const DASH_CORE_CSS: &str = include_str!("dashbord/src/core.css");
+pub const DASH_EDITOR_CSS: &str = include_str!("dashbord/src/editor.css");
+pub const DASH_CORE_JS: &str = include_str!("dashbord/src/core.js");
+pub const DASH_WIDGETS_JS: &str = include_str!("dashbord/src/widgets.js");
+pub const DASH_ADAPTERS_JS: &str = include_str!("dashbord/src/adapters.js");
+pub const DASH_DEMO_JS: &str = include_str!("dashbord/src/demo.js");
+pub const DASH_EDITOR_JS: &str = include_str!("dashbord/src/editor.js");
+pub const DASH_HOST_SDK_JS: &str = include_str!("dashbord/src/host-sdk.js");
+pub const DASH_BRIDGE_JS: &str = include_str!("dashbord/src/crab-bridge.js");
 pub const SCREENS: &str = include_str!("screens.html");
 pub const COMMON_JS: &str = include_str!("common.js");
 pub const COMMON_CSS: &str = include_str!("common.css");
@@ -17,6 +27,16 @@ pub fn asset(path: &str) -> Option<(&'static str, Vec<u8>)> {
     let css = "text/css; charset=utf-8";
     Some(match path {
         "/" | "/designer" => (html, DESIGNER.replace("{{VERSION}}", VERSION).into_bytes()),
+        "/view.html" => (html, VIEW_HTML.as_bytes().to_vec()),
+        "/src/core.css" => (css, DASH_CORE_CSS.as_bytes().to_vec()),
+        "/src/editor.css" => (css, DASH_EDITOR_CSS.as_bytes().to_vec()),
+        "/src/core.js" => (js, DASH_CORE_JS.as_bytes().to_vec()),
+        "/src/widgets.js" => (js, DASH_WIDGETS_JS.as_bytes().to_vec()),
+        "/src/adapters.js" => (js, DASH_ADAPTERS_JS.as_bytes().to_vec()),
+        "/src/demo.js" => (js, DASH_DEMO_JS.as_bytes().to_vec()),
+        "/src/editor.js" => (js, DASH_EDITOR_JS.as_bytes().to_vec()),
+        "/src/host-sdk.js" => (js, DASH_HOST_SDK_JS.as_bytes().to_vec()),
+        "/src/crab-bridge.js" => (js, DASH_BRIDGE_JS.as_bytes().to_vec()),
         "/screens" => (html, SCREENS.replace("{{VERSION}}", VERSION).into_bytes()),
         "/common.js" => (js, COMMON_JS.as_bytes().to_vec()),
         "/dispfont.js" => (js, DISPFONT_JS.as_bytes().to_vec()),
@@ -35,6 +55,16 @@ mod tests {
         for (path, ctype) in [
             ("/", "text/html"),
             ("/designer", "text/html"),
+            ("/view.html", "text/html"),
+            ("/src/core.css", "text/css"),
+            ("/src/editor.css", "text/css"),
+            ("/src/core.js", "application/javascript"),
+            ("/src/widgets.js", "application/javascript"),
+            ("/src/adapters.js", "application/javascript"),
+            ("/src/demo.js", "application/javascript"),
+            ("/src/editor.js", "application/javascript"),
+            ("/src/host-sdk.js", "application/javascript"),
+            ("/src/crab-bridge.js", "application/javascript"),
             ("/screens", "text/html"),
             ("/ui_page.html", "text/html"),
             ("/common.js", "application/javascript"),

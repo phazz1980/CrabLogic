@@ -138,13 +138,13 @@ tools\master.ps1 COM5 put blink <папка сборки>link.aot 'gpio_write,m
 `blink.wasm` и `blink.aot` собираются из `modules/blink.wat` в папку `out` сборки крейта
 (`.m/riscv32imc-esp-espidf/release/build/crab-master-rs/*/out/`).
 
-## Сборка под ESP32 (классический, Xtensa)
+## Сборка под ESP32 и ESP32-S3 (Xtensa)
 
 Тулчейн Rust для Xtensa ставится отдельно, один раз:
 
 ```text
 cargo install espup --locked
-espup install --std --targets esp32
+espup install --std --targets esp32,esp32s3
 ```
 
 `espup` прописывает `LIBCLANG_PATH` (clang с Xtensa для bindgen) в переменные пользователя; в уже открытой
@@ -152,9 +152,11 @@ espup install --std --targets esp32
 
 ```text
 cargo +esp build --release --target xtensa-esp32-espidf
+cargo +esp build --release --target xtensa-esp32s3-espidf
 espflash flash -p COM3 --flash-mode dio --partition-table partitions.csv ../../.m/xtensa-esp32-espidf/release/crab-master-rs
 # или готовым образом из дистрибутива, без espflash и esp-тулчейна:
 crablogic flash-master --chip esp32 -p COM3
+crablogic flash-master --chip esp32s3 -p COM3
 ```
 
 **Предпочитайте `crablogic flash-master`** (папка `firmware/<чип>/` с `crab-master-rs.elf`, `partitions.csv` и `info.toml`, как её собирает `scripts/build-dist.ps1`): ручная заливка `espflash` с `--flash-mode dio` 20.11.2026 дала на ESP32 AOT в 2,4 раза медленнее (logic_100_aot 92,8 вместо 32,7 мкс), а на ESP32-C3 плата отклоняла модули («flash»).

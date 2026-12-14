@@ -915,7 +915,13 @@ export default function App() {
 
       <div className="flex min-h-0 flex-1">
         <ProjectPanel
-          rail={<NavRail mode={mode} onModeChange={setMode} />}
+          rail={
+            <NavRail
+              mode={mode}
+              onModeChange={setMode}
+              webEnabled={Boolean(tree?.network.services.some((s) => s.kind === "web_ui" && s.on))}
+            />
+          }
           revision={revision}
           tree={tree}
           mode={mode}

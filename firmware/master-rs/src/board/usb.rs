@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const RX_BUFFER: u32 = 4096;
 const TX_BUFFER: u32 = 2048;
 
-#[cfg(target_arch = "riscv32")]
+#[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
 pub fn init() -> Result<(), String> {
     let mut config = sys::usb_serial_jtag_driver_config_t {
         tx_buffer_size: TX_BUFFER,
@@ -27,7 +27,7 @@ pub fn init() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 pub fn init() -> Result<(), String> {
     const UART: sys::uart_port_t = 0;
     // SAFETY: called once, before anything reads the console; UART0 is already configured by
@@ -52,7 +52,7 @@ pub fn init() -> Result<(), String> {
 }
 
 /// The UART0 driver is installed: lines may go to it directly.
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 static UART_READY: AtomicBool = AtomicBool::new(false);
 
 /// One line of the master's answer with CR LF. Classic ESP32: a single write to the UART0
@@ -110,12 +110,12 @@ pub fn queue_console(bytes: &[u8]) -> bool {
     true
 }
 
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 const NEWLINE: &[u8] = b"\r\n";
-#[cfg(target_arch = "riscv32")]
+#[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
 const NEWLINE: &[u8] = b"\n";
 
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 pub fn write_raw(bytes: &[u8]) {
     if !UART_READY.load(Ordering::Acquire) {
         std::print!("{}", String::from_utf8_lossy(bytes));
@@ -125,7 +125,7 @@ pub fn write_raw(bytes: &[u8]) {
     unsafe { sys::uart_write_bytes(0, bytes.as_ptr().cast(), bytes.len()) };
 }
 
-#[cfg(target_arch = "riscv32")]
+#[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
 pub fn write_raw(bytes: &[u8]) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
@@ -134,7 +134,7 @@ pub fn write_raw(bytes: &[u8]) {
 }
 
 /// Reads what has come, waiting up to `wait_ms` for the first byte.
-#[cfg(target_arch = "riscv32")]
+#[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
 pub fn read(buf: &mut [u8], wait_ms: u32) -> usize {
     let ticks = wait_ms * sys::configTICK_RATE_HZ / 1000;
     // SAFETY: `buf` is writable for its whole length.
@@ -145,7 +145,7 @@ pub fn read(buf: &mut [u8], wait_ms: u32) -> usize {
 }
 
 /// Reads what has come, waiting up to `wait_ms` for the first byte.
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 pub fn read(buf: &mut [u8], wait_ms: u32) -> usize {
     if buf.is_empty() {
         return 0;

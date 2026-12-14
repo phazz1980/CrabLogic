@@ -37,11 +37,12 @@ use super::net;
 use super::note_queue::{dropped_text, NoteQueue};
 use super::spin::Spin;
 
-// The C3 is the only RISC-V chip of the master; the ESP32 is Xtensa.
-#[cfg(target_arch = "riscv32")]
+#[cfg(chip = "esp32c3")]
 const CHIP: Chip = Chip::Esp32c3;
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 const CHIP: Chip = Chip::Esp32;
+#[cfg(chip = "esp32s3")]
+const CHIP: Chip = Chip::Esp32s3;
 
 /// Stack of `crab-eth`: the SPI and Ethernet drivers are created on it.
 const ETH_STACK: usize = 8192;
@@ -136,7 +137,7 @@ pub fn take_notes() -> Vec<String> {
 }
 
 /// Whether the W5500 driver took (or is about to take) SPI2.
-#[cfg(target_arch = "riscv32")]
+#[cfg(chip = "esp32c3")]
 pub fn spi2_taken() -> bool {
     SPI2_TAKEN.load(Ordering::Acquire)
 }
@@ -308,7 +309,7 @@ fn create_spi(w: &Wanted, fixed: Option<Fixed>) -> Result<Eth, String> {
 
 /// LAN8720 on the EMAC of the classic ESP32. The data pins are fixed by the chip; MDC, MDIO and
 /// the power pin come from the module.
-#[cfg(target_arch = "xtensa")]
+#[cfg(chip = "esp32")]
 fn create_rmii(
     r: Rmii,
     fixed: Option<Fixed>,
@@ -380,10 +381,10 @@ fn worker() {
     }
     let fixed = fixed_of(&first);
     let created = match first.rmii {
-        #[cfg(target_arch = "xtensa")]
+        #[cfg(chip = "esp32")]
         Some(r) => create_rmii(r, fixed).map(|eth| run(eth, first, fixed)),
         // `check_rmii` has refused LAN8720 on a chip without the EMAC.
-        #[cfg(not(target_arch = "xtensa"))]
+        #[cfg(not(chip = "esp32"))]
         Some(_) => Ok(()),
         None => create_spi(&first, fixed).map(|eth| run(eth, first, fixed)),
     };

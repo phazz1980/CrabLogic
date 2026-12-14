@@ -405,6 +405,7 @@ type = \"{kind}\"
     Project {
         panel: Default::default(),
         panel_layout: Default::default(),
+        dashboard: None,
         path: Default::default(),
         config: toml::from_str(
             "[project]

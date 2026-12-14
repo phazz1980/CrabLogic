@@ -726,6 +726,7 @@ mod tests {
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: root.join("p.crab"),
             config: toml::from_str(
                 "[project]
@@ -886,6 +887,7 @@ fqbn = \"x:y:z\"
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: root.join("p.crab"),
             config: toml::from_str(
                 "[project]
@@ -991,6 +993,7 @@ name = \"OUT1\"
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: root.join("p.crab"),
             config: toml::from_str(
                 "[project]
@@ -1078,6 +1081,7 @@ model = \"mine\"
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: root.join("p.crab"),
             config: toml::from_str("[project]\nname = \"t\"\n[board]\nfqbn = \"x:y:z\"\n").unwrap(),
             logic: Logic::default(),

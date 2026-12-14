@@ -158,7 +158,7 @@ pub fn pin_ok(chip: Chip, pin: i32, as_output: bool) -> bool {
 fn port_ok(chip: Chip, port: i32) -> bool {
     match chip {
         Chip::Esp32c3 => port == 1,
-        Chip::Esp32 => matches!(port, 1 | 2),
+        Chip::Esp32 | Chip::Esp32s3 => matches!(port, 1 | 2),
     }
 }
 
@@ -590,6 +590,7 @@ mod tests {
 
     const C3: Chip = Chip::Esp32c3;
     const ESP: Chip = Chip::Esp32;
+    const S3: Chip = Chip::Esp32s3;
 
     fn locked(chip: Chip, pins: &[i32], addrs: &[i32], ports: &[i32]) -> Claims {
         let mut c = Claims::default();
@@ -648,6 +649,15 @@ mod tests {
             "C3 has UART1 only"
         );
         assert_eq!(c.claim(ESP, KIND_UART, 2), Ok(()));
+        assert_eq!(c.claim(S3, KIND_PIN, 19), Err(ERR_ARGS), "S3 USB");
+        assert_eq!(c.claim(S3, KIND_PIN, 20), Err(ERR_ARGS), "S3 USB");
+        assert_eq!(c.claim(S3, KIND_PIN, 26), Err(ERR_ARGS), "S3 flash");
+        assert_eq!(c.claim(S3, KIND_PIN, 33), Err(ERR_ARGS), "S3 PSRAM");
+        assert_eq!(c.claim(S3, KIND_PIN, 22), Err(ERR_ARGS), "S3 no pin");
+        assert_eq!(c.claim(S3, KIND_PIN, 48), Ok(()));
+        assert_eq!(c.claim(S3, KIND_UART, 1), Ok(()));
+        assert_eq!(c.claim(S3, KIND_UART, 2), Ok(()));
+        assert_eq!(c.claim(S3, KIND_UART, 0), Err(ERR_ARGS), "S3 UART0 console");
         assert_eq!(c.claim(C3, 9, 1), Err(ERR_ARGS), "unknown kind");
     }
 

@@ -11,6 +11,7 @@ use core::str::FromStr;
 pub enum Chip {
     Esp32c3,
     Esp32,
+    Esp32s3,
 }
 
 /// The four wires of the W5500 module.
@@ -35,6 +36,13 @@ pub fn pin_problem(chip: Chip, pin: i32, input_only_ok: bool) -> Option<&'static
             0..=5 | 12..=33 => None,
             34..=39 => (!input_only_ok).then_some("input only"),
             6..=11 => Some("SPI flash"),
+            _ => Some("no such pin"),
+        },
+        Chip::Esp32s3 => match pin {
+            0..=18 | 21 | 38..=48 => None,
+            19 | 20 => Some("USB"),
+            26..=32 => Some("SPI flash"),
+            33..=37 => Some("octal PSRAM"),
             _ => Some("no such pin"),
         },
     }
@@ -195,6 +203,19 @@ mod tests {
         assert!(check_pins(Chip::Esp32, pins(18, 36, 23, 5)).is_ok());
         assert!(check_pins(Chip::Esp32, pins(18, 19, 36, 5)).is_err());
         assert!(check_pins(Chip::Esp32, pins(18, 19, 23, 40)).is_err());
+    }
+
+    #[test]
+    fn esp32s3_rules() {
+        assert!(check_pins(Chip::Esp32s3, pins(12, 13, 11, 10)).is_ok());
+        assert!(check_pins(Chip::Esp32s3, pins(18, 21, 38, 48)).is_ok());
+        assert!(check_pins(Chip::Esp32s3, pins(19, 13, 11, 10)).is_err());
+        assert!(check_pins(Chip::Esp32s3, pins(12, 20, 11, 10)).is_err());
+        assert!(check_pins(Chip::Esp32s3, pins(12, 13, 26, 10)).is_err());
+        assert!(check_pins(Chip::Esp32s3, pins(12, 13, 33, 10)).is_err());
+        assert!(check_pins(Chip::Esp32s3, pins(12, 13, 22, 10)).is_err());
+        let e = check_rmii(Chip::Esp32s3, Rmii::MODULE).unwrap_err();
+        assert!(e.contains("EMAC"), "{e}");
     }
 
     #[test]

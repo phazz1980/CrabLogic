@@ -7,10 +7,10 @@ use esp_idf_svc::sys;
 /// Duty bits of the PWM (`pwm_write` takes 0..=255).
 const PWM_BITS: u32 = 8;
 const PWM_HZ: u32 = 1000;
-/// LEDC channels in low-speed mode: 8 on the ESP32, 6 on the C3.
-#[cfg(target_arch = "riscv32")]
+/// LEDC channels in low-speed mode: 8 on the ESP32 and ESP32-S3, 6 on the C3.
+#[cfg(chip = "esp32c3")]
 const PWM_CHANNELS: usize = 6;
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(any(chip = "esp32", chip = "esp32s3"))]
 const PWM_CHANNELS: usize = 8;
 
 /// An ADC unit opened once; the handle is only used under the lock.
@@ -49,17 +49,17 @@ mod cont {
     const POOL_BYTES: u32 = 2048;
     /// Drain buffer size, a multiple of `RESULT_BYTES`.
     const DRAIN_BYTES: usize = 512;
-    /// Channels of one pattern (ADC1 has at most 8).
-    const MAX_PATTERN: usize = 8;
-    /// Bytes of one result: TYPE2 on the C3, TYPE1 on the ESP32.
-    #[cfg(target_arch = "riscv32")]
+    /// Channels of one pattern (ADC1 has at most 8 on ESP32, 5 on C3, 10 on S3).
+    const MAX_PATTERN: usize = 10;
+    /// Bytes of one result: TYPE2 on the C3 and S3, TYPE1 on the ESP32.
+    #[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
     const RESULT_BYTES: usize = 4;
-    #[cfg(not(target_arch = "riscv32"))]
+    #[cfg(chip = "esp32")]
     const RESULT_BYTES: usize = 2;
-    #[cfg(target_arch = "riscv32")]
+    #[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
     const FORMAT: sys::adc_digi_output_format_t =
         sys::adc_digi_output_format_t_ADC_DIGI_OUTPUT_FORMAT_TYPE2;
-    #[cfg(not(target_arch = "riscv32"))]
+    #[cfg(chip = "esp32")]
     const FORMAT: sys::adc_digi_output_format_t =
         sys::adc_digi_output_format_t_ADC_DIGI_OUTPUT_FORMAT_TYPE1;
     /// Longest wait for the first sample of a new channel: 100 x 100 us, more than one frame
@@ -372,7 +372,7 @@ pub fn pwm_safe(pin: u8, high: bool) -> bool {
 }
 
 /// The DAC of the classic ESP32: two 8-bit channels on GPIO25 and GPIO26.
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 mod dac {
     use core::sync::atomic::{AtomicPtr, Ordering};
     use esp_idf_svc::sys;
@@ -469,7 +469,7 @@ mod dac {
     }
 }
 
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 pub use dac::{
     active as dac_active, code as dac_code, release as dac_release, write as dac_write,
     write_from_isr as dac_write_from_isr,
@@ -477,7 +477,7 @@ pub use dac::{
 
 /// `selftest dac <pin> <code>`: sets the DAC and reads the same pad back through its ADC2 channel
 /// (GPIO25/26 are ADC2 8/9): the mean of 32 reads, raw and calibrated mV. Test builds only.
-#[cfg(all(feature = "selftest", not(target_arch = "riscv32")))]
+#[cfg(all(feature = "selftest", chip = "esp32"))]
 pub fn selftest_dac(pin: u8, code: u8) -> Option<(i32, i32)> {
     dac::channel(pin)?;
     // Setting the ADC channel up turns the pad's DAC off: set the ADC up first, then the DAC

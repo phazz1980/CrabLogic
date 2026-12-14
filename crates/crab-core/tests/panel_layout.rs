@@ -54,6 +54,7 @@ fn project_in(dir: &Path, name: &str) -> Project {
         layout: Layout::default(),
         panel: panel(),
         panel_layout: PanelLayout::default(),
+        dashboard: None,
     }
 }
 

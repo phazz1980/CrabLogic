@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use super::spin::{Guard, Spin};
 use std::time::{Duration, Instant};
 
-const PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/device_page.html"));
+const PAGE_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/device_page.html.gz"));
 const TICK: Duration = Duration::from_millis(100);
 /// The server is started again this often while it cannot be (no network yet).
 const RETRY: Duration = Duration::from_secs(2);
@@ -51,7 +51,7 @@ fn now_ms() -> u32 {
 pub fn call(op: i32, a: i32, b: i32, c: i32, d: i32, mem: &mut Mem<'_>) -> i32 {
     if lock_scan().is_none() {
         // The first call of a module: the saved layout is read from NVS outside the lock.
-        let mut web = WebState::new(PAGE);
+        let mut web = WebState::new_gzip(PAGE_GZ);
         if let Some((bytes, hash)) = load_layout() {
             web.restore_layout(&bytes, hash);
         }
@@ -125,7 +125,9 @@ fn tick() {
 fn start_server() -> Option<EspHttpServer<'static>> {
     let config = Configuration {
         uri_match_wildcard: true,
-        stack_size: 8192,
+        stack_size: 6144,
+        max_open_sockets: 3,
+        lru_purge_enable: true,
         ..Default::default()
     };
     let mut server = match EspHttpServer::new(&config) {
@@ -155,10 +157,14 @@ fn start_server() -> Option<EspHttpServer<'static>> {
                     None => return Ok::<(), esp_idf_svc::io::EspIOError>(()),
                 }
             };
-            let headers = [
+            let mut headers = vec![
                 ("Content-Type", response.content_type),
                 ("Cache-Control", "no-store"),
+                ("Access-Control-Allow-Origin", "*"),
             ];
+            if let Some(enc) = response.content_encoding {
+                headers.push(("Content-Encoding", enc));
+            }
             let mut out = req.into_response(response.status, None, &headers)?;
             out.write_all(&response.body)?;
             Ok(())
@@ -169,6 +175,29 @@ fn start_server() -> Option<EspHttpServer<'static>> {
         }
     }
     Some(server)
+}
+
+/// Base MQTT topic for FlprogWebUI Client (`None` when MQTT is not enabled in the project).
+pub(super) fn mqtt_base() -> Option<String> {
+    lock()
+        .as_ref()
+        .and_then(|s| s.web.mqtt_base().map(str::to_owned))
+}
+
+/// Processes an incoming `<base>/sync` or `<base>/set` MQTT message and returns
+/// `(topic, payload, retain)` responses to enqueue.
+pub(super) fn mqtt_on_message(topic: &str, payload: &[u8]) -> Vec<(String, Vec<u8>, bool)> {
+    let now = now_ms();
+    match lock().as_mut() {
+        Some(s) => s.web.mqtt_on_message(topic, payload, now),
+        None => Vec::new(),
+    }
+}
+
+/// Periodic state snapshot for an active FlprogWebUI MQTT client.
+pub(super) fn mqtt_poll() -> Option<(String, Vec<u8>)> {
+    let now = now_ms();
+    lock().as_mut().and_then(|s| s.web.mqtt_poll(now))
 }
 
 fn system_info() -> SystemInfo {
@@ -211,16 +240,14 @@ fn system_info() -> SystemInfo {
             .join(":"),
         rssi,
         uptime_s: (uptime_us / 1_000_000) as u32,
-        chip: if cfg!(target_arch = "riscv32") {
+        chip: if cfg!(chip = "esp32c3") {
             "ESP32-C3".into()
+        } else if cfg!(chip = "esp32s3") {
+            "ESP32-S3".into()
         } else {
             "ESP32".into()
         },
-        cpu_mhz: if cfg!(target_arch = "riscv32") {
-            160
-        } else {
-            240
-        },
+        cpu_mhz: if cfg!(chip = "esp32c3") { 160 } else { 240 },
         heap_free,
         heap_total,
         flash_size,

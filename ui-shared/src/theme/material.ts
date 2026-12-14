@@ -77,7 +77,30 @@ export function neutralVariant(seed: Rgb, toneValue: number): Rgb {
   return atTone(seed, toneValue, NEUTRAL_VARIANT_CHROMA);
 }
 
-/** Colour roles of the seed for the light (`dark == false`) or the dark mode. */
+function draculaAccents(seed: Rgb): { primary: Rgb; secondary: Rgb } {
+  const hex = toHex(seed).toLowerCase();
+  if (hex === "#4169e1" || hex === "#6750a4") {
+    return { primary: fromHex("#bd93f9"), secondary: fromHex("#8be9fd") };
+  }
+  if (hex === "#00897b") {
+    return { primary: fromHex("#8be9fd"), secondary: fromHex("#bd93f9") };
+  }
+  if (hex === "#388e3c") {
+    return { primary: fromHex("#50fa7b"), secondary: fromHex("#8be9fd") };
+  }
+  if (hex === "#e65100") {
+    return { primary: fromHex("#ffb86c"), secondary: fromHex("#ff79c6") };
+  }
+  if (hex === "#546e7a") {
+    return { primary: fromHex("#ff79c6"), secondary: fromHex("#bd93f9") };
+  }
+  return {
+    primary: tone(seed, 78),
+    secondary: atTone(seed, 78, SECONDARY_CHROMA),
+  };
+}
+
+/** Colour roles of the seed for the light (`dark == false`) or the dark (Antigravity Dracula) mode. */
 export function scheme(seed: Rgb, dark: boolean): Scheme {
   const p = (t: number) => tone(seed, t);
   const s = (t: number) => atTone(seed, t, SECONDARY_CHROMA);
@@ -85,30 +108,33 @@ export function scheme(seed: Rgb, dark: boolean): Scheme {
   const nv = (t: number) => neutralVariant(seed, t);
   const e = (t: number) => tone(ERROR_SEED, t);
   if (dark) {
+    const { primary, secondary } = draculaAccents(seed);
+    const onAccent = fromHex("#191a21");
+    const fg = fromHex("#f8f8f2");
     return {
-      primary: p(74),
-      onPrimary: p(18),
-      primaryContainer: p(30),
-      onPrimaryContainer: p(88),
-      secondary: s(74),
-      onSecondary: s(18),
-      secondaryContainer: s(30),
-      onSecondaryContainer: s(88),
-      surface: n(17),
-      surfaceDim: n(14),
-      surfaceContainerLowest: n(13),
-      surfaceContainerLow: n(19),
-      surfaceContainer: n(21),
-      surfaceContainerHigh: n(24),
-      surfaceContainerHighest: n(28),
-      onSurface: n(84),
-      onSurfaceVariant: nv(68),
-      outline: nv(48),
-      outlineVariant: nv(31),
-      error: e(76),
-      onError: e(18),
-      errorContainer: e(30),
-      onErrorContainer: e(88),
+      primary,
+      onPrimary: onAccent,
+      primaryContainer: fromHex("#44475a"),
+      onPrimaryContainer: fg,
+      secondary,
+      onSecondary: onAccent,
+      secondaryContainer: fromHex("#3b3e52"),
+      onSecondaryContainer: fg,
+      surface: fromHex("#21222c"),
+      surfaceDim: fromHex("#191a21"),
+      surfaceContainerLowest: fromHex("#1e1f29"),
+      surfaceContainerLow: fromHex("#242632"),
+      surfaceContainer: fromHex("#282a36"),
+      surfaceContainerHigh: fromHex("#343746"),
+      surfaceContainerHighest: fromHex("#3c3f52"),
+      onSurface: fg,
+      onSurfaceVariant: fromHex("#9aa8d6"),
+      outline: fromHex("#6272a4"),
+      outlineVariant: fromHex("#44475a"),
+      error: fromHex("#ff5555"),
+      onError: onAccent,
+      errorContainer: fromHex("#4c242b"),
+      onErrorContainer: fromHex("#ffcccc"),
     };
   }
   return {

@@ -560,6 +560,7 @@ fn board_project(blocks: &str) -> Project {
     Project {
         panel: Default::default(),
         panel_layout: Default::default(),
+        dashboard: None,
         path: Default::default(),
         config: toml::from_str(
             "[project]\nname = \"p\"\n[board]\nmodel = \"mine\"\nfqbn = \"esp32:esp32:esp32\"\n",

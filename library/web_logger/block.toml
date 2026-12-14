@@ -1,0 +1,107 @@
+[block]
+type = "web_logger"
+name = "Веб-логгер"
+symbol = "LOG"
+group = "Веб-интерфейс"
+shared = "network"
+description = "Лента сообщений на веб-странице: каждая новая строка со входа добавляется в историю со временем и прокруткой."
+memory = true
+
+[[input]]
+name = "in"
+type = "string"
+
+[[param]]
+name = "caption"
+type = "string"
+show = "value"
+label = "Подпись"
+default = "Логгер"
+description = "Подпись виджета на странице"
+
+[[param]]
+name = "max_lines"
+type = "int"
+label = "Макс. сообщений"
+default = 100
+min = 10
+max = 500
+description = "Сколько последних сообщений хранить в окне логгера"
+
+[[param]]
+name = "show_time"
+type = "bool"
+label = "Показывать время"
+default = true
+description = "Добавлять время получения перед каждым сообщением"
+
+[[param]]
+name = "font_size"
+type = "int"
+label = "Размер шрифта, px"
+default = 12
+min = 9
+max = 24
+description = "Размер шрифта списка сообщений"
+
+[[param]]
+name = "col"
+show = "hidden"
+type = "int"
+label = "Колонка"
+default = 1
+description = "Левая колонка сетки страницы (1–24)"
+
+[[param]]
+name = "row"
+show = "hidden"
+type = "int"
+label = "Строка"
+default = 0
+description = "Верхняя строка сетки страницы (1, 2, …); 0 — виджет ещё не размещён в конструкторе"
+
+[[param]]
+name = "w"
+show = "hidden"
+type = "int"
+label = "Ширина"
+default = 16
+description = "Ширина в колонках сетки (1–24)"
+
+[[param]]
+name = "h"
+show = "hidden"
+type = "int"
+label = "Высота"
+default = 12
+description = "Высота в строках сетки (строка — 24 px)"
+
+[[param]]
+name = "page"
+show = "hidden"
+type = "int"
+label = "Страница"
+default = 1
+description = "Номер страницы веб-интерфейса (1, 2, …); названия страниц задаются в блоке «Веб-интерфейс»"
+
+[[param]]
+name = "layer"
+show = "hidden"
+type = "int"
+label = "Слой"
+default = 0
+description = "Порядок наложения на странице: виджет с большим слоем рисуется поверх; при равных — тот, что идёт позже. Фигура и картинка по умолчанию лежат под остальными (-1)"
+
+[[param]]
+name = "color"
+type = "string"
+label = "Цвет"
+default = ""
+description = "Основной цвет виджета (шкала, линия графика, включённое состояние): #rrggbb или название, например red. Пусто — цвет страницы по умолчанию"
+
+[[param]]
+name = "back"
+type = "string"
+label = "Цвет фона"
+default = ""
+description = "Цвет фона плитки виджета: #rrggbb или название. Пусто — по умолчанию"

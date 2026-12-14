@@ -7,9 +7,24 @@ shared = "network"
 description = "Кнопка на веб-странице: выход true, пока кнопка нажата."
 memory = true
 
+[[input]]
+name = "in"
+type = "bool"
+optional = true
+when = "not output_only"
+description = "Если подключён — задаёт состояние кнопки на странице; без связи состояние держится на стороне МК"
+
 [[output]]
 name = "out"
 type = "bool"
+
+[[param]]
+name = "output_only"
+type = "bool"
+show = "hidden"
+label = "Только выход"
+default = false
+description = "Убирает вход блока на схеме — виджет работает только как выход"
 
 [[param]]
 name = "caption"

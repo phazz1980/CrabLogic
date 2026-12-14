@@ -19,10 +19,12 @@ const RECONNECT: Duration = Duration::from_secs(2);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// Default pins of a Modbus UART when the block leaves them at -1 (those of `uart.rs`).
-#[cfg(target_arch = "riscv32")]
+#[cfg(chip = "esp32c3")]
 const DEFAULT_PINS: [(i32, i32); 2] = [(-1, -1), (18, 19)];
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 const DEFAULT_PINS: [(i32, i32); 3] = [(-1, -1), (26, 27), (16, 17)];
+#[cfg(chip = "esp32s3")]
+const DEFAULT_PINS: [(i32, i32); 3] = [(-1, -1), (18, 17), (16, 15)];
 
 /// The protocol state: what a module step touches.
 struct State {

@@ -19,10 +19,12 @@ const RX: usize = 16;
 /// How long a receive waits before the thread looks at the network state again.
 const POLL: Duration = Duration::from_millis(500);
 
-#[cfg(target_arch = "riscv32")]
+#[cfg(chip = "esp32c3")]
 const CHIP: &str = "esp32c3";
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 const CHIP: &str = "esp32";
+#[cfg(chip = "esp32s3")]
+const CHIP: &str = "esp32s3";
 
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The project name the board shows in the search (`name` command, kept in NVS).

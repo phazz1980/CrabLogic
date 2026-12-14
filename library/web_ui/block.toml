@@ -57,3 +57,17 @@ type = "bool"
 label = "Плитки под виджетами"
 default = false
 description = "Включено — каждый виджет на своей плитке цвета панели; выключено — виджеты прямо на фоне страницы. «Цвет фона» виджета задаёт плитку и при выключенном"
+
+[[param]]
+name = "mqtt_prefix"
+type = "string"
+label = "Префикс MQTT WebUI"
+default = "flprog/webui"
+description = "Префикс топиков для удалённого подключения FlprogWebUI Client (активно, только если в проекте включён MQTT)"
+
+[[param]]
+name = "mqtt_device_id"
+type = "string"
+label = "ID устройства WebUI"
+default = "esp_webui_1"
+description = "Идентификатор устройства в топиках MQTT (<префикс>/<id>/config, /state, /set, /sync, /status)"

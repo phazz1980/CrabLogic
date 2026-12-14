@@ -35,6 +35,8 @@ pub const LAYOUT_FILE: &str = "layout.toml";
 /// The web page: the `web_ui` block and the widgets, in the format of `logic.toml`.
 /// In memory they are blocks of [`Logic`]; on disk they live apart from the logic.
 pub const WEB_FILE: &str = "web.toml";
+/// Full CrabDashbord panel JSON (pages, cards, theme, extended widget props).
+pub const DASHBOARD_FILE: &str = "dashboard.json";
 /// Picture of all sheets, for viewing the schema without the editor.
 pub const BOARDS_PDF: &str = "boards.pdf";
 
@@ -54,15 +56,15 @@ pub fn is_screen_kind(kind: &str) -> bool {
     kind.starts_with("disp_") || kind == "menu_item"
 }
 
-/// Radio blocks (LoRa): added and removed from the «Радио» section of the left panel, not from
+/// Radio blocks (LoRa): added and removed from the В«Р Р°РґРёРѕВ» section of the left panel, not from
 /// the library or the tag tree. The modem has pins but is a device, not an input or an output.
 pub const RADIO_KINDS: [&str; 3] = ["lora_e220", "lora_point", "lora_centre"];
 
-/// UART blocks of exchange: added from the «UART» folder of the left panel (they wait in the tree
+/// UART blocks of exchange: added from the В«UARTВ» folder of the left panel (they wait in the tree
 /// until they are dragged onto a sheet) and stay in the tree when taken off a sheet.
 pub const UART_KINDS: [&str; 3] = ["uart_read", "uart_send", "uart_config"];
 
-/// Modbus blocks: added and removed from the «Сеть → Modbus» folder of the left panel, not from the
+/// Modbus blocks: added and removed from the В«РЎРµС‚СЊ в†’ ModbusВ» folder of the left panel, not from the
 /// library.
 pub const MODBUS_KINDS: [&str; 6] = [
     "modbus_rtu_master",
@@ -291,6 +293,8 @@ pub struct Project {
     /// Manual layout of the panel sheets (`panel-layout.toml`); empty if there is none. Like the
     /// panel, it is not part of [`Project::content_hash`].
     pub panel_layout: PanelLayout,
+    /// Full CrabDashbord panel JSON (`dashboard.json`); `None` for legacy projects without one.
+    pub dashboard: Option<String>,
 }
 
 impl Project {
@@ -485,6 +489,7 @@ impl Project {
             let web: Logic = parse_toml(&text, &inner(WEB_FILE))?;
             logic.blocks.extend(web.blocks);
         }
+        let dashboard = entry(DASHBOARD_FILE)?;
         let panel = match entry(PANEL_FILE)? {
             Some(text) => parse_toml(&text, &inner(PANEL_FILE))?,
             None => Panel::default(),
@@ -500,6 +505,7 @@ impl Project {
             layout,
             panel,
             panel_layout,
+            dashboard,
         }
         .migrated())
     }
@@ -515,6 +521,7 @@ impl Project {
             layout: parse_toml(layout, &at(LAYOUT_FILE))?,
             panel: Panel::default(),
             panel_layout: PanelLayout::default(),
+            dashboard: None,
         }
         .migrated())
     }
@@ -527,6 +534,17 @@ impl Project {
             let web: Logic = read_toml(&web_path)?;
             logic.blocks.extend(web.blocks);
         }
+        let dashboard_path = dir.join(DASHBOARD_FILE);
+        let dashboard = if dashboard_path.exists() {
+            Some(
+                std::fs::read_to_string(&dashboard_path).map_err(|source| Error::Read {
+                    path: dashboard_path,
+                    source,
+                })?,
+            )
+        } else {
+            None
+        };
         let layout_path = dir.join(LAYOUT_FILE);
         let layout = if layout_path.exists() {
             read_toml(&layout_path)?
@@ -556,6 +574,7 @@ impl Project {
             layout,
             panel,
             panel_layout,
+            dashboard,
         }
         .migrated())
     }
@@ -685,6 +704,11 @@ impl Project {
                 ..Logic::default()
             };
             files.push((WEB_FILE, to_toml(&page, &inner(WEB_FILE))?));
+        }
+        if let Some(dash) = &self.dashboard {
+            if !dash.trim().is_empty() {
+                files.push((DASHBOARD_FILE, dash.clone()));
+            }
         }
         if with_layout {
             files.push((LAYOUT_FILE, to_toml(&self.layout, &inner(LAYOUT_FILE))?));
@@ -1050,6 +1074,7 @@ fqbn = \"x:y:z\"
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: dir.join("t.crab"),
             config,
             logic: Logic::default(),
@@ -1073,6 +1098,7 @@ fqbn = \"x:y:z\"
         let mut project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: dir.join("t.crab"),
             config,
             logic: Logic::default(),
@@ -1115,6 +1141,7 @@ fqbn = \"x:y:z\"
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: dir.join("t.crab"),
             config,
             logic: Logic::default(),
@@ -1138,6 +1165,7 @@ fqbn = \"x:y:z\"
         let mut project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: dir.join("t.crab"),
             config,
             logic: Logic::default(),
@@ -1161,7 +1189,7 @@ fqbn = \"x:y:z\"
             main: false,
             element: String::new(),
             data: Default::default(),
-            rating: "230 В, 9 А".into(),
+            rating: "230 Р’, 9 Рђ".into(),
             part: String::new(),
             comment: String::new(),
             bind: "pump.out".into(),
@@ -1222,6 +1250,7 @@ fqbn = \"x:y:z\"
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: dir.join("t.crab"),
             config,
             logic: Logic::default(),
@@ -1249,6 +1278,7 @@ fqbn = \"x:y:z\"
         let project = Project {
             panel: Default::default(),
             panel_layout: Default::default(),
+            dashboard: None,
             path: PathBuf::from("t.crab"),
             config,
             logic: Logic::default(),

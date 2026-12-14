@@ -132,6 +132,8 @@ pub fn build_router(config: &ServerConfig) -> (Router, Arc<SessionStore>) {
         // Built-in crab-web constructors (web designer & display screens) on same origin
         .route("/ping", get(|| async { "ok" }))
         .route("/designer", get(web_asset_designer))
+        .route("/view.html", get(web_asset_view))
+        .route("/src/{file}", get(web_asset_src))
         .route("/screens", get(web_asset_screens))
         .route("/common.js", get(web_asset_common_js))
         .route("/dispfont.js", get(web_asset_dispfont_js))
@@ -451,6 +453,12 @@ fn serve_web_asset(path: &str) -> Response {
 
 async fn web_asset_designer() -> Response {
     serve_web_asset("/designer")
+}
+async fn web_asset_view() -> Response {
+    serve_web_asset("/view.html")
+}
+async fn web_asset_src(AxumPath(file): AxumPath<String>) -> Response {
+    serve_web_asset(&format!("/src/{file}"))
 }
 async fn web_asset_screens() -> Response {
     serve_web_asset("/screens")

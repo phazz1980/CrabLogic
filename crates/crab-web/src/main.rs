@@ -254,8 +254,7 @@ mod tests {
         let page = crab_blocks::device_page();
         assert!(page.starts_with("<!DOCTYPE html>"));
         assert!(page.contains("/ui/layout") && page.contains("/ui/state"));
-        // Every widget carries its number: the editing layer of the constructor finds it by it.
-        assert!(page.contains("setAttribute('data-i',i)"));
+        assert!(page.contains("CL.Panel"));
     }
 }
 
@@ -386,10 +385,13 @@ mod designer_tests {
                 && !DESIGNER.contains("menu_item")
         );
         assert!(!SCREENS.contains("web_ui") && !SCREENS.contains("addWidget"));
-        for page in [DESIGNER, SCREENS] {
-            assert!(page.contains("/common.js") && page.contains("/common.css"));
-        }
-        // shared logic lives only in common.js
+        assert!(SCREENS.contains("/common.js") && SCREENS.contains("/common.css"));
+        assert!(
+            DESIGNER.contains("src/core.js")
+                && DESIGNER.contains("src/editor.js")
+                && DESIGNER.contains("src/crab-bridge.js")
+        );
+        // shared display logic lives only in common.js
         for f in [
             "async function api(",
             "function paramField(",
@@ -455,7 +457,21 @@ mod designer_tests {
         assert!(status.contains("200") && ctype.starts_with("application/javascript"));
         assert!(body.contains("window.crabFont"));
         let (_, _, body) = get("/designer");
-        assert!(body.contains("Веб-интерфейс ESP32") && !body.contains("Экраны дисплеев — "));
+        assert!(body.contains("CrabLogic Widgets") && !body.contains("Экраны дисплеев — "));
+        for (path, ctype) in [
+            ("/view.html", "text/html"),
+            ("/src/core.js", "application/javascript"),
+            ("/src/editor.js", "application/javascript"),
+            ("/src/crab-bridge.js", "application/javascript"),
+            ("/src/core.css", "text/css"),
+            ("/src/editor.css", "text/css"),
+        ] {
+            let (status, got, b) = get(path);
+            assert!(
+                status.contains("200") && got.starts_with(ctype) && !b.is_empty(),
+                "{path}"
+            );
+        }
         assert!(get("/nope").0.contains("404"));
     }
 }

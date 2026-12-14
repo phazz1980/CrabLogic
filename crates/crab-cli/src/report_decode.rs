@@ -11,10 +11,13 @@ use std::process::Command;
 pub enum Chip {
     Esp32,
     Esp32c3,
+    #[allow(dead_code)]
+    Esp32s3,
 }
 
 impl Chip {
     /// The dump as stored in flash: a header of ESP-IDF, then the ELF (or the ELF alone).
+    /// Note: both classic ESP32 and ESP32-S3 use EM_XTENSA (94).
     pub fn of_elf(image: &[u8]) -> Option<Chip> {
         let head = &image[..image.len().min(64)];
         let at = head.windows(4).position(|w| w == b"\x7fELF")?;
@@ -30,6 +33,7 @@ impl Chip {
         match self {
             Chip::Esp32 => "esp32",
             Chip::Esp32c3 => "esp32c3",
+            Chip::Esp32s3 => "esp32s3",
         }
     }
 
@@ -37,6 +41,7 @@ impl Chip {
         match self {
             Chip::Esp32 => "xtensa-esp32-espidf",
             Chip::Esp32c3 => "riscv32imc-esp-espidf",
+            Chip::Esp32s3 => "xtensa-esp32s3-espidf",
         }
     }
 
@@ -44,6 +49,7 @@ impl Chip {
         match self {
             Chip::Esp32 => "xtensa-esp32-elf-gdb",
             Chip::Esp32c3 => "riscv32-esp-elf-gdb",
+            Chip::Esp32s3 => "xtensa-esp32s3-elf-gdb",
         }
     }
 }
@@ -191,7 +197,11 @@ pub fn run(zip_path: &Path, elf: Option<&Path>) -> Result<(), String> {
         return Err(format!(
             "не найден {} — он нужен для расшифровки стека. Установите его из ESP-IDF:\n  python .embuild/espressif/esp-idf/<версия>/tools/idf_tools.py install {}-gdb\nили добавьте его папку в PATH",
             chip.gdb(),
-            if chip == Chip::Esp32 { "xtensa-esp-elf" } else { "riscv32-esp-elf" }
+            if matches!(chip, Chip::Esp32 | Chip::Esp32s3) {
+                "xtensa-esp-elf"
+            } else {
+                "riscv32-esp-elf"
+            }
         ));
     };
     // Unpredictable name + create_new: a pre-planted file or link in %TEMP% is never followed.

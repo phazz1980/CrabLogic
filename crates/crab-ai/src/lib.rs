@@ -148,6 +148,13 @@ pub fn tools() -> Vec<Tool> {
             }, "required": ["id", "params"]}),
         },
         Tool {
+            name: "set_dashboard",
+            description: "Сохранить JSON панели CrabDashbord (dashboard.json) или сбросить его (null).",
+            input_schema: json!({"type": "object", "properties": {
+                "dashboard": {"type": ["object", "null"]}
+            }, "required": ["dashboard"]}),
+        },
+        Tool {
             name: "swap_widget",
             description: "Карточка виджета на листе (создаётся place_on_sheet по id виджета) показывает другой виджет того же семейства (веб или экран): карточка берёт его вид и параметры, связи переходят на одноимённые порты, лишние снимаются. Ответ: новый id карточки и сколько связей снято.",
             input_schema: json!({"type": "object", "properties": {
@@ -376,6 +383,7 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 "pins": pins(p, &lib),
                 "expanders": expanders(p, &lib),
                 "check": report(p, &lib),
+                "dashboard": p.dashboard.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()),
             }))
         }
         "list_block_types" => {
@@ -553,6 +561,29 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
                 Ok(())
             })?;
             Ok(ok(ctx, &lib))
+        }
+        "set_dashboard" => {
+            let val = args.get("dashboard").cloned().unwrap_or(Value::Null);
+            let next = if val.is_null() {
+                None
+            } else {
+                if !val.is_object() {
+                    return Err("dashboard должен быть объектом JSON или null".into());
+                }
+                let text = serde_json::to_string(&val).map_err(|e| e.to_string())?;
+                if text.len() > 32767 {
+                    return Err(format!(
+                        "dashboard.json слишком большой ({} байт > 32767)",
+                        text.len()
+                    ));
+                }
+                Some(text)
+            };
+            ctx.edit(&mut |p| {
+                p.dashboard = next.clone();
+                Ok(())
+            })?;
+            Ok(json!({"saved": next.is_some()}))
         }
         "connect" => {
             let (from, to) = (port("from")?, port("to")?);

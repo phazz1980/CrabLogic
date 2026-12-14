@@ -1,6 +1,9 @@
 //! Board build only: ESP-IDF link arguments and the built-in test modules
 //! (`modules/*.wat` → `.wasm` for the interpreter and `.aot` for XIP).
 
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
@@ -18,9 +21,17 @@ const WAMRC_C3: &[&str] = &[
 ];
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(chip, values(\"esp32\", \"esp32c3\", \"esp32s3\"))");
     println!("cargo:rerun-if-changed=build.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("espidf") {
         return;
+    }
+    let target = env::var("TARGET").unwrap();
+    match target.as_str() {
+        "riscv32imc-esp-espidf" => println!("cargo:rustc-cfg=chip=\"esp32c3\""),
+        "xtensa-esp32-espidf" => println!("cargo:rustc-cfg=chip=\"esp32\""),
+        "xtensa-esp32s3-espidf" => println!("cargo:rustc-cfg=chip=\"esp32s3\""),
+        _ => panic!("unsupported target: {target}"),
     }
     embuild::espidf::sysenv::output();
 
@@ -53,22 +64,33 @@ fn main() {
     }
 }
 
-/// The web page of the device (`crab_blocks::device_page`): cut out of the raw string in the editor
-/// sources, so the firmware serves the same page and does not depend on `crab-core`.
+/// The web page of the device: assembles the CrabDashbord runtime (`core.css`, `core.js`,
+/// `widgets.js`) and `esp32_page.js` and gzip-compresses it into `OUT_DIR/device_page.html.gz`.
 fn device_page(root: &Path, out: &Path) {
-    let src = root.join("../../crates/crab-blocks/src/web.rs");
-    println!("cargo:rerun-if-changed={}", src.display());
-    let text = fs::read_to_string(&src).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
-    const OPEN: &str = "R\"CRABUI(";
-    const CLOSE: &str = ")CRABUI\"";
-    let start = text
-        .find(OPEN)
-        .expect("page start in crab-blocks/src/web.rs")
-        + OPEN.len();
-    let len = text[start..]
-        .find(CLOSE)
-        .expect("page end in crab-blocks/src/web.rs");
-    fs::write(out.join("device_page.html"), &text[start..start + len]).unwrap();
+    let css = root.join("../../crates/crab-web/src/dashbord/src/core.css");
+    let core = root.join("../../crates/crab-web/src/dashbord/src/core.js");
+    let widgets = root.join("../../crates/crab-web/src/dashbord/src/widgets.js");
+    let adapter = root.join("../../crates/crab-blocks/src/esp32_page.js");
+    for p in [&css, &core, &widgets, &adapter] {
+        println!("cargo:rerun-if-changed={}", p.display());
+    }
+    let read = |p: &Path| fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let html = format!(
+        "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>CrabLogic</title><style>{}\
+         html,body{{margin:0;min-height:100%;background:#f3f4f5}}\
+         </style></head><body><div id=\"root\"></div>\
+         <script>{}\n{}\n{}</script></body></html>",
+        read(&css),
+        read(&core),
+        read(&widgets),
+        read(&adapter)
+    );
+    let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+    enc.write_all(html.as_bytes()).unwrap();
+    let gz = enc.finish().unwrap();
+    fs::write(out.join("device_page.html.gz"), gz).unwrap();
 }
 
 fn aot(wamrc: &Path, wasm: &Path, aot: &Path) {

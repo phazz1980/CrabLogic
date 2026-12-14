@@ -134,7 +134,8 @@ Copy-Item (Join-Path $PSScriptRoot 'run-console.cmd') (Join-Path $dist 'run-cons
 $masterDir = Join-Path $root 'firmware\master-rs'
 $masters = @(
     @{ chip = 'esp32'; target = 'xtensa-esp32-espidf'; arch = 'xtensa-esp32' },
-    @{ chip = 'esp32c3'; target = 'riscv32imc-esp-espidf'; arch = 'rv32imc' }
+    @{ chip = 'esp32c3'; target = 'riscv32imc-esp-espidf'; arch = 'rv32imc' },
+    @{ chip = 'esp32s3'; target = 'xtensa-esp32s3-espidf'; arch = 'xtensa-esp32s3' }
 )
 if ($BuildMaster) {
     Write-Host '== Сборка Rust-мастера ==' -ForegroundColor Cyan
@@ -145,6 +146,8 @@ if ($BuildMaster) {
         $env:LIBCLANG_PATH = Join-Path $env:USERPROFILE '.rustup\toolchains\esp\xtensa-esp32-elf-clang\esp-clang\bin\libclang.dll'
         & cargo +esp build --release --target xtensa-esp32-espidf
         if ($LASTEXITCODE -ne 0) { Fail 'мастер для ESP32 не собран' }
+        & cargo +esp build --release --target xtensa-esp32s3-espidf
+        if ($LASTEXITCODE -ne 0) { Fail 'мастер для ESP32-S3 не собран' }
     } finally {
         Pop-Location
         $env:LIBCLANG_PATH = $null

@@ -1,0 +1,242 @@
+/* ESP32 device page adapter for CrabDashbord runtime (CL.Panel). */
+(function () {
+  'use strict';
+  var CL = window.CL;
+  var root = document.getElementById('root');
+  var K = '';
+  try { K = localStorage.getItem('crabk') || ''; } catch (e) {}
+
+  function F(u) {
+    return fetch(u + (u.indexOf('?') < 0 ? '?' : '&') + 'k=' + encodeURIComponent(K), {
+      headers: { 'X-Crab': '1' }
+    });
+  }
+
+  function showLogin(bad) {
+    root.textContent = '';
+    var box = document.createElement('div');
+    box.style.cssText = 'max-width:320px;margin:60px auto;padding:16px;display:flex;flex-direction:column;gap:8px;font:14px system-ui,sans-serif';
+    var h = document.createElement('h2');
+    h.textContent = 'Вход';
+    h.style.margin = '0 0 4px';
+    var inp = document.createElement('input');
+    inp.type = 'password';
+    inp.placeholder = 'Пароль';
+    inp.style.cssText = 'padding:8px;border:1px solid #8886;border-radius:6px';
+    var btn = document.createElement('button');
+    btn.textContent = 'Войти';
+    btn.style.cssText = 'padding:8px 14px;border:0;border-radius:6px;background:#2b6cb0;color:#fff;cursor:pointer';
+    btn.onclick = function () {
+      K = inp.value;
+      try { localStorage.setItem('crabk', K); } catch (e) {}
+      location.reload();
+    };
+    inp.onkeydown = function (e) { if (e.key === 'Enter') btn.onclick(); };
+    box.appendChild(h);
+    box.appendChild(inp);
+    box.appendChild(btn);
+    if (bad) {
+      var err = document.createElement('div');
+      err.textContent = 'Неверный пароль';
+      err.style.color = '#d13b3b';
+      box.appendChild(err);
+    }
+    root.appendChild(box);
+    inp.focus();
+  }
+
+  var WRITABLE = {
+    button: true, switch: true, slider: true,
+    setpoint: true, text_input: true, select: true
+  };
+  var BOOL_TYPES = { lamp: true, button: true, switch: true, icon: true };
+  var STR_TYPES = { text: true, text_input: true, logger: true, net: true };
+
+  function legacyToModel(d) {
+    var pages = (d.p || 'Главная').split(';').map(function (s) { return s.trim(); }).filter(Boolean);
+    if (!pages.length) pages = ['Главная'];
+    var tags = [];
+    var widgets = [];
+    (d.i || []).forEach(function (it, idx) {
+      var t = CL.resolveType(it.k || 'number');
+      var id = 'w' + idx;
+      var props = CL.defaultProps(t);
+      if (t === 'label') props.text = it.l || '';
+      else if ('label' in props) props.label = it.l || '';
+      if ('units' in props && it.u) props.units = it.u;
+      if ('decimals' in props && typeof it.d === 'number') props.decimals = it.d;
+      if ('min' in props && typeof it.a === 'number') props.min = it.a;
+      if ('max' in props && typeof it.b === 'number') props.max = it.b;
+      if ('step' in props && typeof it.s === 'number' && it.s > 0) props.step = it.s;
+      var tagType = BOOL_TYPES[t] ? 'bool' : (STR_TYPES[t] ? 'string' : 'number');
+      tags.push({ name: id, type: tagType, writable: !!WRITABLE[t] });
+      widgets.push({
+        id: id, type: t, i: idx,
+        page: Math.max(0, Math.min(pages.length - 1, ((it.g | 0) || 1) - 1)),
+        card: 0,
+        placed: (it.r | 0) >= 1,
+        x: Math.max(0, ((it.c | 0) || 1) - 1),
+        y: Math.max(0, ((it.r | 0) || 1) - 1),
+        w: Math.max(1, (it.w | 0) || 4),
+        h: Math.max(1, (it.h | 0) || 2),
+        color: it.o || '',
+        back: it.q || '',
+        bind: { value: id },
+        props: props
+      });
+    });
+    return CL.migrate({
+      version: 1,
+      title: d.t || 'Панель управления',
+      pages: pages,
+      bg: d.bg || '',
+      tiles: !!d.tl,
+      system: d.y !== 0,
+      grid: { cols: 24, rows: 30, cell: 24 },
+      tags: tags,
+      widgets: widgets
+    });
+  }
+
+  function start(raw) {
+    var isDash = raw && raw.version >= 1 && Array.isArray(raw.widgets);
+    var model = isDash ? CL.migrate(raw) : legacyToModel(raw || {});
+    var rawWidgets = isDash ? (raw.widgets || []) : [];
+
+    var idxByTag = {};
+    var idxByWidget = {};
+    var boolTags = {};
+    var tagMap = {};
+    (model.tags || []).forEach(function (t) { tagMap[t.name] = t; });
+
+    (model.widgets || []).forEach(function (w, wi) {
+      var rawW = rawWidgets[wi];
+      var idx = (rawW && typeof rawW.i === 'number') ? rawW.i : (typeof w.i === 'number' ? w.i : null);
+      if (idx === null) return;
+      idxByWidget[w.id] = idx;
+      var tag = (w.bind && w.bind.value) || w.id;
+      if (!w.bind) w.bind = {};
+      if (!w.bind.value) w.bind.value = tag;
+      if (!tagMap[tag]) {
+        var tType = BOOL_TYPES[w.type] ? 'bool' : (STR_TYPES[w.type] ? 'string' : 'number');
+        var tObj = { name: tag, type: tType, writable: !!WRITABLE[w.type] };
+        model.tags.push(tObj);
+        tagMap[tag] = tObj;
+      }
+      idxByTag[tag] = idx;
+      if (tagMap[tag].type === 'bool') boolTags[tag] = true;
+    });
+
+    if (model.theme === 'dark') {
+      document.body.style.background = model.bg || '#1c2024';
+      document.body.style.color = '#e4e7e9';
+    } else if (model.bg) {
+      document.body.style.background = model.bg;
+    }
+
+    var panel = new CL.Panel(root, model, { showHeader: true, edit: false });
+    if (panel.setConnStatus) panel.setConnStatus({ state: 'connected', message: '' });
+
+    panel.onWrite(function (ev) {
+      var idx = ev.widget in idxByWidget ? idxByWidget[ev.widget] : idxByTag[ev.tag];
+      if (typeof idx !== 'number') return;
+      var val = typeof ev.value === 'boolean' ? (ev.value ? 1 : 0) : ev.value;
+      F('/ui/set?i=' + idx + '&v=' + encodeURIComponent(String(val))).catch(function () {});
+    });
+
+    function pollState() {
+      F('/ui/state')
+        .then(function (r) { return r.json(); })
+        .then(function (arr) {
+          if (!Array.isArray(arr)) return;
+          var batch = {};
+          Object.keys(idxByTag).forEach(function (tag) {
+            var idx = idxByTag[tag];
+            if (idx < arr.length) {
+              var v = arr[idx];
+              batch[tag] = boolTags[tag] ? (v !== 0 && v !== false && v !== '0') : v;
+            }
+          });
+          panel.update(batch);
+        })
+        .catch(function () {})
+        .then(function () { setTimeout(pollState, 500); });
+    }
+    pollState();
+
+    (model.widgets || []).forEach(function (w, wi) {
+      if (w.type !== 'trend') return;
+      var rawW = rawWidgets[wi];
+      var idx = (rawW && typeof rawW.i === 'number') ? rawW.i : (typeof w.i === 'number' ? w.i : null);
+      if (idx === null) return;
+      var tag = (w.bind && w.bind.value) || w.id;
+      function loadHist() {
+        F('/ui/hist?i=' + idx)
+          .then(function (r) { return r.json(); })
+          .then(function (pts) {
+            if (!Array.isArray(pts) || !pts.length) return;
+            var batch = {};
+            batch[tag] = pts[pts.length - 1];
+            panel.update(batch);
+          })
+          .catch(function () {});
+      }
+      loadHist();
+      setInterval(loadHist, 5000);
+    });
+
+    if (model.system !== false) {
+      var sysWrap = document.createElement('div');
+      sysWrap.style.cssText = 'max-width:560px;margin:12px auto;padding:8px 12px;font:13px system-ui,sans-serif';
+      var tbl = document.createElement('table');
+      tbl.style.cssText = 'width:100%;border-collapse:collapse';
+      var fields = [
+        ['ip', 'IP-адрес'], ['mac', 'MAC'], ['rssi', 'Сигнал Wi-Fi'],
+        ['up', 'Аптайм'], ['chip', 'Чип'], ['heap', 'Память (свободно)'],
+        ['flash', 'Флеш'], ['app', 'Прошивка'], ['build', 'Сборка']
+      ];
+      var cells = {};
+      fields.forEach(function (f) {
+        var tr = document.createElement('tr');
+        var td1 = document.createElement('td');
+        td1.textContent = f[1];
+        td1.style.cssText = 'padding:4px 8px;opacity:.7;border-bottom:1px solid #8883';
+        var td2 = document.createElement('td');
+        td2.style.cssText = 'padding:4px 8px;border-bottom:1px solid #8883';
+        tr.appendChild(td1);
+        tr.appendChild(td2);
+        tbl.appendChild(tr);
+        cells[f[0]] = td2;
+      });
+      sysWrap.appendChild(tbl);
+      root.appendChild(sysWrap);
+      function loadInfo() {
+        F('/ui/info')
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            var s = d.up | 0;
+            cells.ip.textContent = d.ip || '';
+            cells.mac.textContent = d.mac || '';
+            cells.rssi.textContent = (d.rssi || 0) + ' дБм';
+            cells.up.textContent = Math.floor(s / 86400) + ' д ' + Math.floor(s / 3600) % 24 + ' ч ' + Math.floor(s / 60) % 60 + ' мин';
+            cells.chip.textContent = (d.chip || '') + ', ' + (d.cpu || 0) + ' МГц';
+            cells.heap.textContent = Math.round((d.heap || 0) / 1024) + ' из ' + Math.round((d.heapAll || 0) / 1024) + ' КБ';
+            cells.flash.textContent = Math.round((d.flash || 0) / 1048576) + ' МБ';
+            cells.app.textContent = Math.round((d.sketch || 0) / 1024) + ' КБ, свободно ' + Math.round((d.free || 0) / 1024) + ' КБ';
+            cells.build.textContent = d.build || '';
+          })
+          .catch(function () {});
+      }
+      loadInfo();
+      setInterval(loadInfo, 2000);
+    }
+  }
+
+  F('/ui/layout')
+    .then(function (r) {
+      if (r.status === 403) { showLogin(K !== ''); throw 0; }
+      return r.json();
+    })
+    .then(start)
+    .catch(function () {});
+})();

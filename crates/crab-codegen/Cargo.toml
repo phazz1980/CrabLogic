@@ -10,6 +10,7 @@ crab-core = { path = "../crab-core" }
 crab-debug = { path = "../crab-debug" }
 crab-ui-format = { path = "../crab-ui-format" }
 lora_e220 = { path = "../../drivers/lora_e220" }
+serde_json.workspace = true
 thiserror.workspace = true
 wasm-encoder = { version = "0.263.0", features = ["wasmparser"] }
 wasmparser = "0.263"

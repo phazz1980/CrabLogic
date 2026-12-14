@@ -41,7 +41,7 @@ export function saveThemeChoice(choice: ThemeChoice): void {
  * (theme.rs). Tree rows take the colour of the links of their type (CLAUDE.md). */
 const SIGNAL_COLORS = {
   light: { bool: "#000000", int: "#0000ff", float: "#7f3f3f", string: "#8000a0" },
-  dark: { bool: "#e1e1e1", int: "#6088ff", float: "#c47878", string: "#c882e6" },
+  dark: { bool: "#f8f8f2", int: "#8be9fd", float: "#ffb86c", string: "#ff79c6" },
 } as const;
 
 /** Role name in the scheme to CSS variable suffix, e.g. onPrimary -> on-primary. */
@@ -102,12 +102,12 @@ export function applyTheme(choice: ThemeChoice): void {
   setVar(root, "--signal-int", signals.int);
   setVar(root, "--signal-float", signals.float);
   setVar(root, "--signal-string", signals.string);
-  setVar(root, "--md-warning", choice.dark ? "#ffb951" : "#b26a00");
-  setVar(root, "--panel-paper", choice.dark ? toHex(s.surfaceContainerLow) : "#ffffff");
-  setVar(root, "--panel-ink", choice.dark ? toHex(s.onSurface) : "#202020");
-  setVar(root, "--panel-weak", choice.dark ? toHex(s.onSurfaceVariant) : "#707070");
-  setVar(root, "--panel-earth", choice.dark ? "#5fb86c" : "#2e8b3a");
-  setVar(root, "--panel-low", choice.dark ? "#6b9df0" : "#2a5db0");
+  setVar(root, "--md-warning", choice.dark ? "#f1fa8c" : "#b26a00");
+  setVar(root, "--panel-paper", choice.dark ? "#282a36" : "#ffffff");
+  setVar(root, "--panel-ink", choice.dark ? "#f8f8f2" : "#202020");
+  setVar(root, "--panel-weak", choice.dark ? "#6272a4" : "#707070");
+  setVar(root, "--panel-earth", choice.dark ? "#50fa7b" : "#2e8b3a");
+  setVar(root, "--panel-low", choice.dark ? "#8be9fd" : "#2a5db0");
   root.classList.toggle("dark", choice.dark);
   root.style.colorScheme = choice.dark ? "dark" : "light";
 }

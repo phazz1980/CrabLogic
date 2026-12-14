@@ -97,6 +97,38 @@ fn linked_web_switch_builds_a_valid_module() {
 }
 
 #[test]
+fn linked_web_button_and_text_input_build_valid_modules() {
+    let lib = library();
+    let mut project = Project::load(repo("examples/web_wasm")).unwrap();
+    project.logic.blocks.push(crab_core::Block {
+        id: "tin".into(),
+        kind: "web_text_input".into(),
+        ..Default::default()
+    });
+    project.logic.blocks.push(crab_core::Block {
+        id: "txt_src".into(),
+        kind: "text_const".into(),
+        params: [("value".into(), crab_core::ParamValue::Text("hello".into()))]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    });
+    project.logic.links.push(crab_core::Link {
+        from: crab_core::PortRef::new("sw", "out"),
+        to: crab_core::PortRef::new("btn", "in"),
+    });
+    project.logic.links.push(crab_core::Link {
+        from: crab_core::PortRef::new("txt_src", "out"),
+        to: crab_core::PortRef::new("tin", "in"),
+    });
+    let project = crab_codegen::prepare(&project, &lib);
+    let program = Program::build(&project, &lib).unwrap();
+    for s in program.sheets() {
+        wasmparser::validate(&program.wasm_module(s).unwrap().wasm).unwrap();
+    }
+}
+
+#[test]
 fn web_layout_follows_the_layers() {
     let lib = library();
     let mut project = Project::load(repo("examples/web_wasm")).unwrap();

@@ -1,6 +1,6 @@
 [package]
 name = "crab-master-rs"
-version = "2.4.0"
+version = "2.5.2"
 edition = "2021"
 publish = false
 build = "build.rs"
@@ -24,6 +24,7 @@ crab-netfind = { path = "../../crates/crab-netfind" }
 
 [build-dependencies]
 embuild = { version = "0.33", features = ["espidf"] }
+flate2 = "1"
 wat = "1"
 
 # WAMR is built as an ESP-IDF component from `.deps/wamr` (see README).

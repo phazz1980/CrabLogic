@@ -24,7 +24,7 @@ use super::sparkplug;
 use super::spin::Spin;
 
 /// Stack of `crab-mqtt`.
-const MQTT_STACK: usize = 8192;
+const MQTT_STACK: usize = 6144;
 /// How often the thread looks at the settings and the link (publish and subscribe wake it sooner).
 const TICK: Duration = Duration::from_millis(200);
 /// Not connected for this long without any other error: error 6.
@@ -116,6 +116,8 @@ static CONNECTED: AtomicBool = AtomicBool::new(false);
 /// Messages received per subscription slot (a copy of `Slot::count` for the steps).
 static COUNTS: [AtomicU32; MAX_SLOTS as usize] = [const { AtomicU32::new(0) }; MAX_SLOTS as usize];
 static ERROR: AtomicI32 = AtomicI32::new(0);
+static WEB_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
+static WEB_RX: Spin<VecDeque<(String, Vec<u8>)>> = Spin::new(VecDeque::new());
 
 /// Messages for the master journal (see `net::take_notes`).
 static NOTES: NoteQueue<String> = NoteQueue::new();
@@ -382,6 +384,7 @@ fn on_connected() {
         s.subscribed = false;
     }
     drop(m);
+    WEB_SYNC_NEEDED.store(true, Ordering::Release);
     ERROR.store(error::NONE, Ordering::Release);
     CONNECTED.store(true, Ordering::Release);
 }
@@ -409,6 +412,15 @@ fn on_data(topic: &[u8], data: &[u8]) {
         // After the text: a step that sees the new count finds the new text.
         if let Some(c) = COUNTS.get(i) {
             c.store(s.count, Ordering::Release);
+        }
+    }
+    drop(m);
+    if let Some(base) = super::web::mqtt_base() {
+        if topic.starts_with(base.as_str()) && topic.as_bytes().get(base.len()) == Some(&b'/') {
+            let mut rx = WEB_RX.lock_ceiling();
+            if rx.len() < 16 {
+                rx.push_back((topic.to_owned(), data.to_vec()));
+            }
         }
     }
 }
@@ -486,6 +498,8 @@ struct Applied {
     /// Sparkplug NDEATH (topic, payload); the broker takes it with CONNECT only, so a new one needs a
     /// new client.
     will: Option<(String, Vec<u8>)>,
+    will_retain: bool,
+    is_sparkplug: bool,
 }
 
 /// The settings the worker works with: a copy made under the lock (`Mqtt::copy_settings`), so the
@@ -521,6 +535,8 @@ fn applied_of(m: &Settings) -> Applied {
         user: m.text[2].clone(),
         password: m.text[3].clone(),
         will: None,
+        will_retain: false,
+        is_sparkplug: false,
     }
 }
 
@@ -539,7 +555,13 @@ fn default_client_id() -> String {
 fn snapshot(cfg: &mut Settings, sp: &mut sparkplug::Session) -> (Applied, bool, i32) {
     MQTT.lock_ceiling().copy_settings(cfg);
     let mut applied = applied_of(cfg);
-    applied.will = sp.will();
+    if let Some(will) = sp.will() {
+        applied.will = Some(will);
+        applied.is_sparkplug = true;
+    } else if let Some(base) = super::web::mqtt_base() {
+        applied.will = Some((format!("{base}/status"), b"offline".to_vec()));
+        applied.will_retain = true;
+    }
     (applied, cfg.complete, cfg.network)
 }
 
@@ -554,19 +576,20 @@ fn start_client(a: &Applied) -> Result<EspMqttClient<'static>, EspError> {
         topic,
         payload,
         qos: QoS::AtMostOnce,
-        retain: false,
+        retain: a.will_retain,
     });
     let conf = MqttClientConfiguration {
         client_id: Some(&client_id),
         lwt,
-        // With a will the ESP-IDF reconnect is off: it would bring the node back with the old
+        // With a Sparkplug will the ESP-IDF reconnect is off: it would bring the node back with the old
         // `bdSeq`. The worker drops the client when the link is lost (`sparkplug::track`) and makes a
         // new one with the next `bdSeq`; a client that never got connected is renewed after
         // `RETRY_PAUSE`.
-        reconnect_timeout: a.will.is_none().then(|| Duration::from_secs(0)),
+        reconnect_timeout: (!a.is_sparkplug).then(|| Duration::from_secs(0)),
         username: (!a.user.is_empty()).then_some(a.user.as_str()),
         password: (!a.user.is_empty()).then_some(a.password.as_str()),
         keep_alive_interval: (a.keep_alive > 0).then(|| Duration::from_secs(a.keep_alive as u64)),
+        task_stack: 4096,
         ..Default::default()
     };
     // Events are read by `on_raw`; the safe callback must not touch the payload (see `on_raw`).
@@ -703,6 +726,31 @@ fn serve(live: &mut Live, told: &mut Told, retry_at: &mut Instant) {
             break;
         }
     }
+    if let Some(base) = super::web::mqtt_base() {
+        if WEB_SYNC_NEEDED.swap(false, Ordering::AcqRel) {
+            let _ = live
+                .client
+                .subscribe(&format!("{base}/set"), QoS::AtMostOnce);
+            let _ = live
+                .client
+                .subscribe(&format!("{base}/sync"), QoS::AtMostOnce);
+            let _ =
+                live.client
+                    .enqueue(&format!("{base}/status"), QoS::AtMostOnce, true, b"online");
+        }
+        loop {
+            let msg = WEB_RX.lock_ceiling().pop_front();
+            let Some((topic, payload)) = msg else { break };
+            for (t, p, retain) in super::web::mqtt_on_message(&topic, &payload) {
+                let _ = live.client.enqueue(&t, QoS::AtMostOnce, retain, &p);
+            }
+        }
+        if let Some((topic, payload)) = super::web::mqtt_poll() {
+            let _ = live
+                .client
+                .enqueue(&topic, QoS::AtMostOnce, false, &payload);
+        }
+    }
 }
 
 fn worker() {
@@ -757,7 +805,7 @@ fn worker() {
             }
             // A client without auto reconnect (see `start_client`) that is not connected for a while
             // is renewed; its will is still valid, so `bdSeq` stays.
-            if applied.will.is_some()
+            if applied.is_sparkplug
                 && !CONNECTED.load(Ordering::Acquire)
                 && live
                     .as_ref()

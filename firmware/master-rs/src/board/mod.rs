@@ -89,12 +89,15 @@ const MAX_TICKS: u32 = 100_000;
 /// What modules may use, as `modcaps=` names it, and the CPU the AOT images must be built for.
 /// `math`, `tag_text` and `on_fault` are done by `crab-kernel` itself (its host and the pin leases).
 /// `retain` and `retain_text` keep values in NVS (`retain.rs`); UART blocks: `uart.rs`; PCF8574 expanders: `pcf.rs`.
-#[cfg(target_arch = "riscv32")]
+#[cfg(chip = "esp32c3")]
 const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,rv32imc";
 /// Classic ESP32: AOT images from a wamrc built with Espressif's LLVM, pre-linked by the editor
 /// (`crab-build/src/aot_xtensa.rs`) and run from flash through the instruction bus (`shim.c`).
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(chip = "esp32")]
 const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,dac,restart,xtensa-esp32";
+/// ESP32-S3: AOT images from wamrc-esp (`--cpu=esp32s3`), pre-linked by the editor; no DAC.
+#[cfg(chip = "esp32s3")]
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,xtensa-esp32s3";
 
 type Module = WamrInstance<ModuleHost<BoardDevices>>;
 
@@ -903,7 +906,7 @@ impl Master {
         }
         println!("out={out:08x}");
         // The codes the DAC outputs (`-` for a channel not set up).
-        #[cfg(not(target_arch = "riscv32"))]
+        #[cfg(chip = "esp32")]
         {
             let code = |pin| analog::dac_code(pin).map_or("-".to_string(), |c| c.to_string());
             println!("dac={},{}", code(25), code(26));
@@ -1078,12 +1081,12 @@ impl Master {
             }
             #[cfg(feature = "selftest")]
             Ok(Command::SelfTestDac { pin, code }) => {
-                #[cfg(not(target_arch = "riscv32"))]
+                #[cfg(chip = "esp32")]
                 match analog::selftest_dac(pin.clamp(0, 255) as u8, code.clamp(0, 255) as u8) {
                     Some((raw, mv)) => println!("ok raw={raw} mv={mv}"),
                     None => println!("err no dac on this pin"),
                 }
-                #[cfg(target_arch = "riscv32")]
+                #[cfg(not(chip = "esp32"))]
                 {
                     let _ = (pin, code);
                     println!("err no dac on this chip");

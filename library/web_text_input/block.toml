@@ -13,9 +13,24 @@ type = "bool"
 default = true
 description = "Пока на входе ноль, страница не может менять текст. Без связи запись разрешена"
 
+[[input]]
+name = "in"
+type = "string"
+optional = true
+when = "not output_only"
+description = "Если подключён — каждое изменение строки на входе обновляет текст на странице и выходе; без связи текст хранится на стороне МК"
+
 [[output]]
 name = "out"
 type = "string"
+
+[[param]]
+name = "output_only"
+type = "bool"
+show = "hidden"
+label = "Только выход"
+default = false
+description = "Убирает вход блока на схеме — виджет работает только как выход"
 
 [[param]]
 name = "caption"

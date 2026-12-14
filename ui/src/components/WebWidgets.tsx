@@ -1,8 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import * as api from "@crab/shared/api";
 import { SubGroup } from "@/components/treeParts";
 import { widgetIcon } from "@/components/widgetIcons";
-import { sendToDesigner, startPanelDrag, widgetDragText } from "@crab/shared/components/designerLink";
+import {
+  designerView,
+  onDesignerView,
+  sendToDesigner,
+  startPanelDrag,
+  widgetDragText,
+} from "@crab/shared/components/designerLink";
 
 const GROUP = "Веб-интерфейс";
 
@@ -21,7 +27,18 @@ function shortName(name: string): string {
 }
 
 /** Icon and name of a widget row. */
-export function WidgetName({ type, name }: { type: string; name: string }) {
+export function WidgetName({ type, name, iconSvg }: { type: string; name: string; iconSvg?: string }) {
+  if (iconSvg && iconSvg.trim().startsWith("<svg")) {
+    return (
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span
+          className="inline-flex size-3.5 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-3.5"
+          dangerouslySetInnerHTML={{ __html: iconSvg }}
+        />
+        <span className="truncate">{name}</span>
+      </span>
+    );
+  }
   const Icon = widgetIcon(type);
   return (
     <span className="flex min-w-0 items-center gap-1.5">
@@ -35,25 +52,26 @@ const rowClass =
   "flex cursor-grab items-center justify-between gap-2 rounded-md px-2 py-0.5 text-xs hover:bg-accent/60";
 
 /**
- * Right panel of the web view: the widget types (drag onto the page, or double click — to the end
- * of the current page) and the widgets not placed on a page yet.
+ * Right panel of the web view: dynamic widget types exported from `CrabDashbord` schema
+ * (falling back to the local block library until ready), plus widgets not placed on a page yet.
  */
 export function WebWidgets({ revision }: { revision: number }) {
-  const [types, setTypes] = useState<api.LibraryItem[]>([]);
+  const view = useSyncExternalStore(onDesignerView, designerView);
+  const [fallbackTypes, setFallbackTypes] = useState<api.LibraryItem[]>([]);
   const [unplaced, setUnplaced] = useState<Block[]>([]);
 
   useEffect(() => {
     api
       .listBlockTypes()
       .then((all) =>
-        setTypes(
+        setFallbackTypes(
           all
             .filter((t) => t.group === GROUP && t.type.startsWith("web_") && t.type !== "web_ui")
             .map((t) => ({ ...t, name: shortName(t.name) }))
             .sort((a, b) => a.name.localeCompare(b.name, "ru")),
         ),
       )
-      .catch(() => setTypes([]));
+      .catch(() => setFallbackTypes([]));
   }, []);
 
   useEffect(() => {
@@ -68,12 +86,45 @@ export function WebWidgets({ revision }: { revision: number }) {
       .catch(() => setUnplaced([]));
   }, [revision]);
 
-  const name = (type: string) => types.find((t) => t.type === type)?.name ?? type;
+  const dynamicItems =
+    view.schema?.widgets && view.schema.widgets.length > 0
+      ? view.schema.widgets
+          .slice()
+          .sort((a, b) => a.title.localeCompare(b.title, "ru"))
+          .map((m) => ({
+            type: m.type,
+            name: m.title,
+            description: m.description,
+            iconSvg: m.iconSvg,
+            aliases: m.aliases ?? [],
+          }))
+      : null;
+
+  const items =
+    dynamicItems ??
+    fallbackTypes.map((t) => ({
+      type: t.type,
+      name: t.name,
+      description: t.description,
+      iconSvg: undefined as string | undefined,
+      aliases: [] as string[],
+    }));
+
+  const name = (type: string) => {
+    const short = type.replace(/^web_/, "");
+    return (
+      items.find(
+        (t) => t.type === type || t.type === short || t.aliases.includes(short) || t.aliases.includes(type),
+      )?.name ??
+      fallbackTypes.find((t) => t.type === type)?.name ??
+      type
+    );
+  };
 
   return (
     <div className="space-y-1.5">
-      <SubGroup card title="Виджеты" count={types.length}>
-        {types.map((t) => (
+      <SubGroup card title="Виджеты" count={items.length}>
+        {items.map((t) => (
           <div
             key={t.type}
             draggable
@@ -86,7 +137,7 @@ export function WebWidgets({ revision }: { revision: number }) {
             onDoubleClick={() => sendToDesigner({ add: t.type })}
             className={rowClass}
           >
-            <WidgetName type={t.type} name={t.name} />
+            <WidgetName type={t.type} name={t.name} iconSvg={t.iconSvg} />
           </div>
         ))}
       </SubGroup>
