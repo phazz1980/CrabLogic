@@ -123,9 +123,16 @@ fn linked_web_button_and_text_input_build_valid_modules() {
     });
     let project = crab_codegen::prepare(&project, &lib);
     let program = Program::build(&project, &lib).unwrap();
+    let mut saw_text_source = false;
     for s in program.sheets() {
-        wasmparser::validate(&program.wasm_module(s).unwrap().wasm).unwrap();
+        let normal = program.wasm_module(s).unwrap();
+        let watched = program.wasm_module_with(s, true).unwrap();
+        wasmparser::validate(&normal.wasm).unwrap();
+        wasmparser::validate(&watched.wasm).unwrap();
+        assert!(normal.watched_texts.is_empty());
+        saw_text_source |= watched.watched_texts.iter().any(|key| key == "txt_src.out");
     }
+    assert!(saw_text_source);
 }
 
 #[test]

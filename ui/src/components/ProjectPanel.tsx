@@ -88,6 +88,7 @@ function Group({
       <CardHeader className="flex-row items-center gap-1 px-2.5 py-1">
         <button
           type="button"
+          data-debug-panel-nav
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
           className="flex min-w-0 items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -684,6 +685,7 @@ export function ProjectPanel({
         modbus={<ModbusFolder groups={t.modbus} actions={busActions} />}
         modbusUsed={t.modbus.some((g) => g.blocks.length > 0)}
         network={t.network}
+        webControls={widgetFolder("Виджеты веб", widgets.web)}
         onFind={(id) => onFocus({ kind: "block", id })}
         onSettings={onOpenProperties}
         onMenu={(x, y, items) => setMenu({ x, y, items })}
@@ -746,7 +748,6 @@ export function ProjectPanel({
         )}
       </SubGroup>
       <RadioFolder groups={t.radio} actions={busActions} />
-      {widgetFolder("Виджеты веб", widgets.web)}
       {widgetFolder("Виджеты экрана", widgets.screen)}
     </div>
   );

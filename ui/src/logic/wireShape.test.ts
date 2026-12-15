@@ -50,7 +50,10 @@ describe("wireShape", () => {
 });
 
 describe("a routed wire", () => {
-  const laid: [number, number][] = [[0, 0], [20, 0], [20, 60], [90, 60], [90, 20], [110, 20]];
+  const laid = {
+    points: [[0, 0], [20, 0], [20, 60], [90, 60], [90, 20], [110, 20]] as [number, number][],
+    fromSource: true,
+  };
 
   it("is drawn corner by corner and ends at the handles", () => {
     const s = wireShape({ x: 5, y: 0 }, { x: 105, y: 20 }, undefined, undefined, laid);
@@ -58,6 +61,23 @@ describe("a routed wire", () => {
     expect(s.path?.endsWith("L105,20")).toBe(true);
     expect(s.horizontal).toEqual({ x: 55, y: 60 });
     expect(s.junction).toBeUndefined();
+  });
+
+  it("keeps a branch attached to its nearby junction instead of making a diagonal to the output", () => {
+    const s = wireShape({ x: 5, y: 0 }, { x: 95, y: 40 }, undefined, undefined, {
+      points: [[10, 0], [10, 40], [100, 40]],
+      fromSource: false,
+    });
+    expect(s.junction).toEqual({ x: 10, y: 0 });
+    expect(s.path).toBe("M10,0L10,36Q10,40 14,40L95,40");
+  });
+
+  it("connects an offset handle without making a vertical end segment diagonal", () => {
+    const s = wireShape({ x: 5, y: 0 }, { x: 95, y: 40 }, undefined, undefined, {
+      points: [[0, 0], [0, 40], [100, 40]],
+      fromSource: true,
+    });
+    expect(s.path).toBe("M5,0L2.5,0Q0,0 0,2.5L0,36Q0,40 4,40L95,40");
   });
 
   it("is dropped while a block is dragged off it, and under a hand-set bend", () => {

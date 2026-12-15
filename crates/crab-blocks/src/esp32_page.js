@@ -160,7 +160,7 @@
           panel.update(batch);
         })
         .catch(function () {})
-        .then(function () { setTimeout(pollState, 500); });
+        .then(function () { setTimeout(pollState, 250); });
     }
     pollState();
 

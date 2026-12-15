@@ -131,6 +131,7 @@ export function AutoHidePanel({
   const pinButton = (
     <button
       type="button"
+      data-debug-panel-nav
       aria-pressed={pinned}
       aria-label={label}
       title={label}
@@ -186,6 +187,7 @@ export function AutoHidePanel({
         <button
           type="button"
           aria-label={`Открыть панель «${title}»`}
+          data-debug-panel-nav
           aria-expanded={state.open}
           onClick={() => dispatch({ type: "request" })}
           className={cn(

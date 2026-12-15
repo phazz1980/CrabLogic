@@ -179,6 +179,8 @@ pub struct WasmModule {
     pub needs: Vec<String>,
     /// With `watch`: `block.port` of every signal, in the order of the `output` index.
     pub watched: Vec<String>,
+    /// Text output or `var:` labels, indexed separately from numeric watches.
+    pub watched_texts: Vec<String>,
 }
 
 /// Why a sheet cannot become a WASM module.
@@ -237,6 +239,7 @@ impl Program<'_> {
 
 /// Watched signals per module the master firmware keeps (`kMaxOutputs`).
 pub(crate) const MAX_WATCHED: usize = 128;
+const MAX_WATCHED_TEXTS: usize = 32;
 
 /// An expander chip (`pcf8574`, `pcf8575`) with blocks on it: the pins as last read and the
 /// levels the blocks want, written once at the end of the step.
@@ -342,6 +345,7 @@ struct Emitter<'a, 'p> {
     peak_f: u32,
     watch: bool,
     watched: Vec<String>,
+    watched_texts: Vec<String>,
     /// Hardware imports the code calls (placeholders, see `HW_BASE`).
     hw: std::collections::BTreeSet<u32>,
     /// The code calls the module's own append function (`APPEND_FN`).
@@ -481,6 +485,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             peak_f: 0,
             watch: false,
             watched: Vec::new(),
+            watched_texts: Vec::new(),
             hw: Default::default(),
             uses_append: false,
             fault_counter: None,
@@ -992,6 +997,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             self.publish_outputs(&program.blocks[bi]);
         }
         self.array_watch();
+        self.watch_text_vars();
         self.expander_flush();
         self.retain_save();
         Ok(())
@@ -1077,6 +1083,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             manifest,
             needs,
             watched: self.watched,
+            watched_texts: self.watched_texts,
         }
     }
 

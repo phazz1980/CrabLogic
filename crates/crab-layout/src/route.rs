@@ -260,6 +260,11 @@ impl Grid {
         };
         let sp = self.point(start);
         todo.sort_by_key(|(_, p)| (p.0 - sp.0).abs() + (p.1 - sp.1).abs());
+        // Do not join a fan-out immediately next to either kind of port.
+        let port_stubs: Vec<_> = std::iter::once(start)
+            .chain(todo.iter().filter_map(|(_, p)| self.stub(*p, false)))
+            .collect();
+        let prefer_lead = port_stubs.len() > 2;
         let mut first = true;
         for (sink, p) in todo {
             let end = self.stub(p, false).filter(|&n| self.owner[n] == tag);
@@ -270,9 +275,18 @@ impl Grid {
             let nodes = if first {
                 sink.bend
                     .and_then(|x| self.walk(tag, start, end, snap(x)))
-                    .or_else(|| self.search(tag, start, 0, &Goal::Node(end)))
+                    .or_else(|| {
+                        self.search_with_lead(
+                            tag,
+                            start,
+                            0,
+                            &Goal::Node(end),
+                            prefer_lead,
+                            &port_stubs,
+                        )
+                    })
             } else {
-                self.search(tag, end, 1, &Goal::Tree)
+                self.search_with_lead(tag, end, 1, &Goal::Tree, prefer_lead, &port_stubs)
             };
             let Some(nodes) = nodes else {
                 path.broken.push(sink.port.clone());
@@ -392,7 +406,35 @@ impl Grid {
 
     /// A* over (node, direction), ties broken by node and direction so the result never
     /// depends on anything but the canvas.
-    fn search(&mut self, tag: u32, start: usize, dir: usize, goal: &Goal) -> Option<Vec<usize>> {
+    fn search_with_lead(
+        &mut self,
+        tag: u32,
+        start: usize,
+        dir: usize,
+        goal: &Goal,
+        prefer_lead: bool,
+        stubs: &[usize],
+    ) -> Option<Vec<usize>> {
+        if prefer_lead {
+            if let Some(path) = self.search(tag, start, dir, goal, Some(stubs)) {
+                return Some(path);
+            }
+        }
+        self.search(tag, start, dir, goal, None)
+    }
+
+    fn search(
+        &mut self,
+        tag: u32,
+        start: usize,
+        dir: usize,
+        goal: &Goal,
+        lead: Option<&[usize]>,
+    ) -> Option<Vec<usize>> {
+        let reaches = |grid: &Self, node| {
+            grid.is_goal(tag, node, goal)
+                && !(matches!(goal, Goal::Tree) && lead.is_some_and(|stubs| stubs.contains(&node)))
+        };
         self.search += 1;
         let stamp = self.search;
         let s0 = start * 4 + dir;
@@ -406,7 +448,7 @@ impl Grid {
                 continue;
             }
             let (n, d) = (s / 4, s % 4);
-            if s != s0 && self.is_goal(tag, n, goal) {
+            if s != s0 && reaches(self, n) {
                 let mut nodes = Vec::new();
                 let mut k = s;
                 loop {
@@ -424,7 +466,14 @@ impl Grid {
                 let Some(m) = self.neighbour(n, e) else {
                     continue;
                 };
-                let at_goal = self.is_goal(tag, m, goal);
+                let at_goal = reaches(self, m);
+                // One additional horizontal step at either port. A branch is
+                // searched backwards, from its input to the existing trunk.
+                let turns_at_start = s == s0 && e != dir;
+                let turns_into_input = matches!(goal, Goal::Node(_)) && at_goal && e != 0;
+                if lead.is_some() && (turns_at_start || turns_into_input) {
+                    continue;
+                }
                 let Some(c) = self.step(tag, n, d, e, m, at_goal) else {
                     continue;
                 };

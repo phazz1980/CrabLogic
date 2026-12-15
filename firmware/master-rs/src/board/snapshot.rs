@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use crab_kernel::host::OutputEvent;
 use crab_master_rs::boot_guard;
 use crab_master_rs::cycle::Cycle;
-use crab_master_rs::protocol::{format_events, format_outputs};
+use crab_master_rs::protocol::{format_debug_text, format_events, format_outputs};
 use esp_idf_svc::sys;
 
 use super::spin::{Guard, Spin};
@@ -45,6 +45,7 @@ pub struct ModuleView {
     pub stats: Stats,
     /// The output words, copied every step.
     pub outputs: Vec<u32>,
+    pub debug_text: Vec<Option<Vec<u8>>>,
     pub events: VecDeque<OutputEvent>,
     pub lost: u32,
 }
@@ -59,6 +60,7 @@ impl ModuleView {
             mode,
             stats: Stats::default(),
             outputs: Vec::new(),
+            debug_text: Vec::new(),
             events: VecDeque::with_capacity(EVENTS),
             lost: 0,
         }
@@ -159,7 +161,7 @@ pub fn answer_list() {
     // What this master has of the features of the C++ one: step times, modules in flash,
     // output events (`ev`); `aot` is its own: it takes XIP AOT images, built for the CPU named
     // next to it (the editor does not compile for a CPU it does not see here).
-    println!("caps=us,ev,bus");
+    println!("caps=us,ev,bus,text");
     println!("modcaps={MODCAPS}");
     // The Rust master is not built per project: the editor reads this prefix as "current".
     println!("id=rs-{}", env!("CARGO_PKG_VERSION"));
@@ -259,6 +261,21 @@ pub fn answer_outputs(name: &str, count: usize) {
         }
         None => println!("err no such module"),
     }
+}
+
+/// `text <name> <slot>`: only a previously published debug sample, not raw module memory.
+pub fn answer_debug_text(name: &str, slot: usize) {
+    let sample = {
+        let s = snap();
+        s.modules
+            .iter()
+            .find(|m| m.name == name && m.live)
+            .and_then(|m| m.debug_text.get(slot))
+            .cloned()
+            .flatten()
+    };
+    println!("{}", format_debug_text(name, slot, sample.as_deref()));
+    println!("ok");
 }
 
 /// `ev <name>`: takes the events published so far.

@@ -298,6 +298,7 @@ export function BottomPanel({ log, onClearLog, selectedPort, busy, debugOn }: Bo
       <div className="flex h-7 shrink-0 items-center gap-1.5 px-2 text-xs">
         <button
           type="button"
+          data-debug-panel-nav
           onClick={() => setOpen((v) => !v)}
           title={open ? "Свернуть панель" : "Развернуть панель"}
           className="flex size-5 items-center justify-center rounded border border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
@@ -307,6 +308,7 @@ export function BottomPanel({ log, onClearLog, selectedPort, busy, debugOn }: Bo
 
         <button
           type="button"
+          data-debug-panel-nav
           onClick={() => pickTab("log")}
           className={cn(
             "rounded px-2 py-0.5 text-xs transition-colors",
@@ -320,6 +322,7 @@ export function BottomPanel({ log, onClearLog, selectedPort, busy, debugOn }: Bo
 
         <button
           type="button"
+          data-debug-panel-nav
           onClick={() => pickTab("monitor")}
           className={cn(
             "rounded px-2 py-0.5 text-xs transition-colors",

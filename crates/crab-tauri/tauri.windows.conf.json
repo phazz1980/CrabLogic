@@ -1,0 +1,8 @@
+{
+  "build": {
+    "beforeDevCommand": {
+      "script": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/tauri-dev-windows.ps1",
+      "cwd": "../../ui"
+    }
+  }
+}

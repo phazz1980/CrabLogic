@@ -173,6 +173,36 @@ fn a_second_input_branches_off_the_trunk() {
 }
 
 #[test]
+fn a_fanout_leaves_the_output_straight_before_turning_back() {
+    let w = World {
+        blocks: vec![
+            boxed("a", 200, 0, 60, 1),
+            boxed("b", 0, 100, 60, 1),
+            boxed("c", 20, 200, 60, 1),
+        ],
+        nets: vec![Net {
+            from: "a.out".parse().unwrap(),
+            sinks: ["b.in0", "c.in0"]
+                .map(|p| Sink {
+                    port: p.parse().unwrap(),
+                    bend: None,
+                    broken: false,
+                })
+                .into(),
+        }],
+    };
+    let r = route(&w);
+    let n = &r.nets[0];
+    assert!(violations(&w, &r).is_empty());
+    let [output, bend, ..] = n.branches[0].points.as_slice() else {
+        panic!("missing output lead");
+    };
+    assert_eq!(bend.1, output.1);
+    assert!(bend.0 - output.0 >= 20, "{n:?}");
+    assert!(n.junctions.iter().all(|&p| p != (270, 30)), "{n:?}");
+}
+
+#[test]
 fn a_hand_set_bend_is_kept_when_it_is_clear() {
     let mut w = World {
         blocks: vec![boxed("a", 0, 0, 60, 1), boxed("b", 300, 100, 60, 1)],
@@ -271,6 +301,14 @@ fn every_routed_input_has_its_own_wire() {
     let r = route(&w);
     let n = &r.nets[0];
     assert_eq!(n.branches.len(), 2);
+    for branch in &n.branches {
+        let [.., bend, input] = branch.points.as_slice() else {
+            panic!("missing input lead: {:?}", branch.points);
+        };
+        assert_eq!(bend.1, input.1, "{:?}", branch.points);
+        assert!(input.0 - bend.0 >= 20, "{:?}", branch.points);
+    }
+    assert!(n.junctions.iter().all(|p| p.0 <= 180), "{n:?}");
     let first = &n.branches[0];
     assert_eq!(
         first.points.first(),

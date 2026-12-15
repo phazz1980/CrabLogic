@@ -1698,6 +1698,8 @@ export interface DebugFrame {
   needs_password: boolean;
   /** Connected, but the modules on the board differ from the schema: upload them. */
   stale: boolean;
+  firmware_mismatch?: { board: string; bundled: string } | null;
+  text_debug_unavailable?: boolean;
   /** Cycle and memory figures; null while the board has not told. */
   diag: DiagInfo | null;
   /** Inputs, variables and array elements with live values. */

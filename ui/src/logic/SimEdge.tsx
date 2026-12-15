@@ -9,7 +9,7 @@ import {
 } from "@xyflow/react";
 import { simEdgeLook } from "@crab/shared/logic/simFormat";
 import { useSimHz, useSimValue } from "@/logic/simStore";
-import { EDGE_RADIUS, EDGE_STUB, GRID, wireShape } from "@/logic/wireShape";
+import { EDGE_RADIUS, EDGE_STUB, GRID, wireShape, type LaidWire } from "@/logic/wireShape";
 
 /** Saves a dragged segment of a link: `x` the vertical one, `y` the horizontal one (`null`: automatic path). */
 export const WireBendContext = createContext<
@@ -22,7 +22,7 @@ export interface SimEdgeData extends Record<string, unknown> {
   /** Hand-set y of the horizontal segment, sheet px. */
   bendY?: number;
   /** The wire laid around the blocks, sheet px; used while no segment is set by hand. */
-  laid?: [number, number][];
+  laid?: LaidWire;
   /** The source output, `"block.port"`: its simulation value sets the look of the link. */
   source: string;
 }

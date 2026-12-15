@@ -450,8 +450,18 @@ pub(crate) fn run_gen_wasm(
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    // Compile the same effective project as the debugger. Keep the original portable
+    // project for the on-board archive; local values must not be copied into it.
+    let store = match crab_core::LocalValues::open_default() {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(super::common::EXIT_LOAD_FAILED);
+        }
+    };
+    let effective = crab_codegen::prepare(&project.with_local(&lib, &store), &lib);
     let project = crab_codegen::prepare(&project, &lib);
-    let mut program = match Program::build(&project, &lib) {
+    let mut program = match Program::build(&effective, &lib) {
         Ok(program) => program,
         Err(GenError::Schema(diagnostics)) => {
             print_diagnostics(&diagnostics);

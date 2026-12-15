@@ -157,3 +157,30 @@ textarea {
     animation: none;
   }
 }
+
+/* display:contents preserves the layout; dim the real boxes instead. */
+[data-debug-muted] > * {
+  opacity: 0.55;
+}
+
+/* Keep the panels readable and their scroll areas usable in debug mode. */
+[data-debug-read-panel] > * {
+  opacity: 0.78;
+}
+[data-debug-read-panel] [data-debug-disabled] {
+  opacity: 0.55;
+}
+
+/* Keep the arrow on the entire logic canvas, overriding React Flow interaction cursors. */
+.logic-canvas,
+.logic-canvas *,
+.logic-canvas *::before,
+.logic-canvas *::after {
+  cursor: default !important;
+}
+
+/* Highlight the hovered port without changing its signal color or hit area. */
+.logic-canvas .react-flow__handle:hover {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
+}

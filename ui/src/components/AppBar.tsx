@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SettingsIcon } from "@/components/SettingsIcon";
+import { DebugMuted } from "@/components/DebugMuted";
 import {
   Bug,
   Check,
@@ -537,6 +538,7 @@ export function AppBar({
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-2 text-card-foreground">
+      <DebugMuted active={debugOn}>
       <BurgerMenu
         demoMode={demoMode}
         status={status}
@@ -687,6 +689,7 @@ export function AppBar({
           {simOn ? <Square /> : <Play />}
         </Button>
       </Tooltip>
+      </DebugMuted>
       {!demoMode && (
         <Tooltip
           content={
@@ -710,6 +713,7 @@ export function AppBar({
           </Button>
         </Tooltip>
       )}
+      <DebugMuted active={debugOn}>
       {debugOn && (
         <Tooltip content="Значения: входы и переменные, смотреть, записывать и форсировать">
           <Button
@@ -764,6 +768,7 @@ export function AppBar({
           </>
         )}
       </div>
+      </DebugMuted>
     </header>
   );
 }

@@ -1013,6 +1013,7 @@ impl Master {
             Ok(Command::SetInput { name, index, word }) => self.set_word(&name, index, word, false),
             Ok(Command::SetParam { name, index, word }) => self.set_word(&name, index, word, true),
             Ok(Command::Outputs { name, count }) => snapshot::answer_outputs(&name, count),
+            Ok(Command::DebugText { name, slot }) => snapshot::answer_debug_text(&name, slot),
             Ok(Command::Events { name }) => snapshot::answer_events(&name),
             Ok(Command::Force { name, index, word }) => self.force(&name, index, word),
             Ok(Command::Unforce { name, index }) => self.unforce(&name, index),
@@ -1198,6 +1199,9 @@ impl Master {
                 let host = m.host_mut();
                 view.outputs.clear();
                 view.outputs.extend(host.outputs.iter().map(|w| w.0));
+                if view.debug_text != host.debug_text {
+                    view.debug_text.clone_from(&host.debug_text);
+                }
                 let lost = host.move_events(&mut view.events, snapshot::EVENTS);
                 view.lost = view.lost.saturating_add(lost);
             }

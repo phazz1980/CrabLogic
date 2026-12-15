@@ -315,6 +315,53 @@ impl Emitter<'_, '_> {
         self.op(I::Drop);
     }
 
+    /// Registers a bounded text sample in a private, per-module debug slot.
+    fn watch_text(&mut self, label: String, buf: Buf) {
+        if !self.watch || self.watched_texts.len() >= super::MAX_WATCHED_TEXTS {
+            return;
+        }
+        let slot = self.watched_texts.len() as i32;
+        self.watched_texts.push(label);
+        let key =
+            !((self.module.sheet as i32).wrapping_mul(super::MAX_WATCHED_TEXTS as i32) | slot);
+        self.c_i(2);
+        self.c_i(key);
+        self.c_i(buf.ptr as i32);
+        self.op(I::GlobalGet(buf.len));
+        self.hw_call(HW_TAG_TEXT);
+        self.op(I::Drop);
+    }
+
+    /// Report local and owned string variables after the scan's outputs have settled.
+    pub(super) fn watch_text_vars(&mut self) {
+        if !self.watch {
+            return;
+        }
+        let vars: Vec<_> = self
+            .program
+            .project
+            .logic
+            .vars
+            .iter()
+            .filter_map(|v| {
+                let (buf, tag) = self.string_var_buf(&v.name)?;
+                if tag.is_some_and(|id| {
+                    !self
+                        .module
+                        .tags
+                        .iter()
+                        .any(|t| t.tag.number == id && t.init.is_some())
+                }) {
+                    return None;
+                }
+                Some((format!("var:{}", v.name), buf))
+            })
+            .collect();
+        for (label, buf) in vars {
+            self.watch_text(label, buf);
+        }
+    }
+
     /// Creates the mirrors of the text tags the module uses (called while the emitter is built).
     pub(super) fn collect_string_tags(&mut self) {
         for t in self.module.tags.clone() {
@@ -380,6 +427,7 @@ impl Emitter<'_, '_> {
                 continue;
             };
             let label = signal_label(self.program, signal);
+            self.watch_text(label.clone(), buf);
             if let Some((n, _)) = self.tag_of(&TagKind::Signal(label)) {
                 self.publish_text(n, buf);
             }

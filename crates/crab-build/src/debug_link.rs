@@ -100,6 +100,17 @@ pub fn debug_modules(
                 table.output_index(&port)
             })
             .collect();
+        let text_slots = built
+            .watched_texts
+            .iter()
+            .map(|label| {
+                if let Some(name) = label.strip_prefix("var:") {
+                    table.text_var_index(name)
+                } else {
+                    table.text_output_index(&label.parse::<PortRef>().ok()?)
+                }
+            })
+            .collect();
         let crc = crate::mcu_module::crc32(&built.wasm);
         // An AOT image is what the board reports a CRC of.
         let image_crc = memo
@@ -112,6 +123,7 @@ pub fn debug_modules(
             sheet,
             name: built.name,
             slots,
+            text_slots,
         });
     }
     Ok(modules)

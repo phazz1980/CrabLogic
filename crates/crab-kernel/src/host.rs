@@ -16,6 +16,8 @@ use crate::lease::{Fault, Hal, Leases, PinUse};
 pub const MAX_LOG_LINES: usize = 200;
 pub const MAX_MESSAGE: usize = 4096;
 pub const MAX_TOPICS: usize = 32;
+/// Text debug samples per module; independent of numeric watch slots.
+pub const MAX_DEBUG_TEXT_OUTPUTS: usize = 32;
 /// Output events kept between takes: the C++ master's ring of 32 holds 31 (one cell tells full
 /// from empty).
 pub const MAX_EVENTS: usize = 31;
@@ -155,6 +157,8 @@ pub struct ModuleHost<D: Devices> {
     pub outputs: Vec<Word>,
     pub tags: BTreeMap<i32, Word>,
     pub text_tags: BTreeMap<i32, Vec<u8>>,
+    /// Latest bounded text samples from this module; never shared through the tag bus.
+    pub debug_text: Vec<Option<Vec<u8>>>,
     /// Topics the module subscribed to, in order.
     pub subscriptions: Vec<String>,
     /// Messages published since the last take.
@@ -182,6 +186,7 @@ impl<D: Devices> ModuleHost<D> {
             outputs: vec![Word::default(); n_outputs],
             tags: BTreeMap::new(),
             text_tags: BTreeMap::new(),
+            debug_text: Vec::new(),
             subscriptions: Vec::new(),
             published: Vec::new(),
             log: Vec::new(),
@@ -369,7 +374,24 @@ impl<D: Devices> Host for ModuleHost<D> {
             // `math(op, a, b)`: 0 sin, 1 cos, 2 tan, 3 pow (32 bit, like `sinf` and friends).
             id::MATH => float(math(a(0), f(1), f(2))),
             // `tag_text(op, id, ptr, n)`: 0 reads the text of a tag into the memory, 1 stores one.
-            id::TAG_TEXT => int(if a(0) == 0 {
+            id::TAG_TEXT => int(if a(0) == 2 && a(1) < 0 {
+                // Old firmware sees a reserved negative tag, never a real program tag.
+                let slot = (!a(1) as usize) % MAX_DEBUG_TEXT_OUTPUTS;
+                if let Some(bytes) = mem.slice(a(2), (a(3).max(0) as usize).min(128)) {
+                    if self.debug_text.len() <= slot {
+                        self.debug_text.resize_with(slot + 1, || None);
+                    }
+                    let saved =
+                        self.debug_text[slot].get_or_insert_with(|| Vec::with_capacity(128));
+                    if saved.as_slice() != bytes {
+                        saved.clear();
+                        saved.extend_from_slice(bytes);
+                    }
+                    1
+                } else {
+                    0
+                }
+            } else if a(0) == 0 {
                 let text = self.text_tags.get(&a(1)).cloned().unwrap_or_default();
                 let len = text.len().min(a(3).max(0) as usize);
                 if mem.write(a(2), &text[..len]) {
@@ -654,6 +676,22 @@ mod tests {
         assert_eq!(h.outputs[0], Word::float(2.5));
         h.unforce(0);
         assert_eq!(out_f(&mut h, 0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn debug_text_is_bounded_and_does_not_pollute_shared_tags() {
+        let mut h = host(0);
+        let mut bytes = [b'x'; 140];
+        let args = [Val::I32(2), Val::I32(-34), Val::I32(0), Val::I32(140)];
+        assert_eq!(
+            h.call(id::TAG_TEXT, &args, Mem::new(Some(&mut bytes))),
+            Some(Val::I32(1))
+        );
+        assert_eq!(h.debug_text[1].as_ref().unwrap().len(), 128);
+        assert!(h.text_tags.is_empty());
+        let empty = [Val::I32(2), Val::I32(-34), Val::I32(0), Val::I32(0)];
+        h.call(id::TAG_TEXT, &empty, Mem::new(Some(&mut bytes)));
+        assert_eq!(h.debug_text[1].as_deref(), Some(b"".as_slice()));
     }
 
     #[test]

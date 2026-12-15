@@ -153,6 +153,7 @@ function GroupCard({
       <CardHeader className="p-0">
         <button
           type="button"
+          data-debug-panel-nav
           aria-expanded={open}
           onClick={onToggle}
           className="flex w-full items-center gap-1 rounded-md px-2.5 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -260,6 +261,7 @@ function FolderNode({
   const header = (
     <button
       type="button"
+      data-debug-panel-nav
       aria-expanded={open}
       onClick={() => {
         toggle();

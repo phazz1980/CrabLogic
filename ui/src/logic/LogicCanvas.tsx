@@ -51,6 +51,7 @@ import { SHEET_TAB_ATTR, SheetTabs } from "@/logic/SheetTabs";
 import { SimBar } from "@/logic/SimBar";
 import { SimEdge, WireBendContext } from "@/logic/SimEdge";
 import { groupSimPorts, sameSimPorts } from "@crab/shared/logic/simFormat";
+import { linkedTextInputs } from "@/logic/liveText";
 import { simFrame, useSimFrame } from "@/logic/simStore";
 import { findFocusBlock, STRUCT_DRAG_TYPE, TAG_DRAG_TYPE, VAR_DRAG_TYPE, type FocusRequest } from "@crab/shared/logic/tags";
 
@@ -121,7 +122,7 @@ function buildEdges(view: LogicView, sheet: number, selected: Set<string>): Edge
   const laid = new Map(
     (view.routes ?? [])
       .filter((r) => r.sheet === sheet && !byHand.has(r.from))
-      .flatMap((r) => r.branches.map((b) => [b.to, b.points] as const)),
+      .flatMap((r) => r.branches.map((b, i) => [b.to, { points: b.points, fromSource: i === 0 }] as const)),
   );
   for (const link of view.links) {
     const [fromBlock, fromPort] = splitRef(link.from);
@@ -152,14 +153,16 @@ function splitRef(ref: string): [string, string] {
  * The simulation values on the nodes: only nodes whose values changed get new objects, so React
  * Flow redraws just them (it redraws by identity); the same array comes back when nothing changed.
  */
-function withSimNodes(prev: BlockFlowNode[], frame: SimFrame | null): BlockFlowNode[] {
+function withSimNodes(prev: BlockFlowNode[], frame: SimFrame | null, links?: LogicView["links"]): BlockFlowNode[] {
   const byBlock = frame ? groupSimPorts(frame.ports) : null;
+  const byInput = frame && links ? linkedTextInputs(links, frame.ports) : null;
   let changed = false;
   const next = prev.map((n) => {
     const ports = byBlock ? (byBlock.get(n.id) ?? {}) : undefined;
-    if (sameSimPorts(n.data.sim, ports)) return n;
+    const simInputs = byInput?.get(n.id);
+    if (sameSimPorts(n.data.sim, ports) && sameSimPorts(n.data.simInputs, simInputs)) return n;
     changed = true;
-    return { ...n, data: { ...n.data, sim: ports } };
+    return { ...n, data: { ...n.data, sim: ports, simInputs } };
   });
   return changed ? next : prev;
 }
@@ -168,12 +171,12 @@ function withSimNodes(prev: BlockFlowNode[], frame: SimFrame | null): BlockFlowN
  * Follows the simulation frames: a component of its own, subscribed to the frame store, so a
  * frame redraws only what changed and not the whole canvas (ten frames a second made it stutter).
  */
-function SimValues({ setNodes }: { setNodes: Dispatch<SetStateAction<BlockFlowNode[]>> }) {
+function SimValues({ setNodes, links }: { setNodes: Dispatch<SetStateAction<BlockFlowNode[]>>; links?: LogicView["links"] }) {
   const sim = useSimFrame();
   // Only the nodes: links read their values themselves (SimEdge).
   useEffect(() => {
-    setNodes((prev) => withSimNodes(prev, sim));
-  }, [sim, setNodes]);
+    setNodes((prev) => withSimNodes(prev, sim, links));
+  }, [sim, links, setNodes]);
   return null;
 }
 
@@ -269,7 +272,7 @@ function CanvasInner({
     const frame = simFrame();
     // A block found on another sheet: React Flow cleared the selection while the old sheet left.
     if (pendingCenter.current) selectedRef.current = new Set([pendingCenter.current]);
-    setNodes(withSimNodes(buildNodes(view, sheet, selectedRef.current), frame));
+    setNodes(withSimNodes(buildNodes(view, sheet, selectedRef.current), frame, view.links));
     setEdges((prev) => buildEdges(view, sheet, new Set(prev.filter((e) => e.selected).map((e) => e.id))));
   }, [view, sheet, setNodes, setEdges]);
 
@@ -745,7 +748,7 @@ function CanvasInner({
                   />
                 )}
                 {simOn && <LiveSimBar onControl={runSim} onSpeed={setSimSpeed} />}
-                <SimValues setNodes={setNodes} />
+                <SimValues setNodes={setNodes} links={view?.links} />
 
                 <div
                   ref={paneRef}
@@ -765,6 +768,7 @@ function CanvasInner({
                   ) : (
                     <WireBendContext.Provider value={onBend}>
                     <ReactFlow
+                      className="logic-canvas"
                       nodes={nodes}
                       edges={edges}
                       onNodesChange={onNodesChange}

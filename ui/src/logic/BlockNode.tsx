@@ -12,6 +12,8 @@ export interface BlockNodeData extends Record<string, unknown> {
   block: ViewBlock;
   /** Simulation values of this block's ports, keyed by port name; absent when the simulation is off. */
   sim?: Record<string, SimPort>;
+  /** Read-only live strings delivered to this block's connected inputs. */
+  simInputs?: Record<string, SimPort>;
   /** Links of this block to blocks of other sheets. */
   refs?: SheetRef[];
 }
@@ -151,7 +153,7 @@ function BoxBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
   return (
     <div
       className={cn(
-        "absolute inset-0 rounded-md border bg-(--md-surface-container-high) text-(--md-on-surface)",
+        "absolute inset-0 rounded-[4px] border bg-(--md-surface-container-high) text-(--md-on-surface)",
         selected ? "border-(--md-primary) outline-2 outline-(--md-primary)" : "border-(--md-outline)",
       )}
     >
@@ -186,7 +188,7 @@ function TagBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
   return (
     <div
       className={cn(
-        "absolute inset-0 flex items-center justify-center rounded-[10px] border px-1 text-xs font-medium whitespace-nowrap",
+        "absolute inset-0 flex items-center justify-center rounded-[4px] border px-1 text-xs font-medium whitespace-nowrap",
         "bg-(--md-secondary-container) text-(--md-on-secondary-container)",
         selected ? "border-(--md-primary) outline-2 outline-(--md-primary)" : "border-(--md-outline)",
       )}
@@ -224,7 +226,7 @@ function SimOutputLabel({ blockId, port, sim, top }: { blockId: string; port: st
   const editable = sim.edit !== undefined;
 
   // Above the line that leaves the output, so the link does not cross the value.
-  const position: CSSProperties = { top: top - 21, left: "calc(100% + 4px)" };
+  const position: CSSProperties = { top: top - 17, left: "calc(100% + 10px)" };
 
   if (editing) {
     return (
@@ -250,7 +252,7 @@ function SimOutputLabel({ blockId, port, sim, top }: { blockId: string; port: st
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
         className={cn(
-          "nodrag nopan absolute h-5 w-16 rounded border bg-(--md-surface-container-highest) px-1 text-[10px] text-(--md-on-surface) outline-none",
+          "nodrag nopan absolute h-4 w-16 rounded border bg-(--md-surface-container-highest) px-1 text-[10px] text-(--md-on-surface) outline-none",
           invalid ? "border-destructive" : "border-(--md-primary)",
         )}
         style={position}
@@ -294,7 +296,7 @@ function SimOutputLabel({ blockId, port, sim, top }: { blockId: string; port: st
   return (
     <span
       className={cn(
-        "absolute rounded border px-1 text-[10px] leading-4 whitespace-nowrap tabular-nums",
+        "absolute rounded border px-1 text-[10px] leading-3 whitespace-nowrap tabular-nums",
         // A true bool takes its colour from `colour`; a false one is muted; numbers and text read normally.
         isBool && on && "border-transparent",
         isBool &&
@@ -318,7 +320,7 @@ function SimOutputLabel({ blockId, port, sim, top }: { blockId: string; port: st
       }
       onDoubleClick={editable ? (e) => e.stopPropagation() : undefined}
     >
-      {formatSimLabel(sim)}
+      {typeof sim.value === "string" && sim.value === "" ? '""' : formatSimLabel(sim)}
     </span>
   );
 }
@@ -383,6 +385,19 @@ export function BlockNode({ data, selected }: NodeProps<BlockFlowNode>) {
         ) : null,
       )}
 
+      {block.inputs.map((p, i) => {
+        const sim = data.simInputs?.[p.name];
+        if (!sim) return null;
+        return (
+          <span
+            key={`sim-in-${p.name}`}
+            className="pointer-events-none absolute rounded border border-(--md-outline-variant) bg-(--md-surface-container-highest) px-1 text-[10px] leading-3 whitespace-nowrap text-(--md-on-surface)"
+            style={{ top: portY(block.shape, i, count(block.inputs), block.h) + 5, right: "calc(100% + 10px)" }}
+          >
+            {formatSimLabel(sim) || "«»"}
+          </span>
+        );
+      })}
       {block.outputs.map((p, i) => {
         const sim = data.sim?.[p.name];
         if (!sim) return null;
@@ -411,7 +426,7 @@ export function BlockNode({ data, selected }: NodeProps<BlockFlowNode>) {
                 side={side}
                 top={portY(block.shape, i, count(ports), block.h)}
                 // Right of the simulation value of the output, when there is one.
-                shift={side === "out" && data.sim?.[p.name] ? 48 : 0}
+                shift={side === "out" && data.sim?.[p.name] ? 54 : 0}
                 color={portColor(p)}
               />
             );

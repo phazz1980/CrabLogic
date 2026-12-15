@@ -105,6 +105,8 @@ pub struct DebugFrame {
     pub needs_password: bool,
     /// Connected, but the modules on the board differ from the schema: the editor uploads them.
     pub stale: bool,
+    pub firmware_mismatch: Option<FirmwareMismatch>,
+    pub text_debug_unavailable: bool,
     /// The cycle and memory figures of the board (the diagnostics window); none while it has not told.
     pub diag: Option<crate::diag::DiagInfo>,
     /// Inputs, variables and array elements with live values (the «Значения» window).
@@ -117,6 +119,22 @@ pub struct DebugFrame {
     pub address: Option<String>,
     /// Outputs by `"block.port"`.
     pub ports: BTreeMap<String, DebugPort>,
+}
+
+/// Installed and bundled master versions for the selected board.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FirmwareMismatch {
+    pub board: String,
+    pub bundled: String,
+}
+
+fn firmware_mismatch(master_id: Option<&str>, bundled: Option<&str>) -> Option<FirmwareMismatch> {
+    let board = master_id?.strip_prefix(crab_build::flash::RUST_ID_PREFIX)?;
+    let bundled = bundled?;
+    (board != bundled && !board.is_empty() && !bundled.is_empty()).then(|| FirmwareMismatch {
+        board: board.to_owned(),
+        bundled: bundled.to_owned(),
+    })
 }
 
 /// A running session with its relay thread.
@@ -179,7 +197,7 @@ fn bind_vars(outputs: &mut [Output], project: &Project, table: &DebugTable) {
             .and_then(|b| b.var_name())
             .and_then(|name| table.var_index(name));
         // A string variable has no entry of numbers: its block shows the text of the variable.
-        if o.var.is_none() {
+        if o.var.is_none() && o.text.is_none() {
             o.text = project
                 .logic
                 .blocks
@@ -205,6 +223,8 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
         status: live.status.clone(),
         needs_password: live.needs_password,
         stale: live.connected && live.schema_matches == Some(false),
+        firmware_mismatch: None,
+        text_debug_unavailable: live.connected && live.text_watch == Some(false) && !live.texts.is_empty(),
         diag: live
             .stats
             .as_ref()
@@ -258,6 +278,8 @@ fn off_frame() -> DebugFrame {
         status: "Отключено".to_owned(),
         needs_password: false,
         stale: false,
+        firmware_mismatch: None,
+        text_debug_unavailable: false,
         diag: None,
         values: Vec::new(),
         texts: Vec::new(),
@@ -309,6 +331,7 @@ fn relay_frames(
     outputs: Vec<Output>,
     watch: crate::watch::Watch,
     stop: Arc<AtomicBool>,
+    bundled: Option<String>,
 ) {
     let mut prev: Option<DebugFrame> = None;
     let mut seen = 0;
@@ -323,6 +346,9 @@ fn relay_frames(
         let live = session.snapshot();
         drop(session);
         let mut next = frame_of(&live, &outputs);
+        if live.connected {
+            next.firmware_mismatch = firmware_mismatch(live.master_id.as_deref(), bundled.as_deref());
+        }
         (next.values, next.texts) = crate::watch::values_of(&live, &watch);
         // Lines are counted always, so the monitor attached later starts from the present.
         let fresh: Vec<String> = live.console_after(seen).to_vec();
@@ -475,7 +501,13 @@ fn connect_session(
         drop(session);
         return Err(message);
     }
+    let bundled = crab_build::flash::firmware_dir()
+        .and_then(|dir| crab_build::flash::find_image(&dir, &project.config.board.fqbn).ok())
+        .map(|image| image.info.version);
     let mut first = frame_of(&live, &outputs);
+    if live.connected {
+        first.firmware_mismatch = firmware_mismatch(live.master_id.as_deref(), bundled.as_deref());
+    }
     (first.values, first.texts) = crate::watch::values_of(&live, &watch);
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -487,7 +519,7 @@ fn connect_session(
             watch.clone(),
             stop.clone(),
         );
-        thread::spawn(move || relay_frames(app, weak, outputs, watch, stop))
+        thread::spawn(move || relay_frames(app, weak, outputs, watch, stop, bundled))
     };
     let slot = app.state::<DebugSlot>();
     *slot
@@ -629,6 +661,18 @@ mod tests {
             frame_of(&live, &outputs).ports["name.out"].value,
             json!("abc")
         );
+    }
+
+    #[test]
+    fn warns_for_older_and_newer_but_not_equal_or_unknown_master() {
+        for id in ["rs-2.5.2", "rs-2.5.4"] {
+            let mismatch = firmware_mismatch(Some(id), Some("2.5.3")).unwrap();
+            assert_eq!(mismatch.board, &id[3..]);
+            assert_eq!(mismatch.bundled, "2.5.3");
+        }
+        assert!(firmware_mismatch(Some("rs-2.5.3"), Some("2.5.3")).is_none());
+        assert!(firmware_mismatch(Some("legacy"), Some("2.5.3")).is_none());
+        assert!(firmware_mismatch(Some("rs-2.5.2"), None).is_none());
     }
 
     #[test]

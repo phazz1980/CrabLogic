@@ -19,8 +19,16 @@ pub(crate) fn run_monitor(
         Err(code) => return code,
     };
     // The same project the upload builds (unused outputs dropped), or the module CRCs differ.
+    let store = match crab_core::LocalValues::open_default() {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(super::common::EXIT_LOAD_FAILED);
+        }
+    };
+    let effective = crab_codegen::prepare(&project.with_local(&lib, &store), &lib);
     let project = crab_codegen::prepare(&project, &lib);
-    let mut program = match Program::build(&project, &lib) {
+    let mut program = match Program::build(&effective, &lib) {
         Ok(p) => p,
         Err(GenError::Schema(d)) => {
             print_diagnostics(&d);

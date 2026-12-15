@@ -76,6 +76,11 @@ pub enum Command {
         name: String,
         count: usize,
     },
+    /// Reads one bounded text sample of a module.
+    DebugText {
+        name: String,
+        slot: usize,
+    },
     /// Changes of 0/1 outputs since the previous `ev`.
     Events {
         name: String,
@@ -435,6 +440,14 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
                 count,
             }
         }
+        "text" => {
+            let module = name(one(&mut args)?)?;
+            let slot = match one(&mut args)?.parse::<usize>() {
+                Ok(n) if n < crab_kernel::host::MAX_DEBUG_TEXT_OUTPUTS => n,
+                _ => return Err(ParseError::BadIndex),
+            };
+            Command::DebugText { name: module, slot }
+        }
         "ev" => Command::Events {
             name: name(one(&mut args)?)?,
         },
@@ -545,6 +558,21 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
     };
     no_more(&mut args)?;
     Ok(parsed)
+}
+
+/// One text sample, hex so spaces, newline and UTF-8 are never mistaken for protocol fields.
+pub fn format_debug_text(name: &str, slot: usize, bytes: Option<&[u8]>) -> String {
+    let mut line = alloc::format!("text {name} {slot} ");
+    match bytes {
+        None => line.push('~'),
+        Some([]) => line.push('-'),
+        Some(bytes) => {
+            for b in bytes.iter().take(128) {
+                let _ = write!(line, "{b:02x}");
+            }
+        }
+    }
+    line
 }
 
 /// `out 0000002a 3f800000`: the first `count` outputs, 8 hex digits each; missing ones are zero.
@@ -1039,6 +1067,12 @@ mod tests {
             }
         );
         assert_eq!(typed("ev s"), Command::Events { name: n() });
+        assert_eq!(typed("text s 2"), Command::DebugText { name: n(), slot: 2 });
+        assert_eq!(
+            format_debug_text("s", 2, Some(b"a\n b")),
+            "text s 2 610a2062"
+        );
+        assert_eq!(format_debug_text("s", 2, Some(b"")), "text s 2 -");
         assert_eq!(typed("reset s"), Command::Reset { name: n() });
         assert_eq!(typed("pins"), Command::Pins);
         assert_eq!(

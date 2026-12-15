@@ -12,6 +12,12 @@ export interface Pt {
   y: number;
 }
 
+export interface LaidWire {
+  points: [number, number][];
+  /** Only the first path of a net starts at its output; the rest start on the trunk. */
+  fromSource: boolean;
+}
+
 export interface WireShape {
   /** A link going forward has a vertical segment (`bend`) as well as the horizontal one. */
   forward: boolean;
@@ -36,7 +42,7 @@ export interface WireShape {
  * A forward link with `bendY` gets its own path: stub, vertical at `bend`, horizontal at `bendY`,
  * vertical at the target's stub, stub into the target. Other links keep React Flow's smooth step path.
  */
-export function wireShape(src: Pt, dst: Pt, bend?: number, bendY?: number, laid?: [number, number][]): WireShape {
+export function wireShape(src: Pt, dst: Pt, bend?: number, bendY?: number, laid?: LaidWire): WireShape {
   const forward = dst.x > src.x + 2 * GRID;
   if (laid && bend === undefined && bendY === undefined) {
     const routed = routedShape(src, dst, forward, laid);
@@ -88,16 +94,19 @@ const atPort = (p: Pt, port: Pt) => Math.abs(p.x - port.x) <= 12 && Math.abs(p.y
  * The wire `crab-layout` laid around the blocks; `null` while its ends are off the ports (a block
  * being dragged: the router runs again on the drop).
  */
-function routedShape(src: Pt, dst: Pt, forward: boolean, laid: [number, number][]): WireShape | null {
-  const points = laid.map(([x, y]) => ({ x, y }));
-  const last = points.length - 1;
-  if (last < 1 || !atPort(points[last], dst)) return null;
-  const fromSource = atPort(points[0], src);
-  // A wire from the trunk starts between the ports' own wires, never at another output.
-  points[last] = { x: dst.x, y: points[last].y };
-  if (fromSource) points[0] = { x: src.x, y: points[0].y };
-  const middles = points.slice(1).map((b, i) => {
-    const a = points[i];
+function routedShape(src: Pt, dst: Pt, forward: boolean, laid: LaidWire): WireShape | null {
+  const { fromSource } = laid;
+  const points = laid.points.map(([x, y]) => ({ x, y }));
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (points.length < 2 || !atPort(last, dst) || (fromSource && !atPort(first, src))) return null;
+  // The rendered handles sit outside the model ports. Adapt the ends with orthogonal
+  // segments; shifting an endpoint of a vertical segment would make it diagonal.
+  if (fromSource) points.unshift(src, { x: first.x, y: src.y });
+  points.push({ x: last.x, y: dst.y }, dst);
+  const corners = simplify(points);
+  const middles = corners.slice(1).map((b, i) => {
+    const a = corners[i];
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, len: Math.abs(b.x - a.x), up: a.x === b.x };
   });
   const longest = middles.reduce((best, m) => (!m.up && m.len > best.len ? m : best), middles[0]);

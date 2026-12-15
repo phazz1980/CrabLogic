@@ -167,6 +167,9 @@ fn handle(event: Event, from_net: bool) {
             Ok(Command::List) => return snapshot::answer_list(),
             Ok(Command::Info) => return snapshot::answer_info(),
             Ok(Command::Outputs { name, count }) => return snapshot::answer_outputs(&name, count),
+            Ok(Command::DebugText { name, slot }) => {
+                return snapshot::answer_debug_text(&name, slot)
+            }
             Ok(Command::Events { name }) => return snapshot::answer_events(&name),
             Ok(Command::Log) => return snapshot::answer_log(),
             Ok(Command::CoreInfo) => return super::coredump::answer_info(),

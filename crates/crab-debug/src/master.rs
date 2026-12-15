@@ -52,6 +52,8 @@ pub struct Live {
     pub address: Option<String>,
     /// `id=` of the master firmware: its fingerprint; `None` for a master that does not tell.
     pub master_id: Option<String>,
+    /// Whether the current firmware advertises reading text samples (unknown before list).
+    pub text_watch: Option<bool>,
     /// `modcaps=` of the master: what it offers to modules, among them its CPU (`rv32imc`,
     /// `xtensa-esp32`); empty for a master that does not tell.
     pub modcaps: Vec<String>,
@@ -117,6 +119,8 @@ pub struct ModuleMap {
     /// Table entry of each watched slot of the module, in the order of `output_i/f(slot, v)`;
     /// `None` for a slot the table does not show (strings).
     pub slots: Vec<Option<usize>>,
+    /// Debug table text entry for each separately polled text slot.
+    pub text_slots: Vec<Option<usize>>,
     /// CRC-32 of the module bytes; the board reports the same for what it runs.
     pub crc: u32,
     /// CRC-32 of the image actually uploaded when it differs from the WASM (AOT);
@@ -144,6 +148,7 @@ struct ModStat {
 struct Aux {
     /// The master sends changes of 0/1 outputs with their time (`caps=ev`).
     events: bool,
+    text_watch: bool,
     /// Modules of the running `list` answer.
     mods: Vec<ModStat>,
     free_heap: u32,
@@ -284,6 +289,19 @@ fn serve(
     let mut last_info = Instant::now() - INFO_EVERY;
     let mut running: Vec<(String, u32)> = Vec::new();
     let mut aux = Aux::default();
+    let text_slots: Vec<_> = modules
+        .iter()
+        .enumerate()
+        .flat_map(|(i, module)| {
+            module
+                .text_slots
+                .iter()
+                .enumerate()
+                .filter_map(move |(slot, entry)| entry.map(|_| (i, slot)))
+        })
+        .collect();
+    let mut next_text = 0;
+    let mut last_text_poll = Instant::now() - POLL;
     loop {
         loop {
             match rx.try_recv() {
@@ -305,6 +323,11 @@ fn serve(
             )?;
             last_info = Instant::now();
         }
+        // A missing numeric reply must not hold polling open indefinitely, even if the
+        // board keeps sending unrelated console traffic.
+        if !asked.is_empty() && last_poll.elapsed() > Duration::from_secs(1) {
+            asked.clear();
+        }
         if asked.is_empty() && last_poll.elapsed() >= POLL {
             for (i, m) in modules.iter().enumerate() {
                 // Events first: the answer to `out` then never comes before older changes.
@@ -316,14 +339,19 @@ fn serve(
             }
             last_poll = Instant::now();
         }
+        // Text responses carry their own module and slot. They do not depend on the FIFO
+        // used to match unnamed numeric replies.
+        if aux.text_watch && last_text_poll.elapsed() >= POLL {
+            if let Some(&(i, slot)) = text_slots.get(next_text) {
+                port.write_all(format!("text {} {}\n", modules[i].name, slot).as_bytes())?;
+                next_text = (next_text + 1) % text_slots.len();
+                last_text_poll = Instant::now();
+            }
+        }
         let n = port.read(&mut buf)?;
         if n == 0 {
             if last_rx.elapsed() > SILENT {
                 return Ok(false);
-            }
-            // An unanswered request is asked again after a while.
-            if !asked.is_empty() && last_poll.elapsed() > Duration::from_secs(1) {
-                asked.clear();
             }
             continue;
         }
@@ -403,7 +431,9 @@ fn handle_line(
     }
     if let Some(caps) = text.strip_prefix("caps=") {
         aux.events = caps.split(',').any(|c| c.trim() == "ev");
+        aux.text_watch = caps.split(',').any(|c| c.trim() == "text");
         l.events = aux.events;
+        l.text_watch = Some(aux.text_watch);
         return false;
     }
     // `list` answer: what the master offers to modules; the editor reads it before uploads, so
@@ -453,6 +483,9 @@ fn handle_line(
         running.clear();
         l.connected = true;
         l.schema_matches = Some(missing.is_none());
+        if missing.is_some() {
+            l.texts.fill(None);
+        }
         l.status = missing.map_or(String::new(), |m| {
             // The CRCs tell a stale module from a mismatch of what the editor expects.
             let board = running
@@ -469,6 +502,11 @@ fn handle_line(
             )
         });
         return true;
+    }
+    if let Some(rest) = text.strip_prefix("text ") {
+        return aux.text_watch
+            && l.schema_matches == Some(true)
+            && apply_text_sample(rest, modules, &mut l);
     }
     // Changes of 0/1 outputs since the previous `ev`:
     // `ev <name> <board ms now> <lost> <slot>:<value>:<board ms> ...`.
@@ -823,12 +861,57 @@ fn send_command(
     }
 }
 
+fn apply_text_sample(line: &str, modules: &[ModuleMap], live: &mut Live) -> bool {
+    let mut fields = line.split_ascii_whitespace();
+    let (Some(name), Some(slot), Some(word), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    let Ok(slot) = slot.parse::<usize>() else {
+        return false;
+    };
+    let entry = modules
+        .iter()
+        .find(|m| m.name == name)
+        .and_then(|m| m.text_slots.get(slot))
+        .copied()
+        .flatten();
+    let Some(target) = entry.and_then(|i| live.texts.get_mut(i)) else {
+        return false;
+    };
+    let value = match word {
+        "~" => None,
+        "-" => Some(String::new()),
+        hex if hex.len() <= 256 && hex.len() % 2 == 0 && hex.is_ascii() => {
+            let mut bytes = Vec::with_capacity(hex.len() / 2);
+            for i in (0..hex.len()).step_by(2) {
+                let Ok(b) = u8::from_str_radix(&hex[i..i + 2], 16) else {
+                    return false;
+                };
+                bytes.push(b);
+            }
+            // A module may truncate a UTF-8 character at its buffer boundary.
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        }
+        _ => return false,
+    };
+    if *target == value {
+        return false;
+    }
+    *target = value;
+    true
+}
+
 fn set_status(live: &Arc<Mutex<Live>>, connected: bool, status: String) {
     let mut l = live.lock().expect("live state");
     l.connected = connected;
     l.status = status;
     if !connected {
+        l.texts.fill(None);
         l.schema_matches = None;
+        l.master_id = None;
+        l.text_watch = None;
         l.stats = None;
         l.nvs = None;
     }
@@ -875,6 +958,104 @@ mod tests {
             self.0.extend_from_slice(data);
             Ok(())
         }
+    }
+
+    #[test]
+    fn text_samples_update_only_the_mapped_string_and_preserve_utf8_whitespace() {
+        let m = ModuleMap {
+            name: "sheet1".into(),
+            slots: vec![],
+            text_slots: vec![None, Some(0)],
+            crc: 0,
+            image_crc: None,
+            sheet: 1,
+        };
+        let mut l = Live {
+            texts: vec![None],
+            ..Default::default()
+        };
+        let modules = [m];
+        assert!(!apply_text_sample("sheet2 1 61", &modules, &mut l));
+        assert!(!apply_text_sample("sheet1 0 61", &modules, &mut l));
+        assert!(!apply_text_sample("sheet1 1 zz", &modules, &mut l));
+        assert!(apply_text_sample("sheet1 1 20d18e0a20", &modules, &mut l));
+        assert_eq!(l.texts[0].as_deref(), Some(" \u{44e}\n "));
+        assert!(!apply_text_sample("sheet1 1 20d18e0a20", &modules, &mut l));
+        assert!(apply_text_sample("sheet1 1 -", &modules, &mut l));
+        assert_eq!(l.texts[0].as_deref(), Some(""));
+        assert!(apply_text_sample("sheet1 1 ~", &modules, &mut l));
+        assert_eq!(l.texts[0], None);
+    }
+
+    /// A pending unnamed numeric reply cannot block a separately addressed text sample.
+    #[test]
+    fn a_missing_numeric_reply_does_not_block_text_polling() {
+        struct TextBoard {
+            replies: std::collections::VecDeque<Vec<u8>>,
+            asked: Vec<String>,
+        }
+        impl Transport for TextBoard {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if let Some(data) = self.replies.pop_front() {
+                    buf[..data.len()].copy_from_slice(&data);
+                    Ok(data.len())
+                } else {
+                    Err(io::Error::other("no next request"))
+                }
+            }
+            fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+                let line = std::str::from_utf8(bytes).unwrap().trim();
+                self.asked.push(line.to_owned());
+                if line == "list" {
+                    self.replies
+                        .push_back(b"sheet1 run crc=01020304\ncaps=us,ev,text\nend\n".to_vec());
+                } else if line == "text sheet1 0" {
+                    self.replies
+                        .push_back(b"text sheet1 0 3139322e3136382e342e31\nok\n".to_vec());
+                }
+                Ok(())
+            }
+        }
+        let mut board = TextBoard {
+            replies: Default::default(),
+            asked: Vec::new(),
+        };
+        let modules = [ModuleMap {
+            name: "sheet1".into(),
+            slots: vec![Some(0)],
+            text_slots: vec![Some(0)],
+            crc: 0x01020304,
+            image_crc: None,
+            sheet: 1,
+        }];
+        let live = Arc::new(Mutex::new(Live {
+            texts: vec![None],
+            ..Default::default()
+        }));
+        let (tx, rx) = mpsc::channel();
+        let wake = || {
+            if live.lock().unwrap().texts[0].is_some() {
+                tx.send(Command::Stop).unwrap();
+            }
+        };
+        assert!(serve(
+            &table(),
+            &modules,
+            Instant::now(),
+            &mut board,
+            &rx,
+            &live,
+            &wake
+        )
+        .unwrap());
+        assert_eq!(
+            live.lock().unwrap().texts[0].as_deref(),
+            Some("192.168.4.1")
+        );
+        assert_eq!(
+            board.asked.iter().filter(|s| s.starts_with("out ")).count(),
+            1
+        );
     }
 
     #[test]
@@ -935,6 +1116,7 @@ mod tests {
         let modules = vec![ModuleMap {
             name: "sheet1".into(),
             slots: vec![Some(1), None, Some(0)],
+            text_slots: Vec::new(),
             crc: 5,
             image_crc: None,
             sheet: 1,
@@ -1030,6 +1212,7 @@ mod tests {
         let modules = vec![ModuleMap {
             name: "sheet1".into(),
             slots: vec![Some(0)],
+            text_slots: Vec::new(),
             crc: 5,
             image_crc: None,
             sheet: 1,
@@ -1056,6 +1239,7 @@ mod tests {
         let modules = vec![ModuleMap {
             name: "sheet1".into(),
             slots: vec![Some(0)],
+            text_slots: Vec::new(),
             crc: 0xabc,
             image_crc: None,
             sheet: 1,
@@ -1091,6 +1275,7 @@ mod tests {
         let modules = vec![ModuleMap {
             name: "sheet1".into(),
             slots: vec![Some(0)],
+            text_slots: Vec::new(),
             crc: 0xabc,
             image_crc: Some(0xdef),
             sheet: 1,
@@ -1132,6 +1317,7 @@ mod tests {
         vec![ModuleMap {
             name: "sheet1".into(),
             slots: vec![Some(0), Some(1)],
+            text_slots: Vec::new(),
             crc: 5,
             image_crc: None,
             sheet: 1,

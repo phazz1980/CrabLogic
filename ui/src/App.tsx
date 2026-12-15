@@ -8,6 +8,7 @@ import { AppBar } from "@/components/AppBar";
 import { BoardEditorDialog } from "@/components/BoardEditorDialog";
 import { BottomPanel, type LogEntry } from "@/components/BottomPanel";
 import { DiagnosticsWindow } from "@/components/DiagnosticsWindow";
+import { DebugMuted, DebugReadPanel } from "@/components/DebugMuted";
 import { ValuesWindow } from "@/components/ValuesWindow";
 import { usePanelPins } from "@/components/panelPins";
 import { NavRail, type Mode } from "@/components/NavRail";
@@ -49,8 +50,13 @@ const SIM_LOCK_NOTICE = "Правка схемы заблокирована, п�
 /** A debug frame without its ports: the part the buttons and the status show. */
 type DebugInfo = Omit<DebugFrame, "ports" | "diag" | "values" | "texts">;
 
+function firmwareWarning(mismatch: NonNullable<DebugFrame["firmware_mismatch"]>): string {
+  return "Версии мастер-прошивки отличаются: на плате" + " " + mismatch.board + ", " + "в CrabLogic" + " " + mismatch.bundled + ".";
+}
+
 export interface CentreAreaProps {
   mode: Mode;
+  debugFocus?: boolean;
   revision: number;
   onReload: () => Promise<void>;
   onOpenProperties: (id: string) => void;
@@ -84,6 +90,7 @@ export interface CentreAreaProps {
 /** Centre area: the logic canvas with the check panel, a built-in web page, or the panel sheets. */
 function CentreArea({
   mode,
+  debugFocus = false,
   revision,
   onReload,
   onOpenProperties,
@@ -126,7 +133,11 @@ function CentreArea({
           onOpenPage={onOpenPage}
           dark={dark}
         />
-        {report && hasRows && <CheckPanel report={report} onFocusBlock={onFocusBlock} onClose={onCloseReport} />}
+        {report && hasRows && (
+          <DebugMuted active={debugFocus}>
+            <CheckPanel report={report} onFocusBlock={onFocusBlock} onClose={onCloseReport} />
+          </DebugMuted>
+        )}
       </main>
     );
   }
@@ -243,14 +254,23 @@ export default function App() {
   const [valuesOpen, setValuesOpen] = useState(false);
   const [debugValues, setDebugValues] = useState<{ values: DebugValue[]; texts: DebugText[] }>({ values: [], texts: [] });
 
+  const lastFirmwareWarning = useRef<string | null>(null);
+
   /** A debug frame: values go to the canvas store, the state changes only when the summary does. */
   const applyDebugFrame = useCallback((frame: DebugFrame) => {
+    const warning = frame.connected && frame.firmware_mismatch ? firmwareWarning(frame.firmware_mismatch) : null;
+    if (warning !== lastFirmwareWarning.current) {
+      lastFirmwareWarning.current = warning;
+      if (warning) appendLog("warning", warning);
+    }
     const info: DebugInfo = {
       connected: frame.connected,
       online: frame.online,
       status: frame.status,
       needs_password: frame.needs_password,
       stale: frame.stale,
+      firmware_mismatch: frame.firmware_mismatch,
+      text_debug_unavailable: frame.text_debug_unavailable,
       forced: frame.forced,
       address: frame.address,
     };
@@ -270,7 +290,7 @@ export default function App() {
     }
     debugOnRef.current = frame.connected;
     setDebugInfo((prev) => (prev && JSON.stringify(prev) === JSON.stringify(info) ? prev : info));
-  }, [showInfo]);
+  }, [appendLog, showInfo]);
 
   /** Disconnects from the board, whether or not the backend could close the link cleanly. */
   const stopDebug = useCallback(async () => {
@@ -821,6 +841,7 @@ export default function App() {
       const action = matchAppShortcut(e);
       if (!action) return;
       e.preventDefault();
+      if (debugOnRef.current && action !== "pinLeft" && action !== "pinRight") return;
       switch (action) {
         case "check":
           void check();
@@ -912,7 +933,16 @@ export default function App() {
         onReleaseDebug={releaseDebug}
       />
 
+      {debugInfo?.connected && (debugInfo.firmware_mismatch || debugInfo.text_debug_unavailable) && (
+        <div role="status" className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm text-foreground">
+          {debugInfo.firmware_mismatch && (
+            <div>{firmwareWarning(debugInfo.firmware_mismatch)}</div>
+          )}
+          {debugInfo.text_debug_unavailable && <div>Прошивка на плате не передаёт текстовые значения в отладку.</div>}
+        </div>
+      )}
       <div className="flex min-h-0 flex-1">
+        <DebugReadPanel active={debugOn}>
         <ProjectPanel
           rail={
             <NavRail
@@ -937,11 +967,13 @@ export default function App() {
           pinned={leftPinned}
           onPinnedChange={setLeftPinned}
         />
+        </DebugReadPanel>
         <CentreArea
-          mode={mode}
+          mode={debugOn ? "logic" : mode}
+          debugFocus={debugOn}
           revision={revision}
           onReload={reload}
-          onOpenProperties={openProperties}
+          onOpenProperties={debugOn ? () => undefined : openProperties}
           sheet={sheet}
           onSheetChange={setSheet}
           focus={focus}
@@ -966,11 +998,13 @@ export default function App() {
           simOn={simOn}
           onSimSet={simSet}
           onOpenPage={(page, widget) => {
+            if (debugOn) return;
             wantWidget(widget ?? null);
             setMode(page);
           }}
           dark={theme.dark}
         />
+        <DebugReadPanel active={debugOn}>
         <SidePanel
           mode={mode}
           revision={revision}
@@ -982,8 +1016,10 @@ export default function App() {
           pinned={rightPinned}
           onPinnedChange={setRightPinned}
         />
+        </DebugReadPanel>
       </div>
 
+      <DebugReadPanel active={debugOn}>
       <BottomPanel
         log={logEntries}
         onClearLog={clearLog}
@@ -991,7 +1027,9 @@ export default function App() {
         busy={busy}
         debugOn={debugOn}
       />
+      </DebugReadPanel>
 
+      <DebugMuted active={debugOn}>
       {debugOn && valuesOpen && (
         <ValuesWindow
           values={debugValues.values}
@@ -1009,8 +1047,9 @@ export default function App() {
       <StatusBar status={status} message={message} job={job} boardAddress={debugInfo?.address ?? null} onBoardAddress={(ip) => api.openBoardPage(ip).catch(showError)} />
 
       {toast && <Toast text={toast.text} onClose={closeToast} />}
+      </DebugMuted>
 
-      {propertiesBlock && (
+      {!debugOn && propertiesBlock && (
         <BlockDialog
           blockId={propertiesBlock}
           revision={revision}
@@ -1021,7 +1060,7 @@ export default function App() {
         />
       )}
 
-      {openDialogVisible && <OpenDialog onClose={() => setOpenDialogVisible(false)} onOpen={openProject} />}
+      {!debugOn && openDialogVisible && <OpenDialog onClose={() => setOpenDialogVisible(false)} onOpen={openProject} />}
 
       {passwordAsk && (
         <PasswordDialog
@@ -1033,18 +1072,18 @@ export default function App() {
         />
       )}
 
-      {newProjectVisible && (
+      {!debugOn && newProjectVisible && (
         <NewProjectDialog
           onClose={() => setNewProjectVisible(false)}
           onCreated={onProjectCreated}
           initialExample={newProjectExample ?? undefined}
         />
       )}
-      {helpPage !== null && <HelpDialog page={helpPage} onClose={() => setHelpPage(null)} />}
-      <TelemetryConsentDialog />
-      <UpdateNotice />
+      {!debugOn && helpPage !== null && <HelpDialog page={helpPage} onClose={() => setHelpPage(null)} />}
+      {!debugOn && <TelemetryConsentDialog />}
+      <DebugMuted active={debugOn}><UpdateNotice /></DebugMuted>
 
-      {settingsTab && (
+      {!debugOn && settingsTab && (
         <SettingsDialog
           theme={theme}
           hasProject={status?.name != null}
@@ -1059,7 +1098,7 @@ export default function App() {
         />
       )}
 
-      {boardEditorId !== undefined && (
+      {!debugOn && boardEditorId !== undefined && (
         <BoardEditorDialog
           boardId={boardEditorId}
           onClose={() => setBoardEditorId(undefined)}

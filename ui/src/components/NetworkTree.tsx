@@ -23,6 +23,8 @@ export interface NetworkTreeProps {
   modbus?: ReactNode;
   /** Some Modbus block exists: the folder opens. */
   modbusUsed?: boolean;
+  /** Controls shown directly beneath the web-interface switch, only while enabled. */
+  webControls?: ReactNode;
 }
 
 /**
@@ -40,6 +42,7 @@ export function NetworkTree({
   onError,
   modbus,
   modbusUsed,
+  webControls,
 }: NetworkTreeProps) {
   const run = async (work: () => Promise<unknown>) => {
     try {
@@ -151,6 +154,7 @@ export function NetworkTree({
             onChange={(on) => toggle(s.kind, on)}
           />
         </div>
+        {s.kind === "web_ui" && s.on && webControls && <div className="pl-3">{webControls}</div>}
         {id !== null && s.kind === "mqtt" && (
           <div className="pl-3">
             {topicGroup("mqtt_publish", "Публикации", "+ публикация")}
