@@ -517,10 +517,9 @@ export default function App() {
   useEffect(
     () =>
       api.onProjectChanged(() => {
-        appendLog("info", "Проект обновлён: файл изменён снаружи");
         void reload();
       }),
-    [appendLog, reload],
+    [reload],
   );
 
   // Loads the initial state once on start.
