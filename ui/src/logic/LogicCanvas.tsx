@@ -86,6 +86,7 @@ export interface LogicCanvasProps {
   onFocusMissed: () => void;
   /** The simulation mode is on; its frames come from simStore. */
   simOn: boolean;
+  debugOn: boolean;
   /** Sets a hand-set output of the simulation (errors are shown by the App). */
   onSimSet: SimSetFn;
   /** A mark of a link to a page widget was clicked: open that view. */
@@ -195,6 +196,7 @@ function CanvasInner({
   focus,
   onFocusMissed,
   simOn,
+  debugOn,
   onSimSet,
   onOpenPage,
   dark,
@@ -510,6 +512,7 @@ function CanvasInner({
 
   const onNodeDragStop: OnNodeDrag<BlockFlowNode> = (event, node, dragged) => {
     setDropTab(null);
+    if (debugOn) return;
     const group = dragged.length > 0 ? dragged : [node];
     // Dropped on another sheet's tab: the blocks move there, keeping their places on the sheet.
     const tab = tabAt(event);
@@ -771,11 +774,17 @@ function CanvasInner({
                       className="logic-canvas"
                       nodes={nodes}
                       edges={edges}
-                      onNodesChange={onNodesChange}
+                      nodesDraggable={!debugOn}
+                      onNodesChange={(changes) => {
+                        if (debugOn) {
+                          for (const change of changes.getByType("position")) changes.remove(change);
+                        }
+                        if (!changes.isEmpty()) onNodesChange(changes);
+                      }}
                       onEdgesChange={onEdgesChange}
                       nodeTypes={nodeTypes}
                       edgeTypes={edgeTypes}
-                      onNodeDrag={onNodeDrag}
+                      onNodeDrag={debugOn ? undefined : onNodeDrag}
                       onNodeDragStop={onNodeDragStop}
                       onConnect={onConnect}
                       onReconnect={onReconnect}

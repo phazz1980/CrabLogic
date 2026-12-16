@@ -46,7 +46,7 @@ impl Behavior for Sink {
 pub fn behavior(kind: &str) -> Option<Box<dyn Behavior>> {
     match kind {
         // Web page widgets that only show a value: nothing to compute.
-        "web_button" | "web_chart" | "web_clock" | "web_gauge" | "web_icon" | "web_image"
+        "web_chart" | "web_clock" | "web_gauge" | "web_icon" | "web_image"
         | "web_label" | "web_led" | "web_logger" | "web_shape" | "web_tank" | "web_text"
         | "web_value" => {
             Some(Box::new(Sink))

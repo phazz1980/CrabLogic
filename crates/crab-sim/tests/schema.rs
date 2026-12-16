@@ -276,6 +276,14 @@ from = "sw.out"
 to = "held.in"
 
 [[block]]
+id = "btn"
+type = "web_button"
+
+[[link]]
+from = "sw.out"
+to = "btn.in"
+
+[[block]]
 id = "lvl"
 type = "web_slider"
 
@@ -309,10 +317,18 @@ to = "pub.value"
     s.step(10).unwrap();
     assert_eq!(s.input("led", "in"), Some(1.0));
     assert!(!on(&s, "held", "out"), "an input high at start is no pulse");
+    assert!(on(&s, "btn", "out"));
     s.set_output("sw", "out", 0.0);
     s.step(10).unwrap();
+    assert!(!on(&s, "btn", "out"));
+    assert!(s.set_output("btn", "out", 1.0));
+    s.step(10).unwrap();
+    assert!(on(&s, "btn", "out"), "steady low must allow a press");
     s.set_output("sw", "out", 1.0);
     s.step(10).unwrap();
+    assert!(s.set_output("btn", "out", 0.0));
+    s.step(10).unwrap();
+    assert!(!on(&s, "btn", "out"), "steady high must allow release");
     assert!(on(&s, "held", "out"), "a rising edge flips the switch");
     s.step(10).unwrap();
     assert!(on(&s, "held", "out"), "a level does not flip it again");

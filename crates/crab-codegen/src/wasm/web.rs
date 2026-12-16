@@ -628,7 +628,8 @@ impl Emitter<'_, '_> {
                 if kind == "web_switch" && inst.outputs.contains_key("out") {
                     self.web_toggle(inst, idx);
                 } else {
-                    self.web_hold(inst, idx, false);
+                    // A steady input must not overwrite a press or release before op 21.
+                    self.web_hold(inst, idx, kind == "web_button");
                 }
                 self.net_call4(21, [A::C(idx), A::C(0), A::C(0), A::C(0)]);
                 self.op(I::F32ReinterpretI32);

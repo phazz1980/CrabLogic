@@ -120,7 +120,15 @@ function CentreArea({
     const hasRows = report != null && report.errors.length + report.warnings.length > 0;
     return (
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {debugFocus && (
+          <div role="status" className="flex shrink-0 items-center gap-2 bg-amber-300 px-3 py-1.5 text-xs text-amber-950">
+            <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-amber-950" />
+            <strong className="shrink-0 uppercase tracking-wide">Режим отладки</strong>
+            <span className="truncate">Схема заблокирована для редактирования</span>
+          </div>
+        )}
         <LogicCanvas
+          debugOn={debugFocus}
           revision={revision}
           onReload={onReload}
           onOpenProperties={onOpenProperties}
@@ -243,6 +251,15 @@ export default function App() {
   /** The debug link: its summary (null when never connected); its ports go to simStore like the simulation. */
   const [debugInfo, setDebugInfo] = useState<DebugInfo | null>(null);
   const debugOn = debugInfo?.connected ?? false;
+  useEffect(() => {
+    if (debugOn) return;
+    setMessage((current) =>
+      current?.kind === "info" && current.text === DEBUG_LOCK_NOTICE ? null : current,
+    );
+    setLogEntries((entries) =>
+      entries.filter((entry) => entry.level !== "info" || entry.text !== DEBUG_LOCK_NOTICE),
+    );
+  }, [debugOn]);
   /** The link is on, read by callbacks without re-creating them on every change. */
   const debugOnRef = useRef(false);
   /** Set while the link is being opened. */
@@ -354,8 +371,12 @@ export default function App() {
         if (simUnsub.current) await stopSim();
         const frame = await api.debugConnect(link);
         if (frame.stale) {
-          // The board runs other modules than the schema: upload them with debugging (it connects after).
-          showInfo("На плате другая версия проекта — заливаю модули…");
+          await stopDebug();
+          if (!window.confirm("Схема в редакторе отличается от программы на плате.\n\nЗагрузить текущую схему на плату и включить отладку?")) {
+            showInfo("Загрузка отменена. Программа на плате не изменена.");
+            return;
+          }
+          showInfo("Загружаю схему для отладки…");
           await api.upload(link, true);
         } else {
           applyDebugFrame(frame);
@@ -367,7 +388,7 @@ export default function App() {
         setDebugConnecting(false);
       }
     },
-    [applyDebugFrame, showError, showInfo, stopSim],
+    [applyDebugFrame, showError, showInfo, stopDebug, stopSim],
   );
 
   const toggleDebug = useCallback(
@@ -1019,7 +1040,6 @@ export default function App() {
         </DebugReadPanel>
       </div>
 
-      <DebugReadPanel active={debugOn}>
       <BottomPanel
         log={logEntries}
         onClearLog={clearLog}
@@ -1027,7 +1047,6 @@ export default function App() {
         busy={busy}
         debugOn={debugOn}
       />
-      </DebugReadPanel>
 
       <DebugMuted active={debugOn}>
       {debugOn && valuesOpen && (
@@ -1044,10 +1063,10 @@ export default function App() {
         <DiagnosticsWindow diag={debugDiag} onClose={() => setDiagOpen(false)} onError={showError} />
       )}
 
+      </DebugMuted>
       <StatusBar status={status} message={message} job={job} boardAddress={debugInfo?.address ?? null} onBoardAddress={(ip) => api.openBoardPage(ip).catch(showError)} />
 
       {toast && <Toast text={toast.text} onClose={closeToast} />}
-      </DebugMuted>
 
       {!debugOn && propertiesBlock && (
         <BlockDialog

@@ -770,7 +770,7 @@ impl Simulation {
                 node.params[p] = node.inputs[input];
             }
             // A linked input flips a web switch on its rising edge (`web_toggle` on the
-            // board). A slider or number input takes the input only when it changes, so a
+            // board). A button, slider or number input takes the input only when it changes, so a
             // value set on the page stays until then (as `web_hold`).
             if is_held_control(node) {
                 let v = node.inputs[0];
@@ -1305,10 +1305,10 @@ impl Simulation {
     }
 }
 
-/// A web switch, slider or number input whose input `in` is linked: the schema holds it.
+/// A web control with a linked input that reacts to changes.
 fn is_held_control(node: &Node) -> bool {
     matches!(
         node.def.info.kind.as_str(),
-        "web_switch" | "web_slider" | "web_input"
+        "web_button" | "web_switch" | "web_slider" | "web_input"
     ) && matches!(node.sources.first(), Some(Source::Link { .. }))
 }

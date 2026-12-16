@@ -11,6 +11,15 @@ import { mockBench } from "@crab/shared/logic/mock";
 // Apply the saved theme before the first render so the page does not flash.
 applyTheme(loadThemeChoice());
 
+// Keep native text editing and let the editor's own context menus handle right clicks.
+if (isTauri()) {
+  document.addEventListener("contextmenu", (event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea"))) return;
+    event.preventDefault();
+  });
+}
+
 // Browser benchmark: ?bench=N (1..2000) shows a large synthetic diagram in the mock.
 if (!isTauri()) {
   const bench = Number(new URLSearchParams(window.location.search).get("bench"));
