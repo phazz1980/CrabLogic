@@ -8,6 +8,8 @@ build = "build.rs"
 [features]
 # Release build (`cargo build --release -p crab-tauri --features custom-protocol`): the window loads the UI embedded from `ui/dist`, not `devUrl`.
 custom-protocol = ["tauri/custom-protocol"]
+# Separate launcher lets Windows keep the previous dev window open.
+live-dev = []
 
 [lib]
 name = "crab_tauri_lib"
@@ -16,6 +18,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [[bin]]
 name = "crablogic-tauri"
 path = "src/main.rs"
+
+[[bin]]
+name = "crablogic-tauri-dev"
+path = "src/main.rs"
+required-features = ["live-dev"]
 
 [dependencies]
 tauri = { version = "2", features = [] }

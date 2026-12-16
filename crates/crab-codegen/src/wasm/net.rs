@@ -75,9 +75,10 @@ impl Emitter<'_, '_> {
             "ethernet" => self.ethernet_block(inst)?,
             "ntp" => self.ntp_block(inst)?,
             "zigbee_join" | "zigbee_on_off" => {
-                if crab_core::pins::Chip::of_board(&self.program.project.config.board)
-                    != Some(crab_core::pins::Chip::Esp32C6)
-                {
+                if !self.program.project.zigbee_enabled() {
+                    return Ok(true);
+                }
+                if !self.program.project.has_zigbee_controller() {
                     return Err(self.unsupported(inst, "Zigbee requires ESP32-C6"));
                 }
                 if inst.block.kind == "zigbee_on_off"

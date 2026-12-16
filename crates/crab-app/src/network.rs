@@ -17,8 +17,19 @@ pub struct NetworkTree {
     /// Wi-Fi and Ethernet; the web interface and MQTT only once one of them is on.
     pub services: Vec<ServiceItem>,
     pub topics: Vec<TopicItem>,
+    pub modbus_enabled: bool,
+    /// Only exposed for projects targeting ESP32-C6.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zigbee: Option<ZigbeeTree>,
     /// Pages of the web interface with their widgets; empty while it is off.
     pub pages: Vec<PageItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ZigbeeTree {
+    pub enabled: bool,
+    pub join: Vec<crate::buses::BlockRow>,
+    pub on_off: Vec<crate::buses::BlockRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -184,6 +195,31 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
     NetworkTree {
         services,
         topics,
+        modbus_enabled: p.config.run.modbus_enabled.unwrap_or_else(|| {
+            logic.blocks.iter().any(|b| {
+                matches!(
+                    b.kind.as_str(),
+                    "modbus_rtu_master"
+                        | "modbus_rtu_slave"
+                        | "modbus_tcp_master"
+                        | "modbus_tcp_slave"
+                )
+            })
+        }),
+        zigbee: p.has_zigbee_controller().then(|| {
+            let blocks = |kind: &str| logic.blocks.iter().filter(|b| b.kind == kind)
+                .map(|b| crate::buses::BlockRow {
+                    id: b.id.clone(),
+                    caption: b.id.clone(),
+                    ty: String::new(),
+                    placed: placed(&b.id),
+                }).collect();
+            ZigbeeTree {
+                enabled: p.zigbee_enabled(),
+                join: blocks("zigbee_join"),
+                on_off: blocks("zigbee_on_off"),
+            }
+        }),
         pages,
     }
 }
@@ -199,6 +235,20 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &ServiceEdit) -> Result<(), S
     };
     match edit {
         ServiceEdit::Toggle { kind, on } => {
+            if kind == "zigbee" {
+                if !p.has_zigbee_controller() {
+                    return Err("Zigbee доступен только для ESP32-C6".into());
+                }
+                if *on && !p.logic.blocks.iter().any(|b| b.kind == "zigbee_join") {
+                    hidden(p, "zigbee_join")?;
+                }
+                p.config.run.zigbee_enabled = Some(*on);
+                return Ok(());
+            }
+            if kind == "modbus" {
+                p.config.run.modbus_enabled = Some(*on);
+                return Ok(());
+            }
             let known = NETWORKS.iter().any(|(k, _)| k == kind) || kind == WEB_UI || kind == MQTT;
             if !known {
                 return Err(format!("«{kind}» — не сетевой сервис"));

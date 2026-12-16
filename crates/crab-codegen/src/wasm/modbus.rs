@@ -144,6 +144,10 @@ impl<'a, 'p> Emitter<'a, 'p> {
             | "modbus_tag" => {}
             _ => return Ok(false),
         }
+        if self.program.project.config.run.modbus_enabled == Some(false) {
+            // No runtime settings, listeners, polling or register I/O for this project.
+            return Ok(true);
+        }
         self.extras.insert("modbus");
         let out_index = |name: &str| {
             inst.lib

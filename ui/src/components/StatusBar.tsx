@@ -10,7 +10,7 @@ export interface StatusMessage {
 export interface StatusBarProps {
   status: Status | null;
   message: StatusMessage | null;
-  /** The last job (upload or flash): a spinner while it runs, its result at the end. */
+  /** The last job (upload or flash): shown only while running; results are logged. */
   job: JobEvent | null;
   /** Network address of the connected board; shown as a link to its web page. */
   boardAddress?: string | null;
@@ -50,17 +50,12 @@ export function StatusBar({ status, message, job, boardAddress, onBoardAddress }
           </button>
         </>
       )}
-      {job && (
+      {job?.state === "running" && (
         <span
-          className={cn(
-            "flex min-w-0 max-w-[30%] shrink-0 items-center gap-1.5 truncate",
-            job.state === "error" && "text-destructive",
-            job.state === "ok" && "text-primary",
-            job.state === "running" && "text-muted-foreground",
-          )}
+          className="flex min-w-0 max-w-[30%] shrink-0 items-center gap-1.5 truncate text-muted-foreground"
           title={job.text}
         >
-          {job.state === "running" && <LoaderCircle className="size-3 shrink-0 animate-spin" aria-hidden="true" />}
+          <LoaderCircle className="size-3 shrink-0 animate-spin" aria-hidden="true" />
           <span className="truncate">{job.text}</span>
         </span>
       )}

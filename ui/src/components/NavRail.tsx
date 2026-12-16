@@ -33,7 +33,7 @@ export function NavRail({ mode, onModeChange, webEnabled = false }: NavRailProps
         >
           <span
             className={cn(
-              "flex h-8 w-14 items-center justify-center rounded-full transition-colors",
+              "flex h-8 w-14 items-center justify-center rounded-[4px] transition-colors",
               selected ? "bg-secondary text-secondary-foreground" : "text-muted-foreground hover:bg-accent/60",
             )}
           >
@@ -60,7 +60,7 @@ export function NavRail({ mode, onModeChange, webEnabled = false }: NavRailProps
             disabled
             className="flex flex-col items-center gap-1 text-muted-foreground opacity-40"
           >
-            <span className="flex h-8 w-14 items-center justify-center rounded-full">
+            <span className="flex h-8 w-14 items-center justify-center rounded-[4px]">
               <CircleHelp className="size-5" />
             </span>
             <span className="text-[11px] leading-none">Справка</span>

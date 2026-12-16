@@ -152,6 +152,8 @@ pub enum UartAccess {
     /// Sets the port up instead of `[[uart]]`: its parameters `speed`, `format`,
     /// `rx`, `tx`, `de`, `rx_buffer` are the UART settings. Not an owner of the port.
     Config,
+    /// Changes the port during operation; shares it with readers and senders, not another controller.
+    Control,
 }
 
 /// A block on a UART, in schema order.
@@ -384,6 +386,11 @@ pub(crate) fn check_uarts(
         let id = b.block.as_str();
         let name = port_name(b.number);
         // USB needs no settings; while debugging, readers get the console input.
+        if b.access == UartAccess::Control && !(1..=2).contains(&b.number) {
+            report.push(DiagKind::Uart, Severity::Error, Some(id), None,
+                format!("Блок <{id}>: управление доступно только для UART1 и UART2"));
+            continue;
+        }
         if b.number == USB && b.access == UartAccess::Exclusive {
             report.push(
                 DiagKind::Uart,
@@ -422,14 +429,27 @@ pub(crate) fn check_uarts(
         if b.access == UartAccess::Config {
             continue;
         }
+        if b.access == UartAccess::Control && blocks.iter().any(|o| {
+            o.number == b.number && o.access == UartAccess::Config
+        }) {
+            report.push(DiagKind::Uart, Severity::Error, Some(id), None,
+                format!("Блок <{id}>: перенеси начальные настройки {name} из старого блока в дерево проекта"));
+            continue;
+        }
         let clash = blocks[..i].iter().find(|o| {
             o.number == b.number
                 && o.access != UartAccess::Config
                 && (o.access == UartAccess::Exclusive
                     || b.access == UartAccess::Exclusive
-                    || (o.access == UartAccess::Read && b.access == UartAccess::Read))
+                    || (o.access == UartAccess::Read && b.access == UartAccess::Read)
+                    || (o.access == UartAccess::Control && b.access == UartAccess::Control))
         });
         if let Some(other) = clash {
+            if b.access == UartAccess::Control && other.access == UartAccess::Control {
+                report.push(DiagKind::Uart, Severity::Error, Some(id), None,
+                    format!("Блок <{id}>: {name} уже управляется блоком <{}>", other.block));
+                continue;
+            }
             let why = if b.access == UartAccess::Read && other.access == UartAccess::Read {
                 "читать один UART может только один блок"
             } else {

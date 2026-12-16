@@ -7,8 +7,7 @@ import {
   type Edge,
   type EdgeProps,
 } from "@xyflow/react";
-import { simEdgeLook } from "@crab/shared/logic/simFormat";
-import { useSimHz, useSimValue } from "@/logic/simStore";
+import { WirePulses } from "@/logic/WirePulses";
 import { EDGE_RADIUS, EDGE_STUB, GRID, wireShape, type LaidWire } from "@/logic/wireShape";
 
 /** Saves a dragged segment of a link: `x` the vertical one, `y` the horizontal one (`null`: automatic path). */
@@ -25,6 +24,8 @@ export interface SimEdgeData extends Record<string, unknown> {
   laid?: LaidWire;
   /** The source output, `"block.port"`: its simulation value sets the look of the link. */
   source: string;
+  pulseOffset?: number;
+  pulseSpeed?: number;
 }
 
 export type SimFlowEdge = Edge<SimEdgeData, "sim">;
@@ -32,9 +33,8 @@ export type SimFlowEdge = Edge<SimEdgeData, "sim">;
 const snap = (v: number) => Math.round(v / GRID) * GRID;
 
 /**
- * A link of the logic: a smooth-step path whose width follows the simulation value of its source.
- * The link reads the value from the frame store itself, so a frame redraws only the links whose
- * bool flipped; rewriting the edge array on every frame made React Flow redo all links and stutter.
+ * A link of the logic: a steady smooth-step path with a separate pulse overlay.
+ * Signal samples update only the overlay; the edge array and hit path stay stable.
  * Two handles move the segments by hand: the vertical one (forward links) and the horizontal one.
  */
 export function SimEdge({
@@ -88,9 +88,6 @@ export function SimEdge({
       centerX: shape.centerX,
       centerY: shape.centerY,
     })[0];
-  const value = useSimValue(data?.source ?? "");
-  const hz = useSimHz(data?.source ?? "");
-  const look = simEdgeLook(value === undefined ? undefined : { value, hz });
   const flow = (e: React.PointerEvent<HTMLDivElement>) =>
     screenToFlowPosition({ x: e.clientX, y: e.clientY });
   const startDragX = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -139,10 +136,17 @@ export function SimEdge({
         path={path}
         markerEnd={markerEnd}
         interactionWidth={interactionWidth}
-        // A fast bool runs as a moving dash: at ~30 frames a second its flips would look like stutter.
-        className={look.flow ? "sim-edge-flow" : undefined}
-        style={{ ...style, strokeWidth: look.width, opacity: look.opacity }}
+        style={style}
       />
+      {data?.source && (
+        <WirePulses
+          source={data.source}
+          path={path}
+          color={String(style?.stroke ?? "currentColor")}
+          offset={shape.junction ? data.pulseOffset : 0}
+          speed={data.pulseSpeed}
+        />
+      )}
       {shape.junction && (
         <circle cx={shape.junction.x} cy={shape.junction.y} r={3} fill={String(style?.stroke ?? "currentColor")} />
       )}

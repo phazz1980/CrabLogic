@@ -85,7 +85,8 @@ fn zigbee_blocks_build_for_c6_and_require_explicit_master_capability() {
     let b = &lib.get("zigbee_join").unwrap().def;
     let dir = crab_codegen::block_check::one_block_project(&root, b).unwrap();
     let mut project = Project::load(&dir).unwrap();
-    let block: crab_core::Block = toml::from_str("id = \"onoff\"\ntype = \"zigbee_on_off\"").unwrap();
+    let block: crab_core::Block =
+        toml::from_str("id = \"onoff\"\ntype = \"zigbee_on_off\"").unwrap();
     project.logic.blocks.push(block);
     assert!(modules(&project, &lib).is_err());
     project.config.board.fqbn = "esp32:esp32:esp32c6".into();
@@ -378,10 +379,23 @@ to = "panel_temp.in_f"
 from = "panel_relay.out_b"
 to = "relay.in_b"
 "#;
-    let project = Project::from_sources("modbus", MODBUS_BOARD, logic, "").unwrap();
-    if let Err(e) = modules(&project, &lib) {
-        panic!("{e}");
-    }
+    let mut project = Project::from_sources("modbus", MODBUS_BOARD, logic, "").unwrap();
+    assert_eq!(
+        project.config.run.modbus_enabled, None,
+        "older projects keep their behavior"
+    );
+    let uses_modbus = |project: &Project| {
+        let project = crab_codegen::prepare(project, &lib);
+        let program = Program::build(&project, &lib).unwrap();
+        program.sheets().into_iter().any(|sheet| {
+            let module = program.wasm_module(sheet).unwrap();
+            module.needs.iter().any(|need| need == "modbus")
+                || module.wasm.windows(7).any(|word| word == b"\x06modbus")
+        })
+    };
+    assert!(uses_modbus(&project));
+    project.config.run.modbus_enabled = Some(false);
+    assert!(!uses_modbus(&project));
 }
 
 #[test]

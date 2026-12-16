@@ -110,6 +110,13 @@ textarea {
   user-select: text;
 }
 
+/* Match the compact editor controls without affecting switches, sliders or color wells. */
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="hidden"], [type="button"], [type="reset"], [type="submit"], [type="image"]),
+select,
+textarea {
+  border-radius: 4px;
+}
+
 /* Messages, toasts, status line, logs and check results can be selected and copied with Ctrl+C. */
 [role="alert"],
 [role="status"],
@@ -140,21 +147,9 @@ textarea {
   background: transparent;
 }
 
-/* A fast-flipping bool link of the simulation: a dash running from the source to the target. */
-.react-flow__edge-path.sim-edge-flow {
-  stroke-dasharray: 6 4;
-  animation: sim-edge-flow 0.6s linear infinite;
-}
-
-@keyframes sim-edge-flow {
-  to {
-    stroke-dashoffset: -10;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .react-flow__edge-path.sim-edge-flow {
-    animation: none;
+  .crab-wire-pulses {
+    display: none;
   }
 }
 

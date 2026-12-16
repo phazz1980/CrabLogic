@@ -38,7 +38,7 @@ export function TabsList({ className, ...props }: React.HTMLAttributes<HTMLDivEl
   return (
     <div
       role="tablist"
-      className={cn("inline-flex items-center gap-1 rounded-lg bg-muted p-1", className)}
+      className={cn("inline-flex items-center gap-1 rounded-[4px] bg-muted p-1", className)}
       {...props}
     />
   );
@@ -58,7 +58,7 @@ export function TabsTrigger({ value, className, ...props }: TabsTriggerProps) {
       aria-selected={selected}
       onClick={() => ctx.setValue(value)}
       className={cn(
-        "inline-flex h-8 items-center justify-center rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "inline-flex h-8 items-center justify-center rounded-[4px] px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
         selected
           ? "bg-card text-card-foreground shadow-sm"
           : "text-muted-foreground hover:text-foreground",

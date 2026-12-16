@@ -20,7 +20,7 @@ import type {
   ViewPort,
   ViewShape,
 } from "../api";
-import { VARIABLE_TYPES, variablePortTy } from "./tags";
+import { isVariableName, VARIABLE_TYPES, variablePortTy } from "./tags";
 
 /** Named sheets of the pump example; `sheets` of the state change with `sheet_edit`. */
 const SHEETS: MockSheet[] = [
@@ -113,6 +113,16 @@ const nums = (...names: string[]): PortDef[] => names.map((name) => ({ name, ty:
 
 /** Library of the mock: common kinds of `library/`. */
 const KINDS: Record<string, KindDef> = {
+  uart_control: {
+    name: "Управление UART",
+    description: "Управление параметрами включённого UART.",
+    group: "UART",
+    symbol: "UART CTRL",
+    shape: "box",
+    inputs: [...nums("new_speed"), { name: "new_format", ty: "string" }, ...bools("apply")],
+    outputs: [...nums("baud"), ...bools("ok")],
+    params: [param("port", "Порт", "int", 1)],
+  },
   and: {
     name: "И",
     group: "Базовые элементы",
@@ -338,7 +348,7 @@ const KINDS: Record<string, KindDef> = {
 };
 
 /** Kinds in the order of the library. */
-const LIBRARY_ORDER = Object.keys(KINDS);
+const LIBRARY_ORDER = Object.keys(KINDS).filter((kind) => kind !== "uart_control");
 
 /**
  * Tag kinds: a block with a physical pin. `short` is the tree's kind label, `ty` the type of
@@ -403,7 +413,7 @@ interface MockState {
   topics: { kind: "mqtt_publish" | "mqtt_subscribe"; id: string }[];
   /** Switched-on UARTs and the blocks added from the tree (kind and id), without real blocks. */
   uarts: UartConfig[];
-  waiting: { kind: string; id: string }[];
+  waiting: { kind: string; id: string; port?: number }[];
 }
 
 /** Default values of the parameters of a kind, with some overrides. */
@@ -808,7 +818,12 @@ export function mockLibrary(): LibraryItem[] {
  * The project tree of the mock: tags with `placed` and their main-port type, variables with
  * `used`, `init` and `retain`.
  */
-/** UART, Modbus, radio and displays of the mock project: rows only, no real blocks. */
+function freeReadPorts(s: MockState): number[] {
+  return [...s.uarts.map((u) => u.number).filter((port) => port === 1 || port === 2).sort(), -1]
+    .filter((port) => !s.waiting.some((w) => w.kind === "uart_read" && (w.port ?? -1) === port));
+}
+
+/** UART, Modbus, radio and displays of the mock project. */
 function mockBuses(s: MockState): Pick<Tree, "uart" | "modbus" | "radio" | "displays"> {
   const rows = (kind: string) =>
     s.waiting.filter((w) => w.kind === kind).map((w) => ({ id: w.id, caption: w.id, ty: "", placed: false }));
@@ -824,13 +839,16 @@ function mockBuses(s: MockState): Pick<Tree, "uart" | "modbus" | "radio" | "disp
       ports: [1, 2].map((number) => ({
         number,
         config: s.uarts.find((u) => u.number === number) ?? null,
+        pullable: s.uarts.some((u) => u.number === number),
+        control: s.blocks.find((b) => b.kind === "uart_control" && b.params.port === number)?.id ?? null,
         block: null,
         users: [],
         missing: false,
       })),
       reads: rows("uart_read"),
       sends: rows("uart_send"),
-      can_add_read: rows("uart_read").length === 0,
+      can_add_read: freeReadPorts(s).length > 0,
+      read_ports: freeReadPorts(s),
     },
     modbus: [
       group("modbus_rtu_master", "+ RTU Master"),
@@ -855,6 +873,7 @@ function mockNetwork(s: MockState): Tree["network"] {
   ];
   if (has("wifi") || has("ethernet")) kinds.push(["web_ui", "Веб-интерфейс"], ["mqtt", "MQTT"]);
   return {
+    modbus_enabled: s.services.find((x) => x.kind === "modbus")?.on ?? s.waiting.some((x) => /modbus_(rtu|tcp)_/.test(x.kind)),
     services: kinds.map(([kind, title]) => {
       const service = s.services.find((x) => x.kind === kind);
       return {
@@ -969,10 +988,10 @@ function paramStore(s: MockState, id: string): { kind: string; values: Record<st
   throw new Error(`Блок «${id}» не найден`);
 }
 
-/** Checks the name of a variable: letters, digits and `_`, not starting with a digit. */
+/** Checks a variable name using the same rule as the editor. */
 function checkVarName(name: string): void {
-  if (!/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name)) {
-    throw new Error("Имя переменной: буквы, цифры и _, не с цифры");
+  if (!isVariableName(name)) {
+    throw new Error("Имя переменной не должно быть пустым, с пробелами по краям или с управляющими символами");
   }
 }
 
@@ -1204,6 +1223,23 @@ export function mockCommand(name: string, args: unknown): { result: unknown; cha
               rx_buffer: 256,
             });
           }
+        } else if (action === "uart_read_add") {
+          const port = num(a, "port");
+          if (!freeReadPorts(s).includes(port)) throw new Error("Порт для чтения недоступен или уже занят");
+          const id = "uart_read_" + (port === -1 ? "usb" : port);
+          s.waiting.push({ kind: "uart_read", id, port });
+        } else if (action === "uart_place") {
+          const number = num(a, "number");
+          if ((number !== 1 && number !== 2) || !s.uarts.some((u) => u.number === number)) {
+            throw new Error("Порт UART не включён");
+          }
+          const pos = { sheet: num(a, "sheet"), x: num(a, "x"), y: num(a, "y") };
+          const existing = s.blocks.find((b) => b.kind === "uart_control" && b.params.port === number);
+          if (existing) Object.assign(existing, pos);
+          else s.blocks.push({
+            id: freeId(s, "uart_control"), kind: "uart_control", ...pos,
+            params: paramDefaults("uart_control", { port: number }), constants: {}, note: null,
+          });
         } else if (action === "uart_set") {
           const config = a.config as UartConfig;
           s.uarts = s.uarts.map((u) => (u.number === config.number ? config : u));
@@ -1228,7 +1264,10 @@ export function mockCommand(name: string, args: unknown): { result: unknown; cha
         }
         const on = a.on === true;
         const service = s.services.find((x) => x.kind === kind);
-        if (kind === "web_ui" && service) service.on = on;
+        if (kind === "modbus") {
+          if (service) service.on = on;
+          else s.services.push({ kind, on });
+        } else if (kind === "web_ui" && service) service.on = on;
         else if (on && !service) s.services.push({ kind, on: true });
         else if (!on) s.services = s.services.filter((x) => x.kind !== kind);
         return null;

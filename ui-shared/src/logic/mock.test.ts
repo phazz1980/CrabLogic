@@ -13,6 +13,12 @@ import {
 describe("mock logic", () => {
   beforeEach(() => resetMockLogic());
 
+  it("creates and renames variables whose names start with a digit", () => {
+    expect(mockCommand("set_variable", { name: "4ор", type: "int", init: 0 }).changed).toBe(true);
+    expect(mockCommand("set_variable", { name: "4ор", rename_to: "5 насос", type: "int", init: 0 }).changed).toBe(true);
+    expect(() => mockCommand("set_variable", { name: "7\u0000x", type: "int" })).toThrow();
+  });
+
   it("shows the pump example: five blocks on sheet 1 and four links", () => {
     const view = mockLogicView();
     expect(view.blocks.filter((b) => b.sheet === 1).map((b) => b.id)).toEqual(["sensor", "pressure", "low", "delay", "pump"]);

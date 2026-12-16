@@ -33,6 +33,7 @@ export interface AutoHidePanelProps {
   openRequest?: number;
   /** A column before the content (the view switcher), `LEAD_WIDTH` wide; it hides with the panel. */
   lead?: ReactNode;
+  headerActions?: ReactNode;
   children: ReactNode;
 }
 
@@ -52,6 +53,7 @@ export function AutoHidePanel({
   onPinnedChange,
   openRequest = 0,
   lead,
+  headerActions,
   children,
 }: AutoHidePanelProps) {
   const full = width + (lead ? LEAD_WIDTH : 0);
@@ -177,6 +179,7 @@ export function AutoHidePanel({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex items-center gap-2 border-b border-border px-3 py-2">
             <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+            {headerActions}
             {pinButton}
           </div>
           {children}

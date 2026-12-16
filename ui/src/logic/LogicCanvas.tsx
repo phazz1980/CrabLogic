@@ -50,11 +50,12 @@ import {
 import { neighbour, nextSheet, sheetHasContent, sheetNumbers, swapExtra } from "@crab/shared/logic/sheets";
 import { SHEET_TAB_ATTR, SheetTabs } from "@/logic/SheetTabs";
 import { SimBar } from "@/logic/SimBar";
+import { wireRouteTiming } from "@/logic/wirePulse";
 import { SimEdge, WireBendContext } from "@/logic/SimEdge";
 import { groupSimPorts, sameSimPorts } from "@crab/shared/logic/simFormat";
 import { linkedTextInputs } from "@/logic/liveText";
 import { simFrame, useSimFrame } from "@/logic/simStore";
-import { findFocusBlock, STRUCT_DRAG_TYPE, TAG_DRAG_TYPE, VAR_DRAG_TYPE, type FocusRequest } from "@crab/shared/logic/tags";
+import { findFocusBlock, STRUCT_DRAG_TYPE, TAG_DRAG_TYPE, UART_DRAG_TYPE, VAR_DRAG_TYPE, type FocusRequest } from "@crab/shared/logic/tags";
 
 const nodeTypes = { block: BlockNode };
 /** Links are smooth steps whose width follows the simulation value of their source (SimEdge). */
@@ -64,7 +65,7 @@ const edgeTypes = { sim: SimEdge };
 const TAB_HOLD_MS = 500;
 
 /** Drag types the canvas accepts: a library block, a tag or a variable of the tree. */
-const DROP_TYPES = [LIBRARY_DRAG_TYPE, TAG_DRAG_TYPE, VAR_DRAG_TYPE, STRUCT_DRAG_TYPE];
+const DROP_TYPES = [LIBRARY_DRAG_TYPE, TAG_DRAG_TYPE, VAR_DRAG_TYPE, STRUCT_DRAG_TYPE, UART_DRAG_TYPE];
 
 function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
@@ -121,10 +122,17 @@ function buildEdges(view: LogicView, sheet: number, selected: Set<string>): Edge
   const edges: Edge[] = [];
   // A signal with a hand-set segment keeps the plain paths: its routed branches hang on one trunk.
   const byHand = new Set(view.links.filter((l) => l.bend != null || l.bend_y != null).map((l) => l.from));
+  const pulseOffsets = new Map<string, { offset: number; speed: number }>();
   const laid = new Map(
     (view.routes ?? [])
       .filter((r) => r.sheet === sheet && !byHand.has(r.from))
-      .flatMap((r) => r.branches.map((b, i) => [b.to, { points: b.points, fromSource: i === 0 }] as const)),
+      .flatMap((r) => {
+        const timing = wireRouteTiming(r.branches);
+        return r.branches.map((b, i) => {
+          pulseOffsets.set(b.to, { offset: timing.offsets.get(b.to) ?? 0, speed: timing.speed });
+          return [b.to, { points: b.points, fromSource: i === 0 }] as const;
+        });
+      }),
   );
   for (const link of view.links) {
     const [fromBlock, fromPort] = splitRef(link.from);
@@ -138,7 +146,14 @@ function buildEdges(view: LogicView, sheet: number, selected: Set<string>): Edge
       target: toBlock,
       targetHandle: inHandle(toPort),
       type: "sim",
-      data: { source: link.from, bend: link.bend, bendY: link.bend_y, laid: laid.get(link.to) },
+      data: {
+        source: link.from,
+        bend: link.bend,
+        bendY: link.bend_y,
+        laid: laid.get(link.to),
+        pulseOffset: pulseOffsets.get(link.to)?.offset,
+        pulseSpeed: pulseOffsets.get(link.to)?.speed,
+      },
       selected: selected.has(link.to),
       style: { stroke: linkColor(link.ty), strokeWidth: 1.5 },
     } as Edge);
@@ -720,12 +735,19 @@ function CanvasInner({
     const tag = e.dataTransfer.getData(TAG_DRAG_TYPE);
     const variable = e.dataTransfer.getData(VAR_DRAG_TYPE);
     const structure = e.dataTransfer.getData(STRUCT_DRAG_TYPE);
-    if (!kind && !tag && !variable && !structure) return;
+    const uart = e.dataTransfer.getData(UART_DRAG_TYPE);
+    if (!kind && !tag && !variable && !structure && !uart) return;
     e.preventDefault();
     const p = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
     const x = snapToGrid(p.x);
     const y = snapToGrid(p.y);
-    if (structure) {
+    if (uart) {
+      if (uart !== "1" && uart !== "2") return;
+      void api
+        .busEdit({ action: "uart_place", number: Number(uart), sheet, x, y })
+        .catch((err: unknown) => setToast(errorText(err)))
+        .finally(() => void onReload());
+    } else if (structure) {
       // A structure dropped from the tree: its «Структура: чтение» block, as in egui.
       void api
         .dataEdit({ action: "add_struct_block", kind: "struct_unpack", name: structure, sheet, x, y })

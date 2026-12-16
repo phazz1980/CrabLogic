@@ -130,7 +130,7 @@ pub fn family_of(kind: &str) -> Family {
         "digital_out" | "pwm_out" | "analog_out" => Family::GpioOut,
         "analog_in" => Family::Adc,
         "pcf8574_in" | "pcf8574_out" => Family::I2c,
-        "uart_read" | "uart_send" | "uart_config" => Family::Uart,
+        "uart_read" | "uart_send" | "uart_config" | "uart_control" => Family::Uart,
         "flash_store" => Family::Retain,
         "modbus_tag" | "modbus_device" | "modbus_rtu_master" | "modbus_rtu_slave"
         | "modbus_tcp_master" | "modbus_tcp_slave" | "mqtt" | "mqtt_publish" | "mqtt_subscribe"

@@ -42,7 +42,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
     /// over (see `uart` in `master.ino`).
     pub(super) fn uart_block(&mut self, inst: &Instance) -> Result<bool, WasmError> {
         let kind = inst.block.kind.as_str();
-        if !matches!(kind, "uart_read" | "uart_send" | "uart_config") {
+        if !matches!(kind, "uart_read" | "uart_send" | "uart_config" | "uart_control") {
             return Ok(false);
         }
         let Some((u, _)) = crate::program::uart_of(self.program, inst) else {
@@ -52,7 +52,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         // and reading on USB takes what the editor typed in the debug console (`tin`); configuring
         // them stays with the master. UART0 of a board that has it free is read as UART1/2 are.
         let console = (u.number == 0 && kind == "uart_send")
-            || (u.number == crab_core::uart::USB && kind != "uart_config");
+            || (u.number == crab_core::uart::USB && matches!(kind, "uart_read" | "uart_send"));
         if !console && !(1..=2).contains(&u.number) {
             return Err(self.unsupported(
                 inst,
@@ -108,7 +108,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
                     self.set_out(inst, out_index("available"), Ty::I);
                 }
             }
-            "uart_config" => {
+            "uart_config" | "uart_control" => {
                 let format_used = inst.inputs.get("new_format").is_some_and(
                     |i| !matches!(&i.source, Source::Default(ParamValue::Text(t)) if t.is_empty()),
                 );
@@ -143,10 +143,23 @@ impl<'a, 'p> Emitter<'a, 'p> {
                     self.op(I::I32Eqz);
                     self.op(I::I32And);
                     self.op(I::If(BlockType::Empty));
-                    // A new frame format first (the port restarts at its present speed), then the speed.
+                    // Validate the input rate before asking the master to change either setting.
                     let ok = self.tmp_i();
-                    self.c_i(1);
+                    let rate = self.tmp_i();
+                    self.input_as(inst, speed, Ty::I);
+                    self.op(I::LocalTee(rate));
+                    self.op(I::I32Eqz);
+                    self.op(I::LocalGet(rate));
+                    self.c_i(300);
+                    self.op(I::I32GeS);
+                    self.op(I::LocalGet(rate));
+                    self.c_i(5_000_000);
+                    self.op(I::I32LeS);
+                    self.op(I::I32And);
+                    self.op(I::I32Or);
                     self.op(I::LocalSet(ok));
+                    self.op(I::LocalGet(ok));
+                    self.op(I::If(BlockType::Empty));
                     if let Some(f) = format {
                         self.push_arg(f.len());
                         self.op(I::I32Eqz);
@@ -164,8 +177,21 @@ impl<'a, 'p> Emitter<'a, 'p> {
                         );
                         self.op(I::LocalSet(ok));
                     }
-                    self.uart_call(5, port, |e| e.input_as(inst, speed, Ty::I), 0);
+                    // Invalid format does not change the speed; rate 0 leaves it alone.
+                    self.op(I::LocalGet(ok));
+                    self.op(I::LocalGet(rate));
+                    self.c_i(0);
+                    self.op(I::I32Ne);
+                    self.op(I::I32And);
+                    self.op(I::If(BlockType::Empty));
+                    self.uart_call(5, port, |e| e.op(I::LocalGet(rate)), 0);
                     self.op(I::Drop);
+                    self.uart_call(4, port, |e| e.c_i(0), 0);
+                    self.op(I::LocalGet(rate));
+                    self.op(I::I32Eq);
+                    self.op(I::LocalSet(ok));
+                    self.op(I::End);
+                    self.op(I::End);
                     if inst.outputs.contains_key("ok") {
                         self.op(I::LocalGet(ok));
                         self.set_out(inst, out_index("ok"), Ty::I);

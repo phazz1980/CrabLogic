@@ -1,0 +1,60 @@
+[block]
+type = "uart_control"
+name = "Управление UART"
+symbol = "UART CTRL"
+group = "UART"
+description = "Меняет скорость и формат включённого UART по сигналу на входе «Применить»."
+
+[block.uart]
+param = "port"
+access = "control"
+
+[[param]]
+name = "port"
+label = "Порт"
+type = "int"
+default = 1
+min = 1
+max = 2
+description = "Включённый UART1 или UART2. USB и UART0 не поддерживаются."
+
+[[param.choice]]
+value = 1
+label = "UART1"
+
+[[param.choice]]
+value = 2
+label = "UART2"
+
+[[input]]
+name = "new_speed"
+label = "Скорость"
+type = "int"
+default = 0
+description = "Скорость в бодах; 0 — оставить текущую."
+
+[[input]]
+name = "new_format"
+label = "Формат"
+type = "string"
+default = ""
+description = "Формат кадра, например 8E1; пустая строка — оставить текущий."
+
+[[input]]
+name = "apply"
+label = "Применить"
+type = "bool"
+default = false
+description = "Изменения применяются один раз на переходе от false к true."
+
+[[output]]
+name = "baud"
+label = "Бод"
+type = "int"
+description = "Текущая скорость порта."
+
+[[output]]
+name = "ok"
+label = "ОК"
+type = "bool"
+description = "Результат последней команды; до первой команды false."

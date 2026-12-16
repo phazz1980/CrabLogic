@@ -7,6 +7,8 @@ import { Empty, SubGroup, TreeRow } from "@/components/treeParts";
 import { cn } from "@/lib/utils";
 import { TAG_DRAG_TYPE } from "@crab/shared/logic/tags";
 
+const CHILD_MENU_CLASS = "my-1.5 pl-3";
+
 const NOT_ON_SHEET = "Не стоит на листе";
 
 export interface NetworkTreeProps {
@@ -21,6 +23,7 @@ export interface NetworkTreeProps {
   onError: (e: unknown) => void;
   /** The «Modbus» folder, at the end of «Сеть» as in egui. */
   modbus?: ReactNode;
+  zigbee?: ReactNode;
   /** Some Modbus block exists: the folder opens. */
   modbusUsed?: boolean;
   /** Controls shown directly beneath the web-interface switch, only while enabled. */
@@ -41,6 +44,7 @@ export function NetworkTree({
   onNotice,
   onError,
   modbus,
+  zigbee,
   modbusUsed,
   webControls,
 }: NetworkTreeProps) {
@@ -145,7 +149,7 @@ export function NetworkTree({
             e.preventDefault();
             serviceMenu(s, e.clientX, e.clientY);
           }}
-          className="flex cursor-default items-center gap-2 rounded-md px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex cursor-default items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span className={cn("min-w-0 flex-1 truncate font-medium", !s.on && "text-muted-foreground")}>{s.title}</span>
           <Switch
@@ -154,9 +158,9 @@ export function NetworkTree({
             onChange={(on) => toggle(s.kind, on)}
           />
         </div>
-        {s.kind === "web_ui" && s.on && webControls && <div className="pl-3">{webControls}</div>}
+        {s.kind === "web_ui" && s.on && webControls && <div className={CHILD_MENU_CLASS}>{webControls}</div>}
         {id !== null && s.kind === "mqtt" && (
-          <div className="pl-3">
+          <div className={CHILD_MENU_CLASS}>
             {topicGroup("mqtt_publish", "Публикации", "+ публикация")}
             {topicGroup("mqtt_subscribe", "Подписки", "+ подписка")}
           </div>
@@ -169,6 +173,7 @@ export function NetworkTree({
     <SubGroup card title="Сеть" defaultOpen={modbusUsed || network.services.some((s) => s.on)}>
       {network.services.map(serviceRow)}
       {modbus}
+      {zigbee}
     </SubGroup>
   );
 }

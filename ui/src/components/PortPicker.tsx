@@ -45,7 +45,7 @@ export function PortPicker({
 
   return (
     <>
-      <div className="flex items-center gap-1 rounded-lg border border-input bg-background/60 px-2">
+      <div className="flex items-center gap-1 rounded-[4px] border border-input bg-background/60 px-2">
         {isNet ? <Wifi className="size-3.5 shrink-0 text-muted-foreground" /> : <Plug className="size-3.5 shrink-0 text-muted-foreground" />}
         <select
           aria-label="Порт"
@@ -86,7 +86,7 @@ export function PortPicker({
           </Tooltip>
         )}
         {isNet && open && (
-          <div className="absolute left-0 top-full z-50 mt-1 flex w-72 flex-col gap-2 rounded-md border border-border bg-card p-2 text-card-foreground shadow-lg">
+          <div className="absolute left-0 top-full z-50 mt-1 flex w-72 flex-col gap-2 rounded-[4px] border border-border bg-card p-2 text-card-foreground shadow-lg">
             <div className="flex gap-1.5">
               <input
                 autoFocus
@@ -98,7 +98,7 @@ export function PortPicker({
                 }}
                 placeholder="192.168.1.50"
                 aria-label="Адрес платы"
-                className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="h-7 min-w-0 flex-1 rounded-[4px] border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
               <Button type="button" className="h-7 px-2 text-xs" onClick={apply}>
                 Применить

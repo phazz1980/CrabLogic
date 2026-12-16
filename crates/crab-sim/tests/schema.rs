@@ -462,18 +462,22 @@ fn bench_network_outage_reaches_the_outputs() {
 
 /// A simulation of the schema `logic` on a board with two UARTs (as the block checks set them).
 fn sim_logic(logic: &str) -> Simulation {
+    sim_logic_modbus(logic, true)
+}
+
+fn sim_logic_modbus(logic: &str, enabled: bool) -> Simulation {
     const BOARD: &str = "[project]\nname = \"modbus\"\n\n[board]\nfqbn = \"esp32:esp32:esp32\"\n\n\
         [[uart]]\nnumber = 1\nspeed = 19200\nformat = \"8N1\"\nrx = 25\ntx = 27\n\n\
         [[uart]]\nnumber = 2\nspeed = 9600\nformat = \"8N1\"\nrx = 16\ntx = 17\n";
     let (lib, _) = Library::load(repo("library")).unwrap();
-    let project = Project::from_sources("modbus", BOARD, logic, "").unwrap();
-    Simulation::new(&project.logic, &lib).unwrap()
+    let mut project = Project::from_sources("modbus", BOARD, logic, "").unwrap();
+    project.config.run.modbus_enabled = Some(enabled);
+    Simulation::for_project(&project, &lib).unwrap()
 }
 
 #[test]
 fn bench_modbus_master_reads_a_register_and_loses_the_slave() {
-    let mut s = sim_logic(
-        r#"
+    let logic = r#"
 [[block]]
 id = "master"
 type = "modbus_rtu_master"
@@ -501,8 +505,13 @@ pin = 2
 [[link]]
 from = "alarm.out_b"
 to = "led.in"
-"#,
-    );
+"#;
+    let mut off = sim_logic_modbus(logic, false);
+    assert!(off.bench_input("alarm", "out_b").is_none());
+    off.set_register(10, "discrete", 0, 1.0);
+    off.step(10).unwrap();
+    assert_eq!(off.output("alarm", "out_b"), Some(0.0));
+    let mut s = sim_logic(logic);
     let Some(BenchInput::Modbus { slave, table, reg }) = s.bench_input("alarm", "out_b") else {
         panic!("a read modbus_tag reads the bench");
     };

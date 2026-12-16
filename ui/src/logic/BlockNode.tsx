@@ -79,7 +79,7 @@ function SheetRefMarks({
           className={cn(
             "nodrag nopan border whitespace-nowrap",
             r.page
-              ? "h-5 rounded-[10px] border-(--md-outline) bg-(--md-secondary-container) px-2 text-xs font-medium text-(--md-on-secondary-container) hover:border-(--md-primary)"
+              ? "h-5 rounded-[4px] border-(--md-outline) bg-(--md-secondary-container) px-2 text-xs font-medium text-(--md-on-secondary-container) hover:border-(--md-primary)"
               : "rounded border-(--md-primary) bg-(--md-surface-container-highest) px-1 text-[10px] leading-4 text-(--md-primary) hover:bg-(--md-primary-container)",
           )}
           onMouseDown={(e) => e.stopPropagation()}

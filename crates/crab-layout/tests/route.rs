@@ -143,6 +143,32 @@ fn a_straight_link_is_one_segment() {
 }
 
 #[test]
+fn a_single_wire_keeps_clear_leads_at_both_ports() {
+    let w = World {
+        blocks: vec![boxed("a", 200, 0, 60, 1), boxed("b", 0, 100, 60, 1)],
+        nets: vec![Net {
+            from: "a.out".parse().unwrap(),
+            sinks: vec![Sink {
+                port: "b.in0".parse().unwrap(),
+                bend: None,
+                broken: false,
+            }],
+        }],
+    };
+    let r = route(&w);
+    let n = &r.nets[0];
+    assert!(violations(&w, &r).is_empty(), "{n:?}");
+    let points = &n.branches[0].points;
+    let [output, turn, .., approach, input] = points.as_slice() else {
+        panic!("missing lead: {points:?}");
+    };
+    assert_eq!(turn.1, output.1);
+    assert!(turn.0 - output.0 >= 20, "short output lead: {points:?}");
+    assert_eq!(approach.1, input.1);
+    assert!(input.0 - approach.0 >= 20, "short input lead: {points:?}");
+}
+
+#[test]
 fn a_second_input_branches_off_the_trunk() {
     let w = World {
         blocks: vec![

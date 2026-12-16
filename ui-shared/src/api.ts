@@ -139,6 +139,8 @@ export interface UartItem {
   config: UartConfig | null;
   /** A settings block that sets the UART up: then it has no switch. */
   block: string | null;
+  pullable?: boolean;
+  control?: string | null;
   users: string[];
   /** The chip of the board has no such UART. */
   missing: boolean;
@@ -167,6 +169,7 @@ export interface UartTree {
   reads: BlockRow[];
   sends: BlockRow[];
   can_add_read: boolean;
+  read_ports?: number[];
 }
 
 export interface TagItem extends BlockRow {
@@ -196,9 +199,11 @@ export interface DisplayGroup {
 
 export type BusEdit =
   | { action: "uart_toggle"; number: number; on: boolean }
+  | { action: "uart_read_add"; port: number }
+  | { action: "uart_place"; number: number; sheet: number; x: number; y: number }
   | { action: "i2c_set"; sda: number; scl: number }
   | { action: "i2c_clear" }
-  | { action: "uart_set"; config: UartConfig }
+  | { action: "uart_set" | "uart_migrate"; config: UartConfig }
   | { action: "add"; kind: string }
   | { action: "add_device"; master: string }
   | { action: "add_tag"; owner: string }
@@ -210,8 +215,17 @@ export interface NetworkTree {
   /** Wi-Fi and Ethernet; the web interface and MQTT once one of them is on. */
   services: ServiceItem[];
   topics: TopicItem[];
+  /** Missing only when this editor is attached to an older backend. */
+  modbus_enabled?: boolean;
+  zigbee?: ZigbeeTree;
   /** Pages of the web interface with their widgets; empty while it has no block. */
   pages: { name: string; widgets: WidgetItem[] }[];
+}
+
+export interface ZigbeeTree {
+  enabled: boolean;
+  join: BlockRow[];
+  on_off: BlockRow[];
 }
 
 export interface ServiceItem {

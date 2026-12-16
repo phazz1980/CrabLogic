@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, ListCollapse, Plus } from "lucide-react";
 import * as api from "@crab/shared/api";
 import type {
   ArrayItem,
@@ -25,10 +25,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Empty, SubGroup, TreeRow, typeClass } from "@/components/treeParts";
 import { NetworkTree } from "@/components/NetworkTree";
+import { CollapseGroupsContext, useFoldedGroup } from "./collapseGroups";
 import {
   DisplaysFolder,
   I2cFolder,
   ModbusFolder,
+  ZigbeeFolder,
   RadioFolder,
   UartFolder,
   type BusActions,
@@ -59,7 +61,7 @@ function elemPortTy(ty: ElemType): string {
 
 function Row({ name, ty, detail }: { name: string; ty: string; detail?: string }) {
   return (
-    <div className="flex items-center justify-between gap-2 rounded-md px-2 py-0.5 text-xs hover:bg-accent/60">
+    <div className="flex items-center justify-between gap-2 rounded-[4px] px-2 py-0.5 text-xs hover:bg-accent/60">
       <span className={cn("min-w-0 truncate", typeClass(ty))} title={name}>
         {name}
       </span>
@@ -82,7 +84,7 @@ function Group({
   onAdd: (x: number, y: number) => void;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(true);
+  const { open, toggle } = useFoldedGroup(true);
   return (
     <Card className="shadow-none">
       <CardHeader className="flex-row items-center gap-1 px-2.5 py-1">
@@ -90,8 +92,8 @@ function Group({
           type="button"
           data-debug-panel-nav
           aria-expanded={open}
-          onClick={() => setOpen((o) => !o)}
-          className="flex min-w-0 items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={toggle}
+          className="flex min-w-0 items-center gap-1 rounded-[4px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {open ? (
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
@@ -108,7 +110,7 @@ function Group({
             const r = e.currentTarget.getBoundingClientRect();
             onAdd(r.left, r.bottom);
           }}
-          className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="inline-flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <Plus className="size-3.5" />
         </button>
@@ -155,7 +157,7 @@ function ProjectBlocks({
             title={[b.description, b.group ? `Раздел в библиотеке: ${b.group.replace(/\//g, " / ")}` : ""]
               .filter(Boolean)
               .join("\n")}
-            className="flex cursor-grab items-center gap-2 rounded-md px-2 py-0.5 text-xs hover:bg-accent/60"
+            className="flex cursor-grab items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs hover:bg-accent/60"
           >
             <span className="min-w-0 truncate">{b.name}</span>
             <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">{b.type}</span>
@@ -242,6 +244,7 @@ export function ProjectPanel({
   pinned,
   onPinnedChange,
 }: ProjectPanelProps) {
+  const [collapseEpoch, setCollapseEpoch] = useState(0);
   const [library, setLibrary] = useState<LibraryItem[]>([]);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [dialog, setDialog] = useState<{
@@ -665,7 +668,7 @@ export function ProjectPanel({
                   ev.preventDefault();
                   expanderMenu(e, ev.clientX, ev.clientY);
                 }}
-                className="flex cursor-default items-center gap-2 rounded-md px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex cursor-default items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span className="min-w-0 truncate">{e.id}</span>
                 <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
@@ -682,8 +685,9 @@ export function ProjectPanel({
       <UartFolder uart={t.uart} actions={busActions} />
       <I2cFolder i2c={t.i2c} actions={busActions} />
       <NetworkTree
-        modbus={<ModbusFolder groups={t.modbus} actions={busActions} />}
+        modbus={<ModbusFolder groups={t.modbus} actions={busActions} enabled={t.network.modbus_enabled} tcpAvailable={t.network.services.some((s) => (s.kind === "wifi" || s.kind === "ethernet") && s.on)} />}
         modbusUsed={t.modbus.some((g) => g.blocks.length > 0)}
+        zigbee={<ZigbeeFolder zigbee={t.network.zigbee} actions={busActions} />}
         network={t.network}
         webControls={widgetFolder("Виджеты веб", widgets.web)}
         onFind={(id) => onFocus({ kind: "block", id })}
@@ -763,6 +767,20 @@ export function ProjectPanel({
       onPinnedChange={onPinnedChange}
       openRequest={0}
       lead={rail}
+      headerActions={
+        mode !== "panel" && (
+          <button
+            type="button"
+            data-debug-panel-nav
+            aria-label="Свернуть всё меню"
+            title="Свернуть всё меню"
+            onClick={() => setCollapseEpoch((epoch) => epoch + 1)}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ListCollapse className="size-3.5" />
+          </button>
+        )
+      }
     >
       {mode === "panel" ? (
         <div className="border-b border-border px-3 py-1.5">
@@ -801,104 +819,106 @@ export function ProjectPanel({
         </>
       )}
 
-      <ScrollArea className="min-h-0 flex-1 space-y-1.5 p-2">
-        {error && (
-          <div role="alert" className="mb-1.5 text-xs text-destructive">
-            {error}
-          </div>
-        )}
+      <CollapseGroupsContext.Provider value={collapseEpoch}>
+        <ScrollArea className="min-h-0 flex-1 space-y-1.5 p-2">
+          {error && (
+            <div role="alert" className="mb-1.5 text-xs text-destructive">
+              {error}
+            </div>
+          )}
 
-        {mode === "panel" && (
-          <>
-            <PanelProperties
-              info={panelInfo}
-              selection={null}
-              revision={revision}
-              onEdited={onPanelEdited}
-              onError={onError}
-              schemaOnly
+          {mode === "panel" && (
+            <>
+              <PanelProperties
+                info={panelInfo}
+                selection={null}
+                revision={revision}
+                onEdited={onPanelEdited}
+                onError={onError}
+                schemaOnly
+              />
+              {panelSelection && (
+                <p className="px-1 text-xs text-muted-foreground">
+                  Настройки элемента открыты в отдельном окне.
+                </p>
+              )}
+            </>
+          )}
+
+          {mode === "web" && <WebPagePanel revision={revision} onEdited={onReload} onError={onError} />}
+          {mode === "screens" && tree && (
+            <DisplaysFolder
+              groups={tree.displays}
+              actions={busActions}
+              current={view.display}
+              onDesigner={(id) => sendToDesigner({ display: id })}
             />
-            {panelSelection && (
-              <p className="px-1 text-xs text-muted-foreground">
-                Настройки элемента открыты в отдельном окне.
-              </p>
-            )}
-          </>
-        )}
+          )}
 
-        {mode === "web" && <WebPagePanel revision={revision} onEdited={onReload} onError={onError} />}
-        {mode === "screens" && tree && (
-          <DisplaysFolder
-            groups={tree.displays}
-            actions={busActions}
-            current={view.display}
-            onDesigner={(id) => sendToDesigner({ display: id })}
-          />
-        )}
+          {mode === "logic" && tree && tab === "tree" && logicTree(tree)}
+          {mode === "logic" && tree && tab === "blocks" && (
+            <ProjectBlocks
+              blocks={tree.project_blocks}
+              onAdd={(type) => void addProjectBlock(type)}
+              onSave={(type) => void saveProjectBlock(type)}
+            />
+          )}
 
-        {mode === "logic" && tree && tab === "tree" && logicTree(tree)}
-        {mode === "logic" && tree && tab === "blocks" && (
-          <ProjectBlocks
-            blocks={tree.project_blocks}
-            onAdd={(type) => void addProjectBlock(type)}
-            onSave={(type) => void saveProjectBlock(type)}
-          />
-        )}
+          {mode === "panel" && tree && (
+            <>
+              <Group
+                title="Входы"
+                count={tree.inputs.length}
+                addTitle="Добавить вход"
+                onAdd={(x, y) => openTagKinds(INPUT_TAG_TYPES, x, y)}
+              >
+                {tree.inputs.map(tagRow)}
+              </Group>
 
-        {mode === "panel" && tree && (
-          <>
-            <Group
-              title="Входы"
-              count={tree.inputs.length}
-              addTitle="Добавить вход"
-              onAdd={(x, y) => openTagKinds(INPUT_TAG_TYPES, x, y)}
-            >
-              {tree.inputs.map(tagRow)}
-            </Group>
+              <Group
+                title="Выходы"
+                count={tree.outputs.length}
+                addTitle="Добавить выход"
+                onAdd={(x, y) => openTagKinds(OUTPUT_TAG_TYPES, x, y)}
+              >
+                {tree.outputs.map(tagRow)}
+              </Group>
 
-            <Group
-              title="Выходы"
-              count={tree.outputs.length}
-              addTitle="Добавить выход"
-              onAdd={(x, y) => openTagKinds(OUTPUT_TAG_TYPES, x, y)}
-            >
-              {tree.outputs.map(tagRow)}
-            </Group>
-
-            <Group
-              title="Переменные"
-              count={tree.variables.length}
-              addTitle="Добавить переменную"
-              onAdd={() => setDialog({ variable: null })}
-            >
-              {tree.variables.map((v) => (
-                <TreeRow
-                  key={v.name}
-                  name={v.name}
-                  ty={variablePortTy(v.ty)}
-                  detail={v.ty}
-                  missing={!v.used}
-                  missingTitle="Не используется"
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData(VAR_DRAG_TYPE, v.name);
-                    e.dataTransfer.effectAllowed = "copy";
-                  }}
-                  onClick={() => findVariable(v)}
-                  onDoubleClick={() => setDialog({ variable: v })}
-                  onContextMenu={(x, y) => variableMenu(v, x, y)}
-                />
-              ))}
-            </Group>
+              <Group
+                title="Переменные"
+                count={tree.variables.length}
+                addTitle="Добавить переменную"
+                onAdd={() => setDialog({ variable: null })}
+              >
+                {tree.variables.map((v) => (
+                  <TreeRow
+                    key={v.name}
+                    name={v.name}
+                    ty={variablePortTy(v.ty)}
+                    detail={v.ty}
+                    missing={!v.used}
+                    missingTitle="Не используется"
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(VAR_DRAG_TYPE, v.name);
+                      e.dataTransfer.effectAllowed = "copy";
+                    }}
+                    onClick={() => findVariable(v)}
+                    onDoubleClick={() => setDialog({ variable: v })}
+                    onContextMenu={(x, y) => variableMenu(v, x, y)}
+                  />
+                ))}
+              </Group>
 
 
-            <Section title="Листы" count={tree.sheets.length}>
-              {tree.sheets.map((s) => (
-                <Row key={s.number} name={`${s.number}. ${s.title}`} ty="" />
-              ))}
-            </Section>
-          </>
-        )}
-      </ScrollArea>
+              <Section title="Листы" count={tree.sheets.length}>
+                {tree.sheets.map((s) => (
+                  <Row key={s.number} name={`${s.number}. ${s.title}`} ty="" />
+                ))}
+              </Section>
+            </>
+          )}
+        </ScrollArea>
+      </CollapseGroupsContext.Provider>
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
 

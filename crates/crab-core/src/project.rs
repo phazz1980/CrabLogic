@@ -60,6 +60,9 @@ pub fn is_screen_kind(kind: &str) -> bool {
 /// the library or the tag tree. The modem has pins but is a device, not an input or an output.
 pub const RADIO_KINDS: [&str; 3] = ["lora_e220", "lora_point", "lora_centre"];
 
+/// Zigbee blocks are managed in the network tree on ESP32-C6.
+pub const ZIGBEE_KINDS: [&str; 2] = ["zigbee_join", "zigbee_on_off"];
+
 /// UART blocks of exchange: added from the В«UARTВ» folder of the left panel (they wait in the tree
 /// until they are dragged onto a sheet) and stay in the tree when taken off a sheet.
 pub const UART_KINDS: [&str; 3] = ["uart_read", "uart_send", "uart_config"];
@@ -143,12 +146,20 @@ pub const DEFAULT_PERIOD_MS: u32 = 10;
 pub struct RunConfig {
     /// Period between starts of sheet steps, ms: one of [`PERIODS_MS`].
     pub period_ms: u32,
+    /// Keep the project setup but do not start Modbus in its compiled modules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modbus_enabled: Option<bool>,
+    /// Keep configured blocks but stop emitting their Zigbee operations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zigbee_enabled: Option<bool>,
 }
 
 impl Default for RunConfig {
     fn default() -> Self {
         Self {
             period_ms: DEFAULT_PERIOD_MS,
+            modbus_enabled: None,
+            zigbee_enabled: None,
         }
     }
 }
@@ -298,6 +309,16 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn has_zigbee_controller(&self) -> bool {
+        crate::pins::Chip::of_board(&self.config.board) == Some(crate::pins::Chip::Esp32C6)
+    }
+
+    pub fn zigbee_enabled(&self) -> bool {
+        self.config.run.zigbee_enabled.unwrap_or_else(|| {
+            self.logic.blocks.iter().any(|b| ZIGBEE_KINDS.contains(&b.kind.as_str()))
+        })
+    }
+
     /// The name the user sees: the file (or folder) name. The `name` inside `project.toml` goes
     /// stale when a file is copied or renamed outside the editor, so it is only the fallback.
     pub fn display_name(&self) -> String {

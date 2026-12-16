@@ -1126,13 +1126,14 @@ fn ok(ctx: &dyn Context, lib: &Library) -> Value {
 }
 
 /// Network services: they leave the sheet, keep their settings in the project.
-const SERVICE_KINDS: [&str; 11] = [
+const SERVICE_KINDS: [&str; 12] = [
     "wifi",
     "ethernet",
     "mqtt",
     "mqtt_publish",
     "mqtt_subscribe",
     "web_ui",
+    "zigbee_join",
     "lora_e220",
     "lora_point",
     "lora_centre",

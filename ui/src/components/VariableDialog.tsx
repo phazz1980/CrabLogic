@@ -4,7 +4,7 @@ import type { VariableInfo } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { VARIABLE_TYPES } from "@crab/shared/logic/tags";
+import { isVariableName, VARIABLE_TYPES } from "@crab/shared/logic/tags";
 
 function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
@@ -12,10 +12,7 @@ function errorText(e: unknown): string {
 }
 
 const FIELD_CLASS =
-  "h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
-
-/** A variable name: letters, digits and `_`, not starting with a digit. */
-const NAME = /^[\p{L}_][\p{L}\p{N}_]*$/u;
+  "h-9 w-full border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** Integer types of `set_variable`; the rest of the numeric types take any number. */
 const INTEGER_TYPES = new Set(VARIABLE_TYPES.filter((t) => t !== "float" && t !== "double" && t !== "bool" && t !== "String"));
@@ -62,7 +59,7 @@ export function VariableDialog({ variable, onClose, onSaved }: VariableDialogPro
   const [busy, setBusy] = useState(false);
 
   const trimmed = name.trim();
-  const nameOk = NAME.test(trimmed);
+  const nameOk = isVariableName(trimmed);
   const title = variable ? `Переменная «${variable.name}»` : "Новая переменная";
 
   const submit = async (e: FormEvent) => {
@@ -122,7 +119,7 @@ export function VariableDialog({ variable, onClose, onSaved }: VariableDialogPro
                 aria-invalid={trimmed !== "" && !nameOk}
               />
               {trimmed !== "" && !nameOk && (
-                <span className="text-xs text-destructive">Буквы, цифры и _, не с цифры</span>
+                <span className="text-xs text-destructive">Имя не должно содержать управляющие символы</span>
               )}
             </label>
 

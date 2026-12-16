@@ -78,6 +78,7 @@ struct Node {
     structure: Option<StructRun>,
     /// Owner and direction of a `modbus_tag` (see [`tag_link`]).
     tag: Option<TagLink>,
+    service_off: bool,
     sources: Vec<Source>,
     invert_in: Vec<bool>,
     active: Vec<bool>,
@@ -224,6 +225,9 @@ impl Node {
     }
 
     fn computed(&self) -> Computed {
+        if self.service_off {
+            return Computed::Builtin;
+        }
         if self.module.is_some() {
             Computed::Module
         } else if self.behavior.is_some() && reads_bench(&self.def.info.kind) {
@@ -303,7 +307,7 @@ fn plain_number(v: &ParamValue) -> f64 {
 impl Simulation {
     /// Builds the simulation of a schema that passes the check.
     pub fn new(logic: &Logic, lib: &Library) -> Result<Self, String> {
-        Self::build(logic, lib, &[])
+        Self::build(logic, lib, &[], true, true)
     }
 
     /// [`Simulation::new`] with the editor's rules for empty inputs: an unused tag waiting in
@@ -319,10 +323,22 @@ impl Simulation {
                 .filter(|b| project.is_widget(&b.id))
                 .map(|b| b.id.clone()),
         );
-        Self::build(&project.logic, lib, &skip)
+        Self::build(
+            &project.logic,
+            lib,
+            &skip,
+            project.config.run.modbus_enabled != Some(false),
+            project.zigbee_enabled(),
+        )
     }
 
-    fn build(logic: &Logic, lib: &Library, skip_empty: &[String]) -> Result<Self, String> {
+    fn build(
+        logic: &Logic,
+        lib: &Library,
+        skip_empty: &[String],
+        modbus_enabled: bool,
+        zigbee_enabled: bool,
+    ) -> Result<Self, String> {
         let report = check(logic, lib, None);
         if let Some(e) = report.diagnostics.iter().find(|d| {
             d.severity == Severity::Error
@@ -341,6 +357,8 @@ impl Simulation {
                 .resolve(logic, block)
                 .ok_or_else(|| format!("нет блока «{}» в библиотеке", block.kind))?;
             let def = lb.def.clone();
+            let service_off = (!modbus_enabled && crab_core::project::MODBUS_KINDS.contains(&block.kind.as_str()))
+                || (!zigbee_enabled && crab_core::project::ZIGBEE_KINDS.contains(&block.kind.as_str()));
             let params: Vec<f64> = def
                 .params
                 .iter()
@@ -380,7 +398,7 @@ impl Simulation {
             let mut module = None;
             let mut wasm = None;
             let mut driver = false;
-            if let Some(path) = lb.wasm_path().filter(|p| p.is_file()) {
+            if let Some(path) = lb.wasm_path().filter(|p| !service_off && p.is_file()) {
                 wasm = Some((path.clone(), modified(&path)));
                 match std::fs::read(&path)
                     .map_err(|e| format!("не удалось прочитать {}: {e}", path.display()))
@@ -399,15 +417,16 @@ impl Simulation {
             }
             // A driver block shows the `sim` values of its outputs until the module runs; so does a
             // block without any code here whose driver serves it (the partners of a LoRa modem).
-            let sim_values =
-                if driver || (wasm.is_none() && builtin::behavior(&def.info.kind).is_none()) {
-                    def.outputs
-                        .iter()
-                        .map(|o| o.sim.as_ref().map(plain_number))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+            let sim_values = if !service_off
+                && (driver || (wasm.is_none() && builtin::behavior(&def.info.kind).is_none()))
+            {
+                def.outputs
+                    .iter()
+                    .map(|o| o.sim.as_ref().map(plain_number))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let types = Types {
                 ins: def
                     .inputs
@@ -421,12 +440,12 @@ impl Simulation {
                     .collect(),
                 params: def.params.iter().map(|p| p.kind).collect(),
             };
-            let tag = if block.kind == "modbus_tag" {
+            let tag = if !service_off && block.kind == "modbus_tag" {
                 tag_link(logic, block)
             } else {
                 None
             };
-            let behavior = if module.is_some() {
+            let behavior = if service_off || module.is_some() {
                 None
             } else {
                 behavior_for(&def.info.kind, tag, &types)
@@ -469,6 +488,7 @@ impl Simulation {
                     pack: block.kind == struct_blocks::PACK,
                 }),
                 tag,
+                service_off,
                 def,
             });
         }
@@ -737,7 +757,7 @@ impl Simulation {
             if let Some(run) = &mut node.array {
                 run.behavior = arrays::behavior(run.op.0, run.op.1);
             }
-            if node.module.is_none() {
+            if !node.service_off && node.module.is_none() {
                 if let Some(b) = behavior_for(&node.def.info.kind, node.tag, &node.types) {
                     node.behavior = Some(b);
                 }

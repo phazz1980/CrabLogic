@@ -1,6 +1,7 @@
-import { useState, type DragEvent, type ReactNode } from "react";
+import { type DragEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useFoldedGroup } from "./collapseGroups";
 
 // Rows and groups of the left panel tree, by the rules of CLAUDE.md («Оформление левой панели»,
 // «Размеры боковых панелей»): a flat row coloured by its type (orange when not used), a folding group
@@ -73,7 +74,7 @@ export function TreeRow({
         e.preventDefault();
         onContextMenu(e.clientX, e.clientY);
       }}
-      className="flex cursor-default items-center gap-2 rounded-md px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex cursor-default items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
     >
       <span
         className={cn("min-w-0 flex-1 truncate", missing ? "text-[var(--md-warning)]" : typeClass(ty))}
@@ -99,6 +100,7 @@ export function SubGroup({
   count,
   addTitle,
   onAdd,
+  expandOnAdd = false,
   defaultOpen = true,
   card = false,
   action,
@@ -108,18 +110,19 @@ export function SubGroup({
   count?: number;
   addTitle?: string;
   onAdd?: (x: number, y: number) => void;
+  expandOnAdd?: boolean;
   defaultOpen?: boolean;
   card?: boolean;
   /** A small button after the title (settings of the group). */
   action?: ReactNode;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const { open, toggle } = useFoldedGroup(defaultOpen);
   return (
     <div
       className={
         card
-          ? "rounded-xl border border-border bg-card text-card-foreground"
+          ? "rounded-[4px] border border-border bg-card text-card-foreground"
           : // a group inside a card: a thin line between the groups
             "border-t border-border/60 first:border-t-0"
       }
@@ -128,8 +131,8 @@ export function SubGroup({
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen((o) => !o)}
-          className="flex min-w-0 items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={toggle}
+          className="flex min-w-0 items-center gap-1 rounded-[4px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {open ? (
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
@@ -145,9 +148,10 @@ export function SubGroup({
             title={addTitle}
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
+              if (expandOnAdd && !open) toggle();
               onAdd(r.left, r.bottom);
             }}
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <Plus className="size-3.5" />
           </button>

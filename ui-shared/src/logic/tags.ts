@@ -8,6 +8,8 @@ export const TAG_DRAG_TYPE = "application/crablogic-tag";
 export const VAR_DRAG_TYPE = "application/crablogic-var";
 /** A structure of the tree dragged onto a sheet: a «Структура: чтение» block of it. */
 export const STRUCT_DRAG_TYPE = "application/crablogic-struct";
+/** Number of an enabled UART dragged from the project tree to the canvas. */
+export const UART_DRAG_TYPE = "application/crablogic-uart";
 
 /** What the tree or a report asks the canvas to find: a tag by id, a variable by name, or a block by id. */
 export type FocusTarget =
@@ -19,6 +21,11 @@ export type FocusTarget =
 export interface FocusRequest {
   target: FocusTarget;
   nonce: number;
+}
+
+/** Same project rule as crab_core::vars::is_valid_var_name. */
+export function isVariableName(name: string): boolean {
+  return name.length > 0 && !/^\p{White_Space}|\p{White_Space}$/u.test(name) && !/\p{Cc}/u.test(name);
 }
 
 /** Types of the variables, as `set_variable` takes them. */

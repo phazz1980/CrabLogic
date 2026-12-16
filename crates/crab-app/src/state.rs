@@ -1918,6 +1918,178 @@ mod tests {
     }
 
     #[test]
+    fn modbus_switch_keeps_roles_and_round_trips() {
+        use crate::buses::BusEdit;
+        let mut state = open_pump();
+        assert!(!state.tree().expect("tree").network.modbus_enabled);
+        state
+            .bus_edit(&BusEdit::Add {
+                kind: "modbus_rtu_master".into(),
+            })
+            .expect("master");
+        assert!(state.tree().expect("tree").network.modbus_enabled);
+        let master = state.tree().expect("tree").modbus[0].blocks[0]
+            .row
+            .id
+            .clone();
+        state
+            .bus_edit(&BusEdit::AddDevice { master })
+            .expect("device");
+        let device = state.tree().expect("tree").modbus[0].blocks[0]
+            .devices
+            .as_ref()
+            .unwrap()[0]
+            .id
+            .clone();
+        state
+            .bus_edit(&BusEdit::AddTag { owner: device })
+            .expect("tag");
+        let modbus = state.tree().expect("tree").modbus;
+        for on in [false, true] {
+            state
+                .service_edit(&crate::network::ServiceEdit::Toggle {
+                    kind: "modbus".into(),
+                    on,
+                })
+                .expect("toggle Modbus");
+            let tree = state.tree().expect("tree");
+            assert_eq!(tree.network.modbus_enabled, on);
+            assert_eq!(tree.modbus, modbus);
+            let serialized =
+                toml::to_string(&current(&state).config).expect("save project settings");
+            let restored: crab_core::project::ProjectConfig =
+                toml::from_str(&serialized).expect("load project settings");
+            assert_eq!(restored.run.modbus_enabled, Some(on));
+        }
+    }
+
+    #[test]
+    fn zigbee_only_appears_on_c6_and_keeps_dependent_blocks_when_switched_off() {
+        use crate::{buses::BusEdit, network::ServiceEdit};
+        let mut state = open_pump();
+        let toggle = |on| ServiceEdit::Toggle { kind: "zigbee".into(), on };
+        let add = |kind: &str| BusEdit::Add { kind: kind.into() };
+        for chip in ["esp32", "esp32s3", "esp32c3"] {
+            let mut p = current(&state);
+            p.config.board.fqbn = format!("esp32:esp32:{chip}");
+            p.config.board.model = None;
+            state.open_project_obj(p).unwrap();
+            assert!(state.tree().unwrap().network.zigbee.is_none());
+            assert!(state.service_edit(&toggle(true)).is_err());
+        }
+        let mut p = current(&state);
+        p.config.board.fqbn = "esp32:esp32:esp32c6".into();
+        state.open_project_obj(p).unwrap();
+        assert!(!state.tree().unwrap().network.zigbee.unwrap().enabled);
+        assert!(state.bus_edit(&add("zigbee_join")).is_err());
+        assert!(state.bus_edit(&add("zigbee_on_off")).is_err());
+        state.service_edit(&toggle(true)).unwrap();
+        let network = state.tree().unwrap().network.zigbee.unwrap();
+        assert_eq!(network.join.len(), 1);
+        assert!(!network.join[0].placed, "managed connection starts in the tree");
+        assert!(state.bus_edit(&add("zigbee_join")).is_err());
+        state.bus_edit(&add("zigbee_on_off")).unwrap();
+        let nodes = state.tree().unwrap().network.zigbee.unwrap();
+        assert_eq!(nodes.join.len(), 1);
+        assert_eq!(nodes.on_off.len(), 1);
+        assert!(state.bus_edit(&BusEdit::Remove { id: nodes.join[0].id.clone() }).is_err());
+        state.service_edit(&toggle(false)).unwrap();
+        let hidden = state.tree().unwrap().network.zigbee.unwrap();
+        assert!(!hidden.enabled);
+        assert_eq!((&hidden.join, &hidden.on_off), (&nodes.join, &nodes.on_off));
+        assert!(state.library_view().builtin.iter().flat_map(|g| g.items.iter())
+            .all(|item| !item.kind.starts_with("zigbee_")));
+        let saved = toml::to_string(&current(&state).config).unwrap();
+        let restored: crab_core::project::ProjectConfig = toml::from_str(&saved).unwrap();
+        assert_eq!(restored.run.zigbee_enabled, Some(false));
+        state.service_edit(&toggle(true)).unwrap();
+        assert_eq!(state.tree().unwrap().network.zigbee.unwrap(), nodes);
+    }
+
+    #[test]
+    fn uart_read_dialog_offers_one_reader_per_free_port() {
+        use crate::buses::BusEdit;
+        let mut state = open_pump();
+        let read = |port| BusEdit::UartReadAdd { port };
+        assert_eq!(state.tree().unwrap().uart.read_ports, [-1]);
+        assert!(state.bus_edit(&read(1)).is_err());
+        for number in [1, 2] {
+            state.bus_edit(&BusEdit::UartToggle { number, on: true }).unwrap();
+        }
+        assert_eq!(state.tree().unwrap().uart.read_ports, [1, 2, -1]);
+        for (port, remaining) in [(1, vec![2, -1]), (2, vec![-1]), (-1, vec![])] {
+            state.bus_edit(&read(port)).unwrap();
+            assert!(state.bus_edit(&read(port)).is_err());
+            let tree = state.tree().unwrap().uart;
+            assert_eq!(tree.read_ports, remaining);
+            assert_eq!(tree.can_add_read, !remaining.is_empty());
+        }
+        assert_eq!(state.tree().unwrap().uart.reads.len(), 3);
+    }
+
+    #[test]
+    fn uart_control_is_placed_and_moved_from_its_enabled_port() {
+        use crate::buses::BusEdit;
+        let mut state = open_pump();
+        assert!(state.library_view().builtin.iter().flat_map(|g| g.items.iter())
+            .all(|i| i.kind != "uart_control"));
+        let place = |x| BusEdit::UartPlace { number: 2, sheet: 1, x, y: 120 };
+        assert!(state.bus_edit(&place(220)).is_err());
+        state.bus_edit(&BusEdit::UartToggle { number: 2, on: true }).expect("enable UART2");
+        assert!(state.tree().unwrap().uart.ports.iter().any(|u| u.number == 2 && u.pullable));
+        state.bus_edit(&place(220)).expect("place UART2 control from the tree");
+        let p = current(&state);
+        let control = p.logic.blocks.iter().find(|b| b.kind == "uart_control").unwrap();
+        assert_eq!(control.params.get("port"), Some(&crab_core::ParamValue::Int(2)));
+        let id = control.id.clone();
+        assert_eq!(p.layout.blocks[&id].x, 220);
+        state.bus_edit(&place(310)).expect("move the same UART2 control");
+        let p = current(&state);
+        assert_eq!(p.logic.blocks.iter().filter(|b| b.kind == "uart_control").count(), 1);
+        assert_eq!(p.layout.blocks[&id].x, 310);
+        assert!(state.undo());
+        assert_eq!(current(&state).layout.blocks[&id].x, 220);
+    }
+
+    #[test]
+    fn uart_migration_preserves_settings_and_refuses_to_break_connections() {
+        use crate::buses::{self, BusEdit};
+        use crab_core::uart::UartConfig;
+        use crab_core::{Block, Link, ParamValue, PortRef};
+        let state = open_pump();
+        let mut project = current(&state);
+        let mut legacy = Block { id: "legacy_uart".into(), kind: "uart_config".into(), ..Block::default() };
+        legacy.params.insert("speed".into(), ParamValue::Int(19200));
+        legacy.params.insert("format".into(), ParamValue::Text("".into()));
+        project.logic.blocks.push(legacy.clone());
+        let mut duplicate = legacy;
+        duplicate.id = "legacy_dup".into();
+        duplicate.params.insert("format".into(), ParamValue::Text("8N1".into()));
+        project.logic.blocks.push(duplicate);
+        let config = UartConfig { speed: 19200, ..UartConfig::new(2) };
+        let tree = || buses::uart_tree(&project, &state.library);
+        assert_eq!(tree().ports.into_iter().find(|port| port.number == 2).unwrap().config, Some(config.clone()));
+
+        let edit = BusEdit::UartMigrate { config: config.clone() };
+        project.logic.links.push(Link {
+            from: PortRef::new("legacy_uart", "baud"),
+            to: PortRef::new("some_block", "in"),
+        });
+        let linked = project.clone();
+        assert!(buses::apply(&mut project, &state.library, &edit).is_err());
+        assert_eq!(project.logic, linked.logic);
+        assert_eq!(project.config.uart, linked.config.uart);
+        project.logic.links.pop();
+
+        buses::apply(&mut project, &state.library, &edit).expect("migrate duplicate static blocks");
+        assert!(project.logic.block("legacy_uart").is_none());
+        assert!(project.logic.block("legacy_dup").is_none());
+        let port = buses::uart_tree(&project, &state.library).ports.into_iter().find(|p| p.number == 2).unwrap();
+        assert_eq!(port.config, Some(config));
+        assert!(port.block.is_none());
+    }
+
+    #[test]
     fn uart_modbus_and_radio_are_built_from_the_tree() {
         use crate::buses::BusEdit;
         let mut state = open_pump();

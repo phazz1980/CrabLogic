@@ -65,7 +65,7 @@ export function SheetTabs({ numbers, infos, current, dropTarget, onSelect, onEdi
               title={hint}
               {...{ [SHEET_TAB_ATTR]: n }}
               className={cn(
-                "flex h-7 max-w-48 shrink-0 items-center gap-1.5 rounded-t-md border border-b-0 px-3 text-xs",
+                "flex h-7 max-w-48 shrink-0 items-center gap-1.5 rounded-t-[4px] border border-b-0 px-3 text-xs",
                 active
                   ? "border-[var(--md-outline-variant)] bg-[var(--md-surface)] font-semibold text-[var(--md-on-surface)]"
                   : "border-transparent text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)]",

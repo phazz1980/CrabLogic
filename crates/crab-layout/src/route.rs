@@ -260,11 +260,11 @@ impl Grid {
         };
         let sp = self.point(start);
         todo.sort_by_key(|(_, p)| (p.0 - sp.0).abs() + (p.1 - sp.1).abs());
-        // Do not join a fan-out immediately next to either kind of port.
+        // Prefer clear approaches at both ports, even for a single automatic wire.
         let port_stubs: Vec<_> = std::iter::once(start)
             .chain(todo.iter().filter_map(|(_, p)| self.stub(*p, false)))
             .collect();
-        let prefer_lead = port_stubs.len() > 2;
+
         let mut first = true;
         for (sink, p) in todo {
             let end = self.stub(p, false).filter(|&n| self.owner[n] == tag);
@@ -275,18 +275,9 @@ impl Grid {
             let nodes = if first {
                 sink.bend
                     .and_then(|x| self.walk(tag, start, end, snap(x)))
-                    .or_else(|| {
-                        self.search_with_lead(
-                            tag,
-                            start,
-                            0,
-                            &Goal::Node(end),
-                            prefer_lead,
-                            &port_stubs,
-                        )
-                    })
+                    .or_else(|| self.search_with_lead(tag, start, 0, &Goal::Node(end), &port_stubs))
             } else {
-                self.search_with_lead(tag, end, 1, &Goal::Tree, prefer_lead, &port_stubs)
+                self.search_with_lead(tag, end, 1, &Goal::Tree, &port_stubs)
             };
             let Some(nodes) = nodes else {
                 path.broken.push(sink.port.clone());
@@ -412,15 +403,11 @@ impl Grid {
         start: usize,
         dir: usize,
         goal: &Goal,
-        prefer_lead: bool,
+
         stubs: &[usize],
     ) -> Option<Vec<usize>> {
-        if prefer_lead {
-            if let Some(path) = self.search(tag, start, dir, goal, Some(stubs)) {
-                return Some(path);
-            }
-        }
-        self.search(tag, start, dir, goal, None)
+        self.search(tag, start, dir, goal, Some(stubs))
+            .or_else(|| self.search(tag, start, dir, goal, None))
     }
 
     fn search(

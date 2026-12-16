@@ -51,7 +51,7 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
     let chip = Chip::of_board(&project.config.board);
     let has_zigbee_join = project.logic.blocks.iter().any(|b| b.kind == "zigbee_join");
     for block in &project.logic.blocks {
-        if matches!(block.kind.as_str(), "zigbee_join" | "zigbee_on_off") {
+        if project.zigbee_enabled() && crate::project::ZIGBEE_KINDS.contains(&block.kind.as_str()) {
             if chip != Some(Chip::Esp32C6) {
                 report.block_error(DiagKind::BoardBlock, &block.id, "Zigbee blocks require ESP32-C6".to_owned());
             } else if block.kind == "zigbee_on_off" && !has_zigbee_join {

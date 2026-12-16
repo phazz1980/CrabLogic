@@ -80,6 +80,14 @@ describe("a routed wire", () => {
     expect(s.path).toBe("M5,0L2.5,0Q0,0 0,2.5L0,36Q0,40 4,40L95,40");
   });
 
+  it("keeps a straight approach visible beyond the offset input handle", () => {
+    const shape = wireShape({ x: 270, y: 30 }, { x: -10, y: 130 }, undefined, undefined, {
+      points: [[260, 30], [280, 30], [280, 90], [-20, 90], [-20, 130], [0, 130]],
+      fromSource: true,
+    });
+    expect(shape.path?.endsWith("Q-20,130 -16,130L-10,130")).toBe(true);
+  });
+
   it("is dropped while a block is dragged off it, and under a hand-set bend", () => {
     expect(wireShape({ x: 5, y: 0 }, { x: 200, y: 90 }, undefined, undefined, laid).path).toBeUndefined();
     expect(wireShape({ x: 5, y: 0 }, { x: 105, y: 20 }, 50, undefined, laid).path).toBeUndefined();

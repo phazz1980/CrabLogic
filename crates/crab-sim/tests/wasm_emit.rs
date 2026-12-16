@@ -345,6 +345,52 @@ fn uart_bytes_go_through_the_master() {
 }
 
 #[test]
+fn zigbee_switch_preserves_blocks_but_omits_hardware_capability_when_off() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/pump")).unwrap();
+    project.config.board.fqbn = "esp32:esp32:esp32c6".into();
+    project.config.board.model = None;
+    for (kind, x) in [("zigbee_join", 100), ("zigbee_on_off", 260)] {
+        let id = project.add_block(&lib, kind, crab_core::BlockPos { sheet: 1, x, y: 100 }).unwrap();
+        if kind == "zigbee_join" {
+            project.take_service_off_board(&id).unwrap();
+        }
+    }
+    assert!(project.zigbee_enabled(), "legacy projects stay enabled");
+    for enabled in [true, false] {
+        project.config.run.zigbee_enabled = Some(enabled);
+        let program = Program::build(&project, &lib).unwrap();
+        let built = program.wasm_module(1).unwrap();
+        assert_eq!(built.needs.iter().any(|s| s == "zigbee"), enabled);
+        assert_eq!(project.logic.blocks.iter().filter(|b| b.kind.starts_with("zigbee_")).count(), 2);
+    }
+}
+
+#[test]
+fn uart_readers_on_two_ports_consume_separate_buffers() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/uart_bytes")).unwrap();
+    let mut reader = project.logic.blocks.iter().find(|b| b.kind == "uart_read").unwrap().clone();
+    reader.id = "other_reader".into();
+    reader.params.insert("port".into(), crab_core::ParamValue::Int(1));
+    project.logic.blocks.push(reader);
+    project.config.uart.push(crab_core::UartConfig::new(1));
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module(1).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
+    module.io_mut().uart_rx.entry(1).or_default().extend([1, 2, 3]);
+    module.io_mut().uart_rx.entry(2).or_default().extend([65, 66]);
+    module.step(10).unwrap();
+    assert_eq!(module.io().uart_rx[&1].front(), Some(&2));
+    assert_eq!(module.io().uart_rx[&2].front(), Some(&66));
+    module.step(10).unwrap();
+    assert_eq!(module.io().uart_rx[&1].front(), Some(&3));
+    assert!(module.io().uart_rx[&2].is_empty());
+    assert!(module.io().uart_tx[&2].contains(&(66, 0)));
+}
+
+#[test]
 fn uart_lines_and_strings_work_in_a_module() {
     let lib = library();
     let project = Project::load(repo_path("examples/text_wasm")).unwrap();
@@ -1024,6 +1070,53 @@ fn uart_frame_format_comes_from_an_input() {
     let io = module.io();
     assert_eq!(io.uart_format.get(&2).map(String::as_str), Some("8E1"));
     assert_eq!(io.uart_speed.get(&2), Some(&19200));
+}
+
+#[test]
+fn uart_control_uses_project_port_and_validates_commands() {
+    use crab_core::{ParamValue, UartConfig};
+    let lib = library();
+    let mut project = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_uartfmt")).unwrap();
+    let control = project.logic.blocks.iter_mut().find(|b| b.id == "cfg").unwrap();
+    control.kind = "uart_control".into();
+    control.params.clear();
+    control.params.insert("port".into(), ParamValue::Int(2));
+    project.config.uart.push(UartConfig::new(2));
+
+    let run = |format: &str, apply: bool, rate: i64| {
+        let mut project = project.clone();
+        let control = project.logic.blocks.iter_mut().find(|b| b.id == "cfg").unwrap();
+        control.consts.insert("apply".into(), ParamValue::Bool(apply));
+        control.consts.insert("new_speed".into(), ParamValue::Int(rate));
+        let src = project.logic.blocks.iter_mut().find(|b| b.id == "fmt").unwrap();
+        src.params.insert("value".into(), ParamValue::Text(format.into()));
+        let program = Program::build(&project, &lib).unwrap();
+        let built = program.wasm_module_with(1, true).unwrap();
+        let manifest = Manifest::parse(&built.manifest).unwrap();
+        let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+        module.step(10).unwrap();
+        let io = module.io();
+        let first = (io.uart_speed[&2], io.uart_format.get(&2).cloned());
+        // Simulate a separate observed hardware change. A held input must not reapply.
+        module.io_mut().uart_speed.insert(2, 38_400);
+        module.step(10).unwrap();
+        assert_eq!(module.io().uart_speed[&2], 38_400);
+        first
+    };
+    assert_eq!(run("8E1", true, 19200), (19200, Some("8E1".into())));
+    assert_eq!(run("8E1", false, 19200), (9600, None));
+    assert_eq!(run("invalid", true, 19200), (9600, None));
+    assert_eq!(run("8E1", true, 200), (9600, None));
+    assert_eq!(run("", true, 19200), (19200, None));
+    assert_eq!(run("8E1", true, 0), (9600, Some("8E1".into())));
+
+    let mut conflict = project.clone();
+    let mut duplicate = conflict.logic.block("cfg").unwrap().clone();
+    duplicate.id = "other".into();
+    conflict.logic.blocks.push(duplicate);
+    assert!(Program::build(&conflict, &lib).is_err());
+    project.config.uart.clear();
+    assert!(Program::build(&project, &lib).is_err());
 }
 
 #[test]

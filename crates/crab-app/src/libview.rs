@@ -77,6 +77,8 @@ pub fn view(lib: &Library, model: Option<&str>, user_dir: &Path) -> LibraryView 
             || [IO_GROUP, WEB_GROUP, DISPLAY_GROUP, RADIO_GROUP].contains(&info.group.as_str())
             || crab_core::project::MODBUS_KINDS.contains(&kind)
             || crab_core::project::UART_KINDS.contains(&kind)
+            || kind == "uart_control"
+            || crab_core::project::ZIGBEE_KINDS.contains(&kind)
             || crab_core::project::is_screen_kind(kind)
             || info.hidden
             || !info.fits_board(model)

@@ -1,14 +1,15 @@
 import { useState, type ReactNode } from "react";
 import * as api from "@crab/shared/api";
-import type { BlockRow, BusEdit, DisplayGroup, I2cTree, RoleGroup, TagItem, UartItem, UartTree } from "@crab/shared/api";
+import type { BlockRow, BusEdit, DisplayGroup, I2cTree, RoleGroup, TagItem, UartItem, UartTree, ZigbeeTree } from "@crab/shared/api";
 import type { MenuItem } from "@/components/ContextMenu";
 import { Switch } from "@/components/Switch";
 import { Empty, SubGroup, TreeRow } from "@/components/treeParts";
 import { SettingsIcon } from "@/components/SettingsIcon";
 import { UartDialog } from "@/components/UartDialog";
+import { UartReadDialog } from "@/components/UartReadDialog";
 import { I2cDialog } from "@/components/I2cDialog";
 import { cn } from "@/lib/utils";
-import { TAG_DRAG_TYPE } from "@crab/shared/logic/tags";
+import { TAG_DRAG_TYPE, UART_DRAG_TYPE } from "@crab/shared/logic/tags";
 
 const NOT_ON_SHEET = "Не стоит на листе";
 
@@ -41,7 +42,9 @@ function useBus({ onReload, onError }: BusActions) {
  * A block waiting in the tree or standing on a sheet, as `radiopanel::row` in egui: dragged onto a
  * sheet whole, a click finds it, a double click opens its properties, the menu deletes it.
  */
-function BlockLine({ row, actions, extra }: { row: BlockRow; actions: BusActions; extra?: ReactNode }) {
+function BlockLine({ row, actions, extra, managed = false }: {
+  row: BlockRow; actions: BusActions; extra?: ReactNode; managed?: boolean;
+}) {
   const bus = useBus(actions);
   return (
     <>
@@ -49,7 +52,7 @@ function BlockLine({ row, actions, extra }: { row: BlockRow; actions: BusActions
         name={row.caption}
         ty={row.ty}
         detail=""
-        missing={!row.placed}
+        missing={!row.placed && !managed}
         missingTitle={NOT_ON_SHEET}
         title={
           row.placed
@@ -60,13 +63,13 @@ function BlockLine({ row, actions, extra }: { row: BlockRow; actions: BusActions
           e.dataTransfer.setData(TAG_DRAG_TYPE, row.id);
           e.dataTransfer.effectAllowed = "copy";
         }}
-        onClick={() => (row.placed ? actions.onFind(row.id) : actions.onNotice(NOT_ON_SHEET))}
+        onClick={() => (row.placed ? actions.onFind(row.id) : !managed && actions.onNotice(NOT_ON_SHEET))}
         onDoubleClick={() => actions.onSettings(row.id)}
         onContextMenu={(x, y) => {
           const items: MenuItem[] = [];
           if (row.placed) items.push({ label: "Найти на плате", onSelect: () => actions.onFind(row.id) });
           items.push({ label: "Свойства…", onSelect: () => actions.onSettings(row.id) });
-          items.push({
+          if (!managed) items.push({
             label: "Удалить из проекта",
             danger: true,
             onSelect: () => bus({ action: "remove", id: row.id }),
@@ -184,15 +187,68 @@ function TagGroup({ owner, tags, actions }: { owner: string; tags: TagItem[]; ac
 }
 
 /** «Сеть → Modbus». */
-export function ModbusFolder({ groups, actions }: { groups: RoleGroup[]; actions: BusActions }) {
+export function ModbusFolder({ groups, actions, enabled, tcpAvailable = false }: { groups: RoleGroup[]; actions: BusActions; enabled?: boolean; tcpAvailable?: boolean }) {
+  const toggle = async (on: boolean) => {
+    try {
+      await api.serviceEdit({ action: "toggle", kind: "modbus", on });
+      await actions.onReload();
+      if (groups.some((g) => g.blocks.length > 0)) {
+        actions.onNotice("Настройка Modbus применится после загрузки проекта и перезапуска контроллера.");
+      }
+    } catch (error) {
+      actions.onError(error);
+    }
+  };
+  const visible = groups.filter((group) => tcpAvailable || !group.kind.startsWith("modbus_tcp_"));
   return (
-    <SubGroup title="Modbus" defaultOpen={groups.some((g) => g.blocks.length > 0)}>
-      <Roles groups={groups} actions={actions} />
-    </SubGroup>
+    <div>
+      <div className="flex items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs hover:bg-accent/60">
+        <span className={cn("min-w-0 flex-1 truncate font-medium", !enabled && "text-muted-foreground")}>Modbus</span>
+        <Switch
+          checked={enabled ?? false}
+          disabled={enabled === undefined}
+          label={enabled === undefined ? "Modbus: нужен обновлённый редактор" : enabled ? "Выключить: Modbus" : "Включить: Modbus"}
+          onChange={(on) => void toggle(on)}
+        />
+      </div>
+      {enabled && <div className="my-1.5 pl-3"><Roles groups={visible} actions={actions} /></div>}
+    </div>
   );
 }
 
 /** «Радио → LoRa E220». */
+export function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusActions }) {
+  const bus = useBus(actions);
+  if (!zigbee) return null;
+  const toggle = async (on: boolean) => {
+    try {
+      await api.serviceEdit({ action: "toggle", kind: "zigbee", on });
+      await actions.onReload();
+      if (zigbee.join.length + zigbee.on_off.length > 0) {
+        actions.onNotice("Настройки Zigbee применятся после загрузки проекта и перезапуска контроллера.");
+      }
+    } catch (error) {
+      actions.onError(error);
+    }
+  };
+  return (
+    <div>
+      <div className="flex items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs hover:bg-accent/60">
+        <span className={cn("min-w-0 flex-1 truncate font-medium", !zigbee.enabled && "text-muted-foreground")}>Zigbee</span>
+        <Switch checked={zigbee.enabled} label={zigbee.enabled ? "Выключить Zigbee" : "Включить Zigbee"} onChange={(on) => void toggle(on)} />
+      </div>
+      {zigbee.enabled && <div className="my-1.5 pl-3">
+        {zigbee.join.map((row) => <BlockLine key={row.id} row={{ ...row, caption: "Подключение к сети" }} actions={actions} managed />)}
+        {(zigbee.join.length > 0 || zigbee.on_off.length > 0) && <SubGroup title="Вкл/выкл" count={zigbee.on_off.length}
+          defaultOpen={false} addTitle={zigbee.join.length > 0 && zigbee.on_off.length === 0 ? "Добавить Zigbee Вкл/выкл" : undefined}
+          expandOnAdd onAdd={() => bus({ action: "add", kind: "zigbee_on_off" })}>
+          {zigbee.on_off.map((row) => <BlockLine key={row.id} row={row} actions={actions} />)}
+        </SubGroup>}
+      </div>}
+    </div>
+  );
+}
+
 export function RadioFolder({ groups, actions }: { groups: RoleGroup[]; actions: BusActions }) {
   const used = groups.some((g) => g.blocks.length > 0);
   return (
@@ -208,52 +264,36 @@ export function RadioFolder({ groups, actions }: { groups: RoleGroup[]; actions:
 export function UartFolder({ uart, actions }: { uart: UartTree; actions: BusActions }) {
   const bus = useBus(actions);
   const [dialog, setDialog] = useState<UartItem | null>(null);
+  const [addRead, setAddRead] = useState(false);
   const used = uart.ports.some((p) => p.config || p.users.length > 0);
 
   const portRow = (p: UartItem) => {
     let caption = `UART${p.number}`;
-    if (p.block) caption += ` · настроен блоком «${p.block}»`;
-    else if (p.config) caption += ` · ${p.config.speed} ${p.config.format}`;
-    if (p.users.length > 0) caption += ` · используют: ${p.users.join(", ")}`;
+    if (p.config) caption += ` · ${p.config.speed} ${p.config.format}`;
+    if (p.users.length > 0) caption += ` · использует: ${p.users.join(", ")}`;
     if (p.missing) caption += " · нет на этой плате";
-    const open = () => {
-      if (p.block) actions.onSettings(p.block);
-      else if (p.config) setDialog(p);
-    };
+    const canConfigure = p.config !== null && !p.missing;
     return (
-      <div
-        key={p.number}
-        role="button"
-        tabIndex={0}
-        title={
-          p.block ? "Двойной щелчок — настройки блока, который настраивает этот UART" : "Двойной щелчок — настройки"
-        }
-        onDoubleClick={open}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") open();
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          const items: MenuItem[] = [];
-          if (p.block || p.config) items.push({ label: "Настройки…", onSelect: open });
-          if (!p.block && p.config) {
-            items.push({
-              label: "Выключить",
-              onSelect: () => bus({ action: "uart_toggle", number: p.number, on: false }),
-            });
-          }
-          if (items.length > 0) actions.onMenu(e.clientX, e.clientY, items);
-        }}
-        className="flex cursor-default items-center gap-2 rounded-md px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span className={cn("min-w-0 flex-1 truncate", p.missing && "text-destructive")}>{caption}</span>
-        {!p.block && (
+      <div key={p.number}>
+        <div
+          title={p.pullable ? "Потяни на схему; двойной щелчок — настройки UART" : canConfigure ? "Двойной щелчок: настройки UART" : undefined}
+          draggable={p.pullable || undefined}
+          onDragStart={p.pullable ? (e) => {
+            e.dataTransfer.setData(UART_DRAG_TYPE, String(p.number));
+            e.dataTransfer.effectAllowed = "copy";
+          } : undefined}
+          onClick={p.control ? () => actions.onFind(p.control!) : undefined}
+          onDoubleClick={canConfigure ? () => setDialog(p) : undefined}
+          className="flex cursor-default items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span className={cn("min-w-0 flex-1 truncate", p.missing && "text-destructive")}>{caption}</span>
           <Switch
-            checked={p.config !== null}
-            label={p.config ? `Выключить UART${p.number}` : `Включить UART${p.number}`}
-            onChange={(on) => bus({ action: "uart_toggle", number: p.number, on })}
+              checked={p.config !== null}
+              disabled={Boolean(p.block)}
+              label={p.config ? `Выключить UART${p.number}` : `Включить UART${p.number}`}
+              onChange={(on) => bus({ action: "uart_toggle", number: p.number, on })}
           />
-        )}
+        </div>
       </div>
     );
   };
@@ -263,8 +303,6 @@ export function UartFolder({ uart, actions }: { uart: UartTree; actions: BusActi
       card
       title="UART"
       defaultOpen={used}
-      addTitle="Добавить блок настройки UART (скорость и выводы со схемы)"
-      onAdd={() => bus({ action: "add", kind: "uart_config" })}
     >
       <p className="px-2 text-[11px] leading-snug text-muted-foreground">
         USB — заливка, отладка и монитор порта, без настроек. UART0 у ESP32 занят USB-мостом, у ESP32-C3/S3 — свободный
@@ -274,8 +312,9 @@ export function UartFolder({ uart, actions }: { uart: UartTree; actions: BusActi
       <SubGroup
         title="Чтение"
         count={uart.reads.length}
-        addTitle={uart.can_add_read ? "Добавить блок чтения UART (он один на порт)" : undefined}
-        onAdd={uart.can_add_read ? () => bus({ action: "add", kind: "uart_read" }) : undefined}
+        expandOnAdd
+        addTitle={uart.read_ports !== undefined || uart.can_add_read ? "Добавить чтение UART" : undefined}
+        onAdd={() => uart.read_ports !== undefined ? setAddRead(true) : bus({ action: "add", kind: "uart_read" })}
       >
         {uart.reads.length === 0 ? (
           <Empty text="нет" />
@@ -295,8 +334,11 @@ export function UartFolder({ uart, actions }: { uart: UartTree; actions: BusActi
           uart.sends.map((r) => <BlockLine key={r.id} row={r} actions={actions} />)
         )}
       </SubGroup>
+      {addRead && uart.read_ports && (
+        <UartReadDialog ports={uart.read_ports} onClose={() => setAddRead(false)} onSaved={actions.onReload} />
+      )}
       {dialog?.config && (
-        <UartDialog config={dialog.config} onClose={() => setDialog(null)} onSaved={actions.onReload} />
+        <UartDialog config={dialog.config} legacy={Boolean(dialog.block)} onClose={() => setDialog(null)} onSaved={actions.onReload} />
       )}
     </SubGroup>
   );
@@ -353,7 +395,7 @@ export function DisplaysFolder({
                       actions.onSettings(d.row.id);
                     }}
                     onKeyDown={(e) => e.stopPropagation()}
-                    className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                    className="inline-flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
                     <SettingsIcon className="size-3.5" />
                   </button>
@@ -406,7 +448,7 @@ export function I2cFolder({ i2c, actions }: { i2c: I2cTree; actions: BusActions 
           e.preventDefault();
           actions.onMenu(e.clientX, e.clientY, [{ label: "Выводы шины…", onSelect: () => setDialog(true) }]);
         }}
-        className="flex cursor-default items-center gap-2 rounded-md px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex cursor-default items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="min-w-0 flex-1 truncate">{caption}</span>
         <span className="shrink-0 text-[11px] text-muted-foreground">{i2c.users.length}</span>
