@@ -281,7 +281,7 @@ pub fn chip_uarts(chip: Chip) -> &'static [u8] {
     match chip {
         Chip::Esp32 => &[1, 2],
         Chip::Esp32S3 => &[0, 1, 2],
-        Chip::Esp32C3 | Chip::Esp32C3SuperMini => &[0, 1],
+        Chip::Esp32C3 | Chip::Esp32C3SuperMini | Chip::Esp32C6 => &[0, 1],
     }
 }
 

@@ -846,6 +846,7 @@ const MOCK_CONTROLLERS: ControllerOption[] = [
   { fqbn: "esp32:esp32:esp32", name: "ESP32", hint: "Wi-Fi и Bluetooth, основной выбор", main: true },
   { fqbn: "esp32:esp32:esp32c3", name: "ESP32-C3", hint: "Компактный, Wi-Fi, мало памяти", main: true },
   { fqbn: "esp32:esp32:esp32s3", name: "ESP32-S3", hint: "Быстрый, больше входов и памяти", main: true },
+  { fqbn: "esp32:esp32:esp32c6", name: "ESP32-C6", hint: "Wi-Fi 6, IEEE 802.15.4", main: true },
   { fqbn: "esp32:esp32:esp32s2", name: "ESP32-S2", hint: "USB без Wi-Fi", main: false },
   { fqbn: "esp32:esp32:esp32doit", name: "DOIT DEVKIT V1", hint: "Плата ESP32 DOIT", main: false },
   { fqbn: "esp32:esp32:nodemcu-32s", name: "NodeMCU-32S", hint: "Плата NodeMCU-32S", main: false },

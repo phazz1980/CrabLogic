@@ -10,6 +10,33 @@ use crab_kernel::lease::{Fault, Hal, PinUse};
 use esp_idf_svc::sys;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(chip = "esp32c6")]
+extern "C" {
+    fn crab_zigbee_call(command: i32, value: i32) -> i32;
+}
+
+#[cfg(chip = "esp32c6")]
+fn zigbee_call(command: i32, value: i32) -> i32 {
+    static HAS_PARTITIONS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ready = *HAS_PARTITIONS.get_or_init(|| {
+        [c"zb_storage", c"zb_fct"].into_iter().all(|name| {
+            // SAFETY: the partition names are valid nul-terminated strings.
+            !unsafe {
+                sys::esp_partition_find_first(
+                    sys::esp_partition_type_t_ESP_PARTITION_TYPE_DATA,
+                    sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_ANY,
+                    name.as_ptr(),
+                )
+            }.is_null()
+        })
+    });
+    if !ready {
+        return if command == 3 { sys::ESP_ERR_NOT_FOUND as i32 } else { 0 };
+    }
+    // SAFETY: the shim accepts integers and communicates with the Zigbee task by atomics.
+    unsafe { crab_zigbee_call(command, value) }
+}
+
 /// Pins a module may drive on the C3: 11–17 are the SPI flash, 18–19 the USB console.
 #[cfg(chip = "esp32c3")]
 fn usable(pin: u8) -> bool {
@@ -18,6 +45,16 @@ fn usable(pin: u8) -> bool {
 
 /// Pins a module may read on the C3: the same as it may drive.
 #[cfg(chip = "esp32c3")]
+fn readable(pin: u8) -> bool {
+    usable(pin)
+}
+
+#[cfg(chip = "esp32c6")]
+fn usable(pin: u8) -> bool {
+    matches!(pin, 0..=11 | 14..=23)
+}
+
+#[cfg(chip = "esp32c6")]
 fn readable(pin: u8) -> bool {
     usable(pin)
 }
@@ -131,6 +168,8 @@ pub fn uptime_ms() -> u64 {
 pub fn out_register() -> u32 {
     #[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
     const GPIO_OUT_REG: *const u32 = 0x6000_4004 as *const u32;
+    #[cfg(chip = "esp32c6")]
+    const GPIO_OUT_REG: *const u32 = 0x6009_1004 as *const u32;
     #[cfg(chip = "esp32")]
     const GPIO_OUT_REG: *const u32 = 0x3FF4_4004 as *const u32;
     // SAFETY: a readable register of the chip; reading has no side effects.
@@ -285,6 +324,11 @@ impl BoardDevices {
                     web::call(op, a(1), a(2), a(3), a(4), &mut mem)
                 } else if (30..=33).contains(&op) {
                     sparkplug::call(op, a(1), a(2), a(3), &mut mem)
+                } else if op == 34 {
+                    #[cfg(chip = "esp32c6")]
+                    { zigbee_call(a(1), a(2)) }
+                    #[cfg(not(chip = "esp32c6"))]
+                    { 0 }
                 } else {
                     net::call(op, a(1), a(2), a(3), &mut mem)
                 }))

@@ -17,6 +17,7 @@ const CHIPS: readonly { id: string; label: string; fqbn: string }[] = [
   { id: "esp32", label: "ESP32", fqbn: "esp32:esp32:esp32" },
   { id: "esp32c3", label: "ESP32-C3", fqbn: "esp32:esp32:esp32c3" },
   { id: "esp32s3", label: "ESP32-S3", fqbn: "esp32:esp32:esp32s3" },
+  { id: "esp32c6", label: "ESP32-C6", fqbn: "esp32:esp32:esp32c6" },
 ];
 
 /** All known FQBN boards offered in «Плата (FQBN) ▾» and «Создать на основе ▾». */
@@ -24,6 +25,7 @@ const FQBN_TEMPLATES: readonly { name: string; chip: string; fqbn: string }[] = 
   { name: "ESP32 Dev Module", chip: "esp32", fqbn: "esp32:esp32:esp32" },
   { name: "ESP32-S2 Dev Module", chip: "esp32", fqbn: "esp32:esp32:esp32s2" },
   { name: "ESP32-S3 Dev Module", chip: "esp32s3", fqbn: "esp32:esp32:esp32s3" },
+  { name: "ESP32-C6 Dev Module", chip: "esp32c6", fqbn: "esp32:esp32:esp32c6" },
   { name: "ESP32-C3 Dev Module", chip: "esp32c3", fqbn: "esp32:esp32:esp32c3" },
   { name: "DOIT ESP32 DEVKIT V1", chip: "esp32", fqbn: "esp32:esp32:esp32doit-devkit-v1" },
   { name: "NodeMCU-32S", chip: "esp32", fqbn: "esp32:esp32:nodemcu-32s" },

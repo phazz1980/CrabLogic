@@ -8,7 +8,7 @@ use esp_idf_svc::sys;
 const PWM_BITS: u32 = 8;
 const PWM_HZ: u32 = 1000;
 /// LEDC channels in low-speed mode: 8 on the ESP32 and ESP32-S3, 6 on the C3.
-#[cfg(chip = "esp32c3")]
+#[cfg(any(chip = "esp32c3", chip = "esp32c6"))]
 const PWM_CHANNELS: usize = 6;
 #[cfg(any(chip = "esp32", chip = "esp32s3"))]
 const PWM_CHANNELS: usize = 8;
@@ -52,11 +52,11 @@ mod cont {
     /// Channels of one pattern (ADC1 has at most 8 on ESP32, 5 on C3, 10 on S3).
     const MAX_PATTERN: usize = 10;
     /// Bytes of one result: TYPE2 on the C3 and S3, TYPE1 on the ESP32.
-    #[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
+    #[cfg(any(chip = "esp32c3", chip = "esp32c6", chip = "esp32s3"))]
     const RESULT_BYTES: usize = 4;
     #[cfg(chip = "esp32")]
     const RESULT_BYTES: usize = 2;
-    #[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
+    #[cfg(any(chip = "esp32c3", chip = "esp32c6", chip = "esp32s3"))]
     const FORMAT: sys::adc_digi_output_format_t =
         sys::adc_digi_output_format_t_ADC_DIGI_OUTPUT_FORMAT_TYPE2;
     #[cfg(chip = "esp32")]

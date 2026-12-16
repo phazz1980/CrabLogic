@@ -1,0 +1,28 @@
+[block]
+type = "zigbee_join"
+name = "Zigbee: сеть"
+symbol = "ZB"
+group = "Сеть"
+single = true
+description = "Конечное устройство ESP32-C6. Фронт Join запускает одну попытку подключения к открытому координатору."
+
+[[input]]
+name = "join"
+type = "bool"
+label = "Join"
+default = false
+
+[[output]]
+name = "joined"
+type = "bool"
+label = "В сети"
+
+[[output]]
+name = "busy"
+type = "bool"
+label = "Подключение"
+
+[[output]]
+name = "error"
+type = "int"
+label = "Ошибка"

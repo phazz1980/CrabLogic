@@ -18,7 +18,7 @@ use crate::app::{EditorApp, LogLevel};
 use crate::pictures::Pictures;
 
 /// Chip families a user board may be built on.
-const CHIPS: [Chip; 3] = [Chip::Esp32, Chip::Esp32C3, Chip::Esp32S3];
+const CHIPS: [Chip; 4] = [Chip::Esp32, Chip::Esp32C3, Chip::Esp32C6, Chip::Esp32S3];
 
 /// Peripherals the editor knows how to set up: block type, caption, name of the new
 /// block, prefix of the channel names.
@@ -322,6 +322,7 @@ fn default_fqbn(chip: Chip) -> &'static str {
     match chip {
         Chip::Esp32C3 | Chip::Esp32C3SuperMini => "esp32:esp32:esp32c3",
         Chip::Esp32S3 => "esp32:esp32:esp32s3",
+        Chip::Esp32C6 => "esp32:esp32:esp32c6",
         Chip::Esp32 => "esp32:esp32:esp32",
     }
 }

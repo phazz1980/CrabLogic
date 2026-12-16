@@ -10,6 +10,11 @@ linker = "ldproxy"
 runner = "espflash flash --monitor --flash-mode qio --partition-table partitions.csv"
 rustflags = ["--cfg", "espidf_time64"]
 
+[target.riscv32imac-esp-espidf]
+linker = "ldproxy"
+runner = "espflash flash --chip esp32c6 --monitor --flash-mode qio --partition-table partitions.esp32c6.csv"
+rustflags = ["--cfg", "espidf_time64"]
+
 # Classic ESP32 (Xtensa): `cargo +esp build --release --target xtensa-esp32-espidf` (toolchain from
 # `espup install --std --targets esp32`; see README).
 [target.xtensa-esp32-espidf]

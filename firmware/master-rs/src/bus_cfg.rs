@@ -157,7 +157,7 @@ pub fn pin_ok(chip: Chip, pin: i32, as_output: bool) -> bool {
 /// UART ports a module may use: UART0 is the console; the C3 has UART1 only.
 fn port_ok(chip: Chip, port: i32) -> bool {
     match chip {
-        Chip::Esp32c3 => port == 1,
+        Chip::Esp32c3 | Chip::Esp32c6 => port == 1,
         Chip::Esp32 | Chip::Esp32s3 => matches!(port, 1 | 2),
     }
 }

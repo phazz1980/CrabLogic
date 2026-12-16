@@ -242,12 +242,14 @@ fn system_info() -> SystemInfo {
         uptime_s: (uptime_us / 1_000_000) as u32,
         chip: if cfg!(chip = "esp32c3") {
             "ESP32-C3".into()
+        } else if cfg!(chip = "esp32c6") {
+            "ESP32-C6".into()
         } else if cfg!(chip = "esp32s3") {
             "ESP32-S3".into()
         } else {
             "ESP32".into()
         },
-        cpu_mhz: if cfg!(chip = "esp32c3") { 160 } else { 240 },
+        cpu_mhz: if cfg!(any(chip = "esp32c3", chip = "esp32c6")) { 160 } else { 240 },
         heap_free,
         heap_total,
         flash_size,

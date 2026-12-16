@@ -31,7 +31,7 @@ const NO_OWNER: usize = usize::MAX;
 static CURRENT: AtomicUsize = AtomicUsize::new(NO_OWNER);
 
 /// Default I²C pins of the Arduino core (`Wire.begin()`).
-#[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
+#[cfg(any(chip = "esp32c3", chip = "esp32c6", chip = "esp32s3"))]
 const DEFAULT_SDA_SCL: (i32, i32) = (8, 9);
 #[cfg(chip = "esp32")]
 const DEFAULT_SDA_SCL: (i32, i32) = (21, 22);

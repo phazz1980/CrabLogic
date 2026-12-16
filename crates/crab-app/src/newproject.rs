@@ -47,6 +47,7 @@ const CONTROLLERS: &[(&str, &str, &str, bool)] = &[
         "Много памяти, дисплеи",
         true,
     ),
+    ("esp32:esp32:esp32c6", "ESP32-C6", "Wi-Fi 6, IEEE 802.15.4", true),
     ("esp32:esp32:esp32s2", "ESP32-S2 Dev Module", "", false),
     (
         "esp32:esp32:esp32doit-devkit-v1",

@@ -1,0 +1,24 @@
+[block]
+type = "zigbee_on_off"
+name = "Zigbee: Вкл/Выкл"
+symbol = "ZB On/Off"
+group = "Сеть"
+single = true
+description = "Стандартное Zigbee-устройство On/Off, endpoint 10. Фронт Set записывает Value. Out показывает состояние устройства."
+
+[[input]]
+name = "set"
+type = "bool"
+label = "Set"
+default = false
+
+[[input]]
+name = "value"
+type = "bool"
+label = "Value"
+default = false
+
+[[output]]
+name = "out"
+type = "bool"
+label = "Out"

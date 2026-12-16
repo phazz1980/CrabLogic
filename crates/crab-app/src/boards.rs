@@ -63,6 +63,7 @@ pub fn chip_pins(chip: &str) -> Result<Vec<ChipPinOption>, String> {
         "esp32" => Chip::Esp32,
         "esp32c3" => Chip::Esp32C3,
         "esp32s3" => Chip::Esp32S3,
+        "esp32c6" => Chip::Esp32C6,
         _ => return Err(format!("неизвестный чип «{chip}»")),
     };
     Ok(chip

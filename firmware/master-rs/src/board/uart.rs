@@ -18,7 +18,7 @@ use esp_idf_svc::sys;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-#[cfg(chip = "esp32c3")]
+#[cfg(any(chip = "esp32c3", chip = "esp32c6"))]
 const PORTS: usize = 2;
 #[cfg(any(chip = "esp32", chip = "esp32s3"))]
 const PORTS: usize = 3;
@@ -26,6 +26,8 @@ const PORTS: usize = 3;
 /// Pins of a port when the block leaves them at -1: those of the Arduino core 3 (never the flash
 /// pins the UART1 of the ESP32 has by default in ESP-IDF).
 #[cfg(chip = "esp32c3")]
+const DEFAULT_PINS: [(i32, i32); PORTS] = [(-1, -1), (18, 19)];
+#[cfg(chip = "esp32c6")]
 const DEFAULT_PINS: [(i32, i32); PORTS] = [(-1, -1), (18, 19)];
 #[cfg(chip = "esp32")]
 const DEFAULT_PINS: [(i32, i32); PORTS] = [(-1, -1), (26, 27), (16, 17)];

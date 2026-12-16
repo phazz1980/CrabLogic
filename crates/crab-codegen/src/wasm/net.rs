@@ -74,9 +74,50 @@ impl Emitter<'_, '_> {
             "wifi" => self.wifi_block(inst)?,
             "ethernet" => self.ethernet_block(inst)?,
             "ntp" => self.ntp_block(inst)?,
+            "zigbee_join" | "zigbee_on_off" => {
+                if crab_core::pins::Chip::of_board(&self.program.project.config.board)
+                    != Some(crab_core::pins::Chip::Esp32C6)
+                {
+                    return Err(self.unsupported(inst, "Zigbee requires ESP32-C6"));
+                }
+                if inst.block.kind == "zigbee_on_off"
+                    && !self.program.blocks.iter().any(|b| b.block.kind == "zigbee_join")
+                {
+                    return Err(self.unsupported(inst, "Zigbee On/Off requires the Zigbee network block"));
+                }
+                self.zigbee_block(inst);
+            }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn zigbee_block(&mut self, inst: &Instance) {
+        self.extras.insert("zigbee");
+        if inst.block.kind == "zigbee_join" {
+            let prev = self.state_i();
+            let trigger = self.tmp_i();
+            self.rising_edge(inst, Self::in_pos(inst, "join"), prev);
+            self.op(I::LocalSet(trigger));
+            self.net_call(34, 0, A::L(trigger), A::C(0));
+            self.op(I::Drop);
+            for (name, command) in [("joined", 1), ("busy", 2), ("error", 3)] {
+                self.net_call(34, command, A::C(0), A::C(0));
+                self.set_named(inst, name, Ty::I);
+            }
+        } else {
+            let prev = self.state_i();
+            self.rising_edge(inst, Self::in_pos(inst, "set"), prev);
+            self.op(I::If(BlockType::Empty));
+            let value = self.tmp_i();
+            self.flag(inst, Self::in_pos(inst, "value"));
+            self.op(I::LocalSet(value));
+            self.net_call(34, 5, A::L(value), A::C(0));
+            self.op(I::Drop);
+            self.op(I::End);
+            self.net_call(34, 4, A::C(0), A::C(0));
+            self.set_named(inst, "out", Ty::I);
+        }
     }
 
     /// The address on the stack (first octet in the lowest byte, 0: none) into the text output

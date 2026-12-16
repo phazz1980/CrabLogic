@@ -1,6 +1,6 @@
 [package]
 name = "crab-master-rs"
-version = "2.5.3"
+version = "2.5.4"
 edition = "2021"
 publish = false
 build = "build.rs"
@@ -32,7 +32,7 @@ wat = "1"
 esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
 
 [[package.metadata.esp-idf-sys.extra_components]]
-component_dirs = ["components/crab_wamr"]
+component_dirs = ["components/crab_wamr", "components/crab_zigbee"]
 
 [profile.release]
 opt-level = 3

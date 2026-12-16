@@ -10,6 +10,7 @@ use core::str::FromStr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chip {
     Esp32c3,
+    Esp32c6,
     Esp32,
     Esp32s3,
 }
@@ -30,6 +31,12 @@ pub fn pin_problem(chip: Chip, pin: i32, input_only_ok: bool) -> Option<&'static
             0..=10 | 20 | 21 => None,
             11..=17 => Some("SPI flash"),
             18 | 19 => Some("USB"),
+            _ => Some("no such pin"),
+        },
+        Chip::Esp32c6 => match pin {
+            12 | 13 => Some("USB"),
+            0..=23 => None,
+            24..=30 => Some("SPI flash"),
             _ => Some("no such pin"),
         },
         Chip::Esp32 => match pin {

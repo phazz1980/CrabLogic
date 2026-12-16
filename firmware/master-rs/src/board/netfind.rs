@@ -23,6 +23,8 @@ const POLL: Duration = Duration::from_millis(500);
 const CHIP: &str = "esp32c3";
 #[cfg(chip = "esp32")]
 const CHIP: &str = "esp32";
+#[cfg(chip = "esp32c6")]
+const CHIP: &str = "esp32c6";
 #[cfg(chip = "esp32s3")]
 const CHIP: &str = "esp32s3";
 

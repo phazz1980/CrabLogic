@@ -1447,6 +1447,7 @@ fn board_name(project: &Project, lib: &Library) -> String {
         "esp32:esp32:esp32" => "ESP32 Dev Module".to_owned(),
         "esp32:esp32:esp32s2" => "ESP32-S2 Dev Module".to_owned(),
         "esp32:esp32:esp32s3" => "ESP32-S3 Dev Module".to_owned(),
+        "esp32:esp32:esp32c6" => "ESP32-C6 Dev Module".to_owned(),
         "esp32:esp32:esp32c3" => "ESP32-C3 Dev Module".to_owned(),
         "esp32:esp32:esp32doit-devkit-v1" => "DOIT ESP32 DEVKIT V1".to_owned(),
         "esp32:esp32:nodemcu-32s" => "NodeMCU-32S".to_owned(),

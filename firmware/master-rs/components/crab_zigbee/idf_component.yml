@@ -1,0 +1,9 @@
+dependencies:
+  espressif/esp-zboss-lib:
+    version: "~1.6.0"
+    rules:
+      - if: target == esp32c6
+  espressif/esp-zigbee-lib:
+    version: "~1.6.0"
+    rules:
+      - if: target == esp32c6

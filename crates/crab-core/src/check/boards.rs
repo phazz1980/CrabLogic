@@ -48,7 +48,16 @@ pub(super) fn check_board_expanders(
 /// A block made for a user board (its relays) works only in a project of that board.
 pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut Report) {
     let model = project.config.board.model.as_deref();
+    let chip = Chip::of_board(&project.config.board);
+    let has_zigbee_join = project.logic.blocks.iter().any(|b| b.kind == "zigbee_join");
     for block in &project.logic.blocks {
+        if matches!(block.kind.as_str(), "zigbee_join" | "zigbee_on_off") {
+            if chip != Some(Chip::Esp32C6) {
+                report.block_error(DiagKind::BoardBlock, &block.id, "Zigbee blocks require ESP32-C6".to_owned());
+            } else if block.kind == "zigbee_on_off" && !has_zigbee_join {
+                report.block_error(DiagKind::BoardBlock, &block.id, "Add the Zigbee network block before using On/Off".to_owned());
+            }
+        }
         let Some(owner) = lib
             .get(&block.kind)
             .and_then(|b| b.def.info.board.as_deref())
@@ -288,6 +297,7 @@ pub(super) fn check_board_pins(
         let risky = match layout.chip() {
             Chip::Esp32 => matches!(gpio, 0 | 12),
             Chip::Esp32S3 => matches!(gpio, 0 | 45 | 46),
+            Chip::Esp32C6 => matches!(gpio, 4 | 5 | 9 | 15),
             Chip::Esp32C3 | Chip::Esp32C3SuperMini => gpio == 9,
         };
         if problem.is_none()
@@ -361,6 +371,7 @@ pub(super) fn check_counters(project: &Project, chip: Option<Chip>, report: &mut
     let (limit, name) = match chip {
         Some(Chip::Esp32) => (PCNT_UNITS_ESP32, "ESP32"),
         Some(Chip::Esp32S3) => (PCNT_UNITS_ESP32_S3, "ESP32-S3"),
+        Some(Chip::Esp32C6) => (4, "ESP32-C6"),
         Some(Chip::Esp32C3 | Chip::Esp32C3SuperMini) => {
             for id in ids {
                 report.push(

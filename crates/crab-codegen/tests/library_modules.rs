@@ -58,7 +58,7 @@ fn every_library_block_builds_a_module() {
                 && kind != "menu"
                 && !matches!(kind, "lora_e220" | "lora_point" | "lora_centre")
                 // A Modbus tag or device needs its master and owner: `modbus_tags_and_devices_build_modules`.
-                && !matches!(kind, "modbus_tag" | "modbus_device")
+                && !matches!(kind, "modbus_tag" | "modbus_device" | "zigbee_join" | "zigbee_on_off")
         })
         .collect();
     blocks.sort_by(|a, b| a.def.info.kind.cmp(&b.def.info.kind));
@@ -76,6 +76,25 @@ fn every_library_block_builds_a_module() {
     }
     let _ = std::fs::remove_dir_all(&root);
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn zigbee_blocks_build_for_c6_and_require_explicit_master_capability() {
+    let lib = library();
+    let root = std::env::temp_dir().join(format!("crab_zigbee_modules_{}", std::process::id()));
+    let b = &lib.get("zigbee_join").unwrap().def;
+    let dir = crab_codegen::block_check::one_block_project(&root, b).unwrap();
+    let mut project = Project::load(&dir).unwrap();
+    let block: crab_core::Block = toml::from_str("id = \"onoff\"\ntype = \"zigbee_on_off\"").unwrap();
+    project.logic.blocks.push(block);
+    assert!(modules(&project, &lib).is_err());
+    project.config.board.fqbn = "esp32:esp32:esp32c6".into();
+    project.config.uart.clear();
+    let prepared = crab_codegen::prepare(&project, &lib);
+    let program = Program::build(&prepared, &lib).unwrap();
+    let module = program.wasm_module_with(1, true).unwrap();
+    assert!(module.needs.iter().any(|n| n == "zigbee"));
+    wasmparser::validate(&module.wasm).unwrap();
 }
 
 /// The page draws widgets in the order of the layout, so a later one lies on top: the module hands

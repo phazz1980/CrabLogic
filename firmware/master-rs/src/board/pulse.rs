@@ -34,7 +34,7 @@ pub(super) const IDLE_US: u32 = 300;
 /// Glitches shorter than this are ignored, ns.
 const FILTER_NS: u32 = 1000;
 /// Hardware memory of one channel, symbols (two levels each).
-#[cfg(any(chip = "esp32c3", chip = "esp32s3"))]
+#[cfg(any(chip = "esp32c3", chip = "esp32c6", chip = "esp32s3"))]
 const MEM_SYMBOLS: usize = 48;
 #[cfg(chip = "esp32")]
 const MEM_SYMBOLS: usize = 128;
@@ -251,7 +251,7 @@ fn levels(symbols: &[u32], out: &mut [u16]) -> usize {
 }
 
 /// LEDC channel for the self-test: the last one, because `analog::pwm_write` takes the first free.
-#[cfg(all(feature = "selftest", chip = "esp32c3"))]
+#[cfg(all(feature = "selftest", any(chip = "esp32c3", chip = "esp32c6")))]
 const TEST_CHANNEL: sys::ledc_channel_t = 5;
 #[cfg(all(feature = "selftest", any(chip = "esp32", chip = "esp32s3")))]
 const TEST_CHANNEL: sys::ledc_channel_t = 7;
@@ -280,6 +280,8 @@ fn pin_problem(pin: i32) -> Option<&'static str> {
     use crab_master_rs::eth_cfg::{pin_problem, Chip};
     #[cfg(chip = "esp32c3")]
     let chip = Chip::Esp32c3;
+    #[cfg(chip = "esp32c6")]
+    let chip = Chip::Esp32c6;
     #[cfg(chip = "esp32")]
     let chip = Chip::Esp32;
     #[cfg(chip = "esp32s3")]

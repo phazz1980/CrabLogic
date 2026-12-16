@@ -39,6 +39,8 @@ use super::spin::Spin;
 
 #[cfg(chip = "esp32c3")]
 const CHIP: Chip = Chip::Esp32c3;
+#[cfg(chip = "esp32c6")]
+const CHIP: Chip = Chip::Esp32c6;
 #[cfg(chip = "esp32")]
 const CHIP: Chip = Chip::Esp32;
 #[cfg(chip = "esp32s3")]
@@ -137,7 +139,7 @@ pub fn take_notes() -> Vec<String> {
 }
 
 /// Whether the W5500 driver took (or is about to take) SPI2.
-#[cfg(chip = "esp32c3")]
+#[cfg(any(chip = "esp32c3", chip = "esp32c6"))]
 pub fn spi2_taken() -> bool {
     SPI2_TAKEN.load(Ordering::Acquire)
 }

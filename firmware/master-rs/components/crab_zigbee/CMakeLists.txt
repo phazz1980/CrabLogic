@@ -1,0 +1,5 @@
+if(CONFIG_IDF_TARGET_ESP32C6)
+  idf_component_register(SRCS "zigbee.c" PRIV_REQUIRES freertos)
+else()
+  idf_component_register()
+endif()

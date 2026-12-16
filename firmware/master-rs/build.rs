@@ -21,7 +21,7 @@ const WAMRC_C3: &[&str] = &[
 ];
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(chip, values(\"esp32\", \"esp32c3\", \"esp32s3\"))");
+    println!("cargo:rustc-check-cfg=cfg(chip, values(\"esp32\", \"esp32c3\", \"esp32c6\", \"esp32s3\"))");
     println!("cargo:rerun-if-changed=build.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("espidf") {
         return;
@@ -29,6 +29,7 @@ fn main() {
     let target = env::var("TARGET").unwrap();
     match target.as_str() {
         "riscv32imc-esp-espidf" => println!("cargo:rustc-cfg=chip=\"esp32c3\""),
+        "riscv32imac-esp-espidf" => println!("cargo:rustc-cfg=chip=\"esp32c6\""),
         "xtensa-esp32-espidf" => println!("cargo:rustc-cfg=chip=\"esp32\""),
         "xtensa-esp32s3-espidf" => println!("cargo:rustc-cfg=chip=\"esp32s3\""),
         _ => panic!("unsupported target: {target}"),

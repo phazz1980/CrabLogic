@@ -16,6 +16,7 @@ use crate::{BoardConfig, Library, Logic, ParamValue};
 pub enum Chip {
     Esp32,
     Esp32C3,
+    Esp32C6,
     Esp32S3,
     /// ESP32-C3 Super Mini: GPIO0–10, 20, 21; LED on GPIO8, BOOT button on GPIO9.
     Esp32C3SuperMini,
@@ -28,7 +29,9 @@ pub fn master_chip_mismatch(board: &BoardConfig, caps: &[String]) -> Option<Stri
     let chip = Chip::of_board(board)?;
     let want = chip.cpu_cap()?;
     let has = |cap: &str| caps.iter().any(|c| c == cap);
-    let found = if has("rv32imc") {
+    let found = if has("esp32c6") {
+        "ESP32-C6"
+    } else if has("rv32imc") {
         "ESP32-C3"
     } else if has("xtensa-esp32s3") {
         "ESP32-S3"
@@ -211,7 +214,7 @@ impl Chip {
     /// LEDC channels of the master (`analog.rs`): 8 on Xtensa, 6 on the C3.
     pub fn pwm_channels(self) -> usize {
         match self {
-            Chip::Esp32C3 | Chip::Esp32C3SuperMini => 6,
+            Chip::Esp32C3 | Chip::Esp32C3SuperMini | Chip::Esp32C6 => 6,
             Chip::Esp32 | Chip::Esp32S3 => 8,
         }
     }
@@ -221,6 +224,7 @@ impl Chip {
         match self {
             Chip::Esp32 => matches!(gpio, 1 | 3),
             Chip::Esp32C3 | Chip::Esp32C3SuperMini => matches!(gpio, 18 | 19),
+            Chip::Esp32C6 => matches!(gpio, 12 | 13),
             Chip::Esp32S3 => false,
         }
     }
@@ -251,7 +255,9 @@ impl Chip {
             Some(Self::Esp32C3)
         } else if board.contains("s3") {
             Some(Self::Esp32S3)
-        } else if ["s2", "c2", "c5", "c6", "h2", "p4"]
+        } else if board.contains("c6") {
+            Some(Self::Esp32C6)
+        } else if ["s2", "c2", "c5", "h2", "p4"]
             .iter()
             .any(|other| board.contains(other))
         {
@@ -266,6 +272,7 @@ impl Chip {
         match self {
             Self::Esp32 => Some("xtensa-esp32"),
             Self::Esp32C3 | Self::Esp32C3SuperMini => Some("rv32imc"),
+            Self::Esp32C6 => Some("esp32c6"),
             Self::Esp32S3 => Some("xtensa-esp32s3"),
         }
     }
@@ -274,6 +281,7 @@ impl Chip {
         match self {
             Self::Esp32 => "ESP32",
             Self::Esp32C3 => "ESP32-C3",
+            Self::Esp32C6 => "ESP32-C6",
             Self::Esp32S3 => "ESP32-S3",
             Self::Esp32C3SuperMini => "ESP32-C3 Super Mini",
         }
@@ -284,6 +292,7 @@ impl Chip {
         match self {
             Self::Esp32 => esp32(),
             Self::Esp32C3 => esp32c3(),
+            Self::Esp32C6 => esp32c6(),
             Self::Esp32S3 => esp32s3(),
             Self::Esp32C3SuperMini => esp32c3_supermini(),
         }
@@ -298,6 +307,7 @@ impl Chip {
         match self {
             Self::Esp32 => Some("esp32"),
             Self::Esp32C3 => Some("esp32c3"),
+            Self::Esp32C6 => Some("esp32c6"),
             Self::Esp32S3 => Some("esp32s3"),
             Self::Esp32C3SuperMini => None,
         }
@@ -305,7 +315,7 @@ impl Chip {
 
     /// Chip family by its id in `board.toml`.
     pub fn from_id(id: &str) -> Option<Self> {
-        [Self::Esp32, Self::Esp32C3, Self::Esp32S3]
+        [Self::Esp32, Self::Esp32C3, Self::Esp32C6, Self::Esp32S3]
             .into_iter()
             .find(|c| c.id() == Some(id))
     }
@@ -517,6 +527,23 @@ fn esp32c3_supermini() -> Vec<PinInfo> {
         .collect()
 }
 
+fn esp32c6() -> Vec<PinInfo> {
+    // The WROOM-1 DevKit exposes GPIO0–23; GPIO24–30 are not available for general use.
+    (0..=23)
+        .map(|gpio| {
+            let mut p = PinInfo::new(gpio);
+            p.adc = u8::from(gpio <= 6);
+            p.strapping = matches!(gpio, 4 | 5 | 8 | 9 | 15);
+            p.warning = match gpio {
+                12 | 13 => Some(USB.to_owned()),
+                16 | 17 => Some(UART0.to_owned()),
+                _ => None,
+            };
+            p
+        })
+        .collect()
+}
+
 fn esp32s3() -> Vec<PinInfo> {
     (0..=21)
         .chain(26..=48)
@@ -638,6 +665,9 @@ mod tests {
         );
         // An old master (no CPU in modcaps) is not judged.
         assert_eq!(master_chip_mismatch(&c3, &caps("flashmod")), None);
+        let c6 = board("esp32:esp32:esp32c6");
+        assert_eq!(master_chip_mismatch(&c6, &caps("flashmod,esp32c6")), None);
+        assert!(master_chip_mismatch(&c6, &caps("aot,rv32imc")).is_some());
         let s3 = board("esp32:esp32:esp32s3");
         assert_eq!(master_chip_mismatch(&s3, &caps("aot,xtensa-esp32s3")), None);
         assert!(master_chip_mismatch(&s3, &caps("rv32imc"))
@@ -658,7 +688,12 @@ mod tests {
             Chip::from_fqbn("esp32:esp32:XIAO_ESP32S3"),
             Some(Chip::Esp32S3)
         );
-        assert_eq!(Chip::from_fqbn("esp32:esp32:esp32c6"), None);
+        assert_eq!(Chip::from_fqbn("esp32:esp32:esp32c6"), Some(Chip::Esp32C6));
+        assert!(Chip::Esp32C6.is_editor_link(12));
+        assert!(Chip::Esp32C6.is_editor_link(13));
+        assert_eq!(Chip::Esp32C6.pin(6).unwrap().adc, 1);
+        assert_eq!(Chip::Esp32C6.pin(7).unwrap().adc, 0);
+        assert!(Chip::Esp32C6.pin(24).is_none());
         assert_eq!(Chip::from_fqbn("avr:avr:uno"), None);
     }
 

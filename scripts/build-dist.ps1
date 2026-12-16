@@ -135,7 +135,8 @@ $masterDir = Join-Path $root 'firmware\master-rs'
 $masters = @(
     @{ chip = 'esp32'; target = 'xtensa-esp32-espidf'; arch = 'xtensa-esp32' },
     @{ chip = 'esp32c3'; target = 'riscv32imc-esp-espidf'; arch = 'rv32imc' },
-    @{ chip = 'esp32s3'; target = 'xtensa-esp32s3-espidf'; arch = 'xtensa-esp32s3' }
+    @{ chip = 'esp32s3'; target = 'xtensa-esp32s3-espidf'; arch = 'xtensa-esp32s3' },
+    @{ chip = 'esp32c6'; target = 'riscv32imac-esp-espidf'; arch = 'esp32c6' }
 )
 if ($BuildMaster) {
     Write-Host '== Сборка Rust-мастера ==' -ForegroundColor Cyan
@@ -148,6 +149,14 @@ if ($BuildMaster) {
         if ($LASTEXITCODE -ne 0) { Fail 'мастер для ESP32 не собран' }
         & cargo +esp build --release --target xtensa-esp32s3-espidf
         if ($LASTEXITCODE -ne 0) { Fail 'мастер для ESP32-S3 не собран' }
+        $previousMcu = $env:MCU
+        try {
+            $env:MCU = 'esp32c6'
+            & cargo +esp build --release --target riscv32imac-esp-espidf
+            if ($LASTEXITCODE -ne 0) { Fail 'ESP32-C6 master build failed' }
+        } finally {
+            $env:MCU = $previousMcu
+        }
     } finally {
         Pop-Location
         $env:LIBCLANG_PATH = $null
@@ -164,7 +173,8 @@ foreach ($m in $masters) {
     }
     New-Item -ItemType Directory -Force $out | Out-Null
     Copy-Item $elf (Join-Path $out 'crab-master-rs.elf') -Force
-    Copy-Item (Join-Path $masterDir 'partitions.csv') $out -Force
+    $partitionName = if ($m.chip -eq 'esp32c6') { 'partitions.esp32c6.csv' } else { 'partitions.csv' }
+    Copy-Item (Join-Path $masterDir $partitionName) (Join-Path $out 'partitions.csv') -Force
     $caps = [regex]::Match($boardSrc, 'const MODCAPS: &str = "([^"]*' + [regex]::Escape($m.arch) + ')"').Groups[1].Value
     "version = `"$version`"`nmodcaps = `"$caps`"`n" | Set-Content -Encoding utf8 (Join-Path $out 'info.toml')
     Write-Host "Мастер $($m.chip): $([math]::Round((Get-Item $elf).Length / 1MB, 1)) МБ (ELF)"

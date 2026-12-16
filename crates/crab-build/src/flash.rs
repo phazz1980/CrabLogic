@@ -23,12 +23,13 @@ pub const INFO_FILE: &str = "info.toml";
 pub enum MasterChip {
     Esp32,
     Esp32c3,
+    Esp32c6,
     Esp32s3,
 }
 
 impl MasterChip {
     /// The chip of a board by its FQBN (`esp32:esp32:<board>`); `None` for boards the Rust master
-    /// does not run on (ESP32-S2/C2/C5/C6/H2/P4, other cores).
+    /// does not run on (ESP32-S2/C2/C5/H2/P4, other cores).
     pub fn of_fqbn(fqbn: &str) -> Option<Self> {
         let mut parts = fqbn.split(':');
         let (vendor, arch, board) = (parts.next()?, parts.next()?, parts.next()?);
@@ -40,7 +41,9 @@ impl MasterChip {
             Some(Self::Esp32c3)
         } else if board.contains("s3") {
             Some(Self::Esp32s3)
-        } else if ["s2", "c2", "c5", "c6", "h2", "p4"]
+        } else if board.contains("c6") {
+            Some(Self::Esp32c6)
+        } else if ["s2", "c2", "c5", "h2", "p4"]
             .iter()
             .any(|chip| board.contains(&format!("esp32{chip}")))
         {
@@ -56,6 +59,7 @@ impl MasterChip {
             Self::Esp32 => "esp32",
             Self::Esp32c3 => "esp32c3",
             Self::Esp32s3 => "esp32s3",
+            Self::Esp32c6 => "esp32c6",
         }
     }
 
@@ -64,6 +68,7 @@ impl MasterChip {
             Self::Esp32 => Chip::Esp32,
             Self::Esp32c3 => Chip::Esp32c3,
             Self::Esp32s3 => Chip::Esp32s3,
+            Self::Esp32c6 => Chip::Esp32c6,
         }
     }
 }
@@ -89,7 +94,7 @@ pub struct MasterImage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum FlashError {
-    #[error("Rust-мастер не работает на плате {0}: нужна ESP32, ESP32-C3 или ESP32-S3")]
+    #[error("Rust-мастер не работает на плате {0}: нужна ESP32, ESP32-C3, ESP32-C6 или ESP32-S3")]
     UnsupportedBoard(String),
     #[error("нет образа мастера для {chip}: ожидался {path}")]
     MissingImage { chip: &'static str, path: PathBuf },
@@ -377,6 +382,7 @@ mod tests {
             MasterChip::of_fqbn("esp32:esp32:esp32s3"),
             Some(MasterChip::Esp32s3)
         );
+        assert_eq!(MasterChip::of_fqbn("esp32:esp32:esp32c6"), Some(MasterChip::Esp32c6));
         assert_eq!(MasterChip::of_fqbn("esp32:esp32:esp32s2"), None);
         assert_eq!(MasterChip::of_fqbn("avr:avr:uno"), None);
     }

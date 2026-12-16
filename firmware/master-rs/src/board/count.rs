@@ -29,16 +29,16 @@ use esp_idf_svc::sys;
 
 const N: usize = COUNTERS as usize;
 /// An interval shorter than this turns the edge timing off (ESP32), µs.
-#[cfg(any(chip = "esp32", chip = "esp32s3"))]
+#[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
 const FAST_US: u32 = 1000;
 /// Below this rate the step turns the edge timing back on, Hz.
-#[cfg(any(chip = "esp32", chip = "esp32s3"))]
+#[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
 const SLOW_HZ: u64 = 500;
 /// The seqlock read gives up after this many tries (an edge every few µs on the C3).
 const READ_TRIES: u32 = 64;
 
 /// `COUNT_KIND`: 1 PCNT, 2 GPIO interrupts.
-#[cfg(any(chip = "esp32", chip = "esp32s3"))]
+#[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
 pub const KIND: i32 = 1;
 #[cfg(chip = "esp32c3")]
 pub const KIND: i32 = 2;
@@ -64,11 +64,11 @@ struct Slot {
     /// Software count (C3): edges or quadrature quarter steps.
     soft: AtomicI32,
     /// Last A/B state (C3 quadrature).
-    #[cfg_attr(any(chip = "esp32", chip = "esp32s3"), allow(dead_code))]
+    #[cfg_attr(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"), allow(dead_code))]
     quad: AtomicU32,
     /// Filter and the time of the last accepted edge (C3), µs.
     filter_us: AtomicU32,
-    #[cfg_attr(any(chip = "esp32", chip = "esp32s3"), allow(dead_code))]
+    #[cfg_attr(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"), allow(dead_code))]
     last_edge_us: AtomicU32,
     // Edge timing, written by the interrupt under `seq` (odd while writing).
     seq: AtomicU32,
@@ -153,7 +153,7 @@ fn time_edge(s: &Slot, now: u32, pin: i32) {
     }
     let dt = now.wrapping_sub(last);
     s.seq.fetch_add(1, Ordering::Acquire);
-    #[cfg(any(chip = "esp32", chip = "esp32s3"))]
+    #[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
     if dt < FAST_US {
         s.fast.store(true, Ordering::Relaxed);
         // SAFETY: an IRAM GPIO call (`CONFIG_GPIO_CTRL_FUNC_IN_IRAM`).
@@ -304,7 +304,7 @@ fn setup(
     0
 }
 
-#[cfg(any(chip = "esp32", chip = "esp32s3"))]
+#[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
 fn setup(
     n: usize,
     s: &Slot,
@@ -407,7 +407,7 @@ fn teardown(n: usize, s: &Slot) {
             }
         }
     }
-    #[cfg(any(chip = "esp32", chip = "esp32s3"))]
+    #[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
     free_unit(s);
     for pin in [pin_a, pin_b] {
         if pin >= 0 {
@@ -418,7 +418,7 @@ fn teardown(n: usize, s: &Slot) {
 }
 
 /// Stops and deletes the PCNT unit and channels of a slot (ESP32).
-#[cfg(any(chip = "esp32", chip = "esp32s3"))]
+#[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
 fn free_unit(s: &Slot) {
     let unit: sys::pcnt_unit_handle_t = s.unit.swap(core::ptr::null_mut(), Ordering::AcqRel).cast();
     if !unit.is_null() {
@@ -464,7 +464,7 @@ fn hardware_count(s: &Slot) -> i32 {
     s.soft.load(Ordering::Relaxed)
 }
 
-#[cfg(any(chip = "esp32", chip = "esp32s3"))]
+#[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
 fn hardware_count(s: &Slot) -> i32 {
     let unit: sys::pcnt_unit_handle_t = s.unit.load(Ordering::Acquire).cast();
     let mut value = 0;
@@ -481,7 +481,7 @@ pub fn clear(n: usize) {
     let Some(s) = SLOTS.get(n) else { return };
     #[cfg(chip = "esp32c3")]
     s.soft.store(0, Ordering::Relaxed);
-    #[cfg(any(chip = "esp32", chip = "esp32s3"))]
+    #[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
     {
         let unit: sys::pcnt_unit_handle_t = s.unit.load(Ordering::Acquire).cast();
         if !unit.is_null() {
@@ -517,7 +517,7 @@ pub fn period(n: usize) -> (i32, i32) {
     };
     let seen_timed = s.seen_timed.swap(timed, Ordering::Relaxed);
     let seen_sum = s.seen_sum.swap(sum, Ordering::Relaxed);
-    #[cfg(any(chip = "esp32", chip = "esp32s3"))]
+    #[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
     if slow_since_last(s) && fast {
         // Slow again: time the edges, starting from the next one.
         s.fresh.store(true, Ordering::Relaxed);
@@ -537,7 +537,7 @@ pub fn period(n: usize) -> (i32, i32) {
 }
 
 /// Whether the count shows the edges came slower than [`SLOW_HZ`] since the last call.
-#[cfg(any(chip = "esp32", chip = "esp32s3"))]
+#[cfg(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"))]
 fn slow_since_last(s: &Slot) -> bool {
     let now = now_us();
     let count = hardware_count(s);

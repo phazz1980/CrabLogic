@@ -20,6 +20,8 @@ use esp_idf_svc::sys;
 
 #[cfg(chip = "esp32c3")]
 pub(super) const CHIP: Chip = Chip::Esp32c3;
+#[cfg(chip = "esp32c6")]
+pub(super) const CHIP: Chip = Chip::Esp32c6;
 #[cfg(chip = "esp32")]
 pub(super) const CHIP: Chip = Chip::Esp32;
 #[cfg(chip = "esp32s3")]
@@ -43,7 +45,7 @@ static I2C: Mutex<I2cShared> = Mutex::new(I2cShared {
 
 /// SPI controller of drivers: the classic ESP32 keeps SPI2 for the W5500, the C3 has only SPI2;
 /// ESP32-S3 also uses SPI3 so SPI2 stays free for W5500.
-#[cfg(chip = "esp32c3")]
+#[cfg(any(chip = "esp32c3", chip = "esp32c6"))]
 const SPI_HOST: sys::spi_host_device_t = sys::spi_host_device_t_SPI2_HOST;
 #[cfg(any(chip = "esp32", chip = "esp32s3"))]
 const SPI_HOST: sys::spi_host_device_t = sys::spi_host_device_t_SPI3_HOST;
@@ -465,7 +467,7 @@ impl Bus {
             return 0;
         }
         if setup {
-            #[cfg(chip = "esp32c3")]
+            #[cfg(any(chip = "esp32c3", chip = "esp32c6"))]
             if super::eth::spi2_taken() {
                 super::eth::push_note(
                     "SPI for drivers: SPI2 is taken by the W5500 Ethernet (the C3 has no other SPI)"
