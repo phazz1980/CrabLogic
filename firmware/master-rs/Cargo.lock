@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "crab-master-rs"
-version = "2.5.4"
+version = "2.5.5"
 dependencies = [
  "crab-kernel",
  "crab-netfind",

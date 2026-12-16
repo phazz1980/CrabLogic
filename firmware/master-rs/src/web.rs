@@ -262,6 +262,16 @@ fn clip_text(bytes: &[u8]) -> Vec<u8> {
     bytes[..n.min(MAX_TEXT)].to_vec()
 }
 
+#[derive(Default)]
+struct EventSlot {
+    last: Option<(u8, u8, u32, Vec<u8>)>,
+    json: Vec<u8>,
+}
+
+/// Last values sent to one browser. Secret widget text is never copied into this cache.
+#[derive(Default)]
+pub struct EventCache(Vec<EventSlot>);
+
 /// The whole state of the page.
 pub struct WebState {
     page: &'static [u8],
@@ -963,22 +973,61 @@ impl WebState {
         resp
     }
 
+    /// SSE uses the same origin and password policy as the rest of the built-in UI.
+    pub fn open_events(&mut self, req: &Request, now_ms: u64) -> bool {
+        req.own_page && host_ok(&req.host) && self.allowed(req, now_ms)
+    }
+
+    /// Stop an existing stream if the password changes. Unlike a login attempt this
+    /// does not reset the rate limiter or count against other clients.
+    pub fn events_still_allowed(&self, req: &Request) -> bool {
+        crate::netauth::same(req.arg("k").unwrap_or_default().as_bytes(), self.password.as_bytes())
+            || self.password.is_empty()
+    }
+
+    /// Encodes only changed widget values. An empty cache gives the initial snapshot.
+    pub fn events_delta(&self, previous: &mut EventCache) -> Option<Vec<u8>> {
+        if previous.0.len() != self.widgets.len() {
+            previous.0.clear();
+            previous.0.resize_with(self.widgets.len(), EventSlot::default);
+        }
+        let mut json = Vec::new();
+        for (i, (w, last)) in self.widgets.iter().zip(&mut previous.0).enumerate() {
+            let numeric = matches!(w.kind, KIND_NUMBER | KIND_CHART);
+            let bits = if numeric { w.value.to_bits() } else { 0 };
+            let txt = if numeric || w.kind == KIND_SECRET { &[][..] } else { w.text.as_slice() };
+            if last.last.as_ref().is_some_and(|(k, d, b, t)| *k == w.kind && *d == w.dec && *b == bits && t == txt) { continue; }
+            last.last = Some((w.kind, w.dec, bits, txt.to_vec()));
+            let mut value = Vec::new();
+            Self::encode_widget(w, &mut value);
+            if value == last.json { continue; }
+            last.json = value;
+            json.push(if json.is_empty() { b'{' } else { b',' });
+            json.extend_from_slice(alloc::format!("\"{i}\":").as_bytes());
+            json.extend_from_slice(&last.json);
+        }
+        if json.is_empty() { return None; }
+        json.push(b'}');
+        Some(json)
+    }
+
+    fn encode_widget(w: &Widget, out: &mut Vec<u8>) {
+        if w.kind == KIND_NUMBER || w.kind == KIND_CHART {
+            out.extend_from_slice(fmt_num(w.value, usize::from(w.dec)).as_bytes());
+        } else {
+            out.push(b'"');
+            if w.kind != KIND_SECRET { json_esc(out, &w.text); }
+            out.push(b'"');
+        }
+    }
+
     fn state_json(&self) -> Response {
         let mut o = vec![b'['];
         for (i, w) in self.widgets.iter().enumerate() {
             if i > 0 {
                 o.push(b',');
             }
-            if w.kind == KIND_NUMBER || w.kind == KIND_CHART {
-                o.extend_from_slice(fmt_num(w.value, usize::from(w.dec)).as_bytes());
-            } else {
-                o.push(b'"');
-                // A secret field is never sent back to the page.
-                if w.kind != KIND_SECRET {
-                    json_esc(&mut o, &w.text);
-                }
-                o.push(b'"');
-            }
+            Self::encode_widget(w, &mut o);
         }
         o.push(b']');
         Response::new(200, JSON, o)
@@ -1147,6 +1196,30 @@ mod tests {
         );
         let page = Request::from_uri("GET", "/");
         assert_eq!(w.handle(&page, &SystemInfo::default()).status, 200);
+    }
+
+    #[test]
+    fn events_check_origin_and_password_and_never_send_secrets() {
+        let mut w = board("tw", false);
+        let valid = Request::get("/ui/events", &[("k", "tw")]);
+        assert!(w.open_events(&valid, 0));
+        let mut foreign = valid.clone();
+        foreign.host = "example.org".into();
+        assert!(!w.open_events(&foreign, 0));
+        foreign = valid.clone();
+        foreign.own_page = false;
+        assert!(!w.open_events(&foreign, 0));
+        assert!(!w.open_events(&Request::get("/ui/events", &[("k", "bad")]), 0));
+        let mut state = EventCache::default();
+        assert!(w.events_delta(&mut state).is_some());
+        assert_eq!(w.events_delta(&mut state), None);
+        w.widgets[0].value = 5.5;
+        let secret = w.widgets.iter_mut().find(|x| x.kind == KIND_SECRET).unwrap();
+        secret.text = b"not published".to_vec();
+        assert_eq!(w.events_delta(&mut state).unwrap(), br#"{"0":5.5}"#);
+        assert_eq!(w.events_delta(&mut state), None);
+        w.password = "new".into();
+        assert!(!w.events_still_allowed(&valid));
     }
 
     #[test]

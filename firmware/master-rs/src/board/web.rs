@@ -3,8 +3,10 @@
 //! and the saved network form live in NVS (namespace `crab_web`), as in the C++ master.
 
 use crab_kernel::host::Mem;
-use crab_master_rs::web::{NetSaved, Request, SystemInfo, WebState, NET_FIELDS};
+use crab_master_rs::web::{EventCache, NetSaved, Request, SystemInfo, WebState, NET_FIELDS};
 use esp_idf_svc::http::server::{Configuration, EspHttpServer};
+use esp_idf_svc::handle::RawHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::io::Write;
 use esp_idf_svc::sys;
@@ -137,6 +139,17 @@ fn start_server() -> Option<EspHttpServer<'static>> {
             return None;
         }
     };
+    // This exact path must be registered before the generic wildcard handler.
+    let uri = sys::httpd_uri_t {
+        uri: c"/ui/events".as_ptr(),
+        method: sys::http_method_HTTP_GET as _,
+        handler: Some(events_request),
+        ..Default::default()
+    };
+    // SAFETY: URI and handler are static; ESP-IDF copies the registration.
+    if unsafe { sys::httpd_register_uri_handler(server.handle(), &uri) } != sys::ESP_OK {
+        super::notes::push("web", "SSE setup failed; using polling".into());
+    }
     for method in [Method::Get, Method::Post] {
         let registered = server.fn_handler("/*", method, move |req| {
             let uri = req.uri().to_owned();
@@ -175,6 +188,97 @@ fn start_server() -> Option<EspHttpServer<'static>> {
         }
     }
     Some(server)
+}
+
+// A stream uses one socket and a separate worker; commands and the fallback poll
+// continue to run on the HTTP server's own task.
+static EVENTS_BUSY: AtomicBool = AtomicBool::new(false);
+const EVENT_TICK: Duration = Duration::from_millis(75);
+const EVENT_PING: Duration = Duration::from_secs(2);
+const EVENT_LEASE: Duration = Duration::from_secs(120);
+
+unsafe fn event_reply(req: *mut sys::httpd_req_t, status: &core::ffi::CStr) -> sys::esp_err_t {
+    sys::httpd_resp_set_status(req, status.as_ptr());
+    sys::httpd_resp_send(req, core::ptr::null(), 0)
+}
+
+unsafe fn event_header(req: *mut sys::httpd_req_t, name: &core::ffi::CStr) -> Option<String> {
+    let mut buf = [0u8; 128];
+    if sys::httpd_req_get_hdr_value_str(req, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) != sys::ESP_OK {
+        return None;
+    }
+    core::ffi::CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok().map(str::to_owned)
+}
+
+unsafe extern "C" fn events_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    // ESP-IDF owns the request on this task until an asynchronous copy succeeds.
+    let uri = std::ffi::CStr::from_ptr((*raw).uri.as_ptr()).to_string_lossy();
+    let mut request = Request::from_uri("GET", &uri);
+    request.own_page = event_header(raw, c"X-Crab").as_deref() == Some("1");
+    request.host = event_header(raw, c"Host").unwrap_or_default();
+    let allowed = lock().as_mut().is_some_and(|s| s.web.open_events(&request, u64::from(now_ms())));
+    if !allowed {
+        return event_reply(raw, c"403 Forbidden");
+    }
+    if EVENTS_BUSY.swap(true, Ordering::AcqRel) {
+        return event_reply(raw, c"503 Service Unavailable");
+    }
+    let mut copy = core::ptr::null_mut();
+    if sys::httpd_req_async_handler_begin(raw, &mut copy) != sys::ESP_OK {
+        EVENTS_BUSY.store(false, Ordering::Release);
+        return event_reply(raw, c"503 Service Unavailable");
+    }
+    let addr = copy as usize;
+    if std::thread::Builder::new().name("crab-sse".into()).stack_size(6144)
+        .spawn(move || serve_events(addr, request)).is_err() {
+        let _ = event_reply(copy, c"503 Service Unavailable");
+        sys::httpd_req_async_handler_complete(copy);
+        EVENTS_BUSY.store(false, Ordering::Release);
+    }
+    sys::ESP_OK
+}
+
+fn serve_events(addr: usize, request: Request) {
+    // SAFETY: this worker is the sole owner of the async copy, and completes it once.
+    let req = addr as *mut sys::httpd_req_t;
+    unsafe {
+        sys::httpd_resp_set_type(req, c"text/event-stream".as_ptr());
+        sys::httpd_resp_set_hdr(req, c"Cache-Control".as_ptr(), c"no-store".as_ptr());
+        sys::httpd_resp_set_hdr(req, c"Connection".as_ptr(), c"close".as_ptr());
+    }
+    let send = |b: &[u8]| unsafe {
+        sys::httpd_resp_send_chunk(req, b.as_ptr().cast(), b.len() as _) == sys::ESP_OK
+    };
+    let start = Instant::now();
+    let mut last = start;
+    let mut cache = EventCache::default();
+    if send(b": connected\n\n") {
+        while start.elapsed() < EVENT_LEASE {
+            let delta = {
+                let guard = lock();
+                match guard.as_ref() {
+                    Some(s) if s.web.events_still_allowed(&request) => s.web.events_delta(&mut cache),
+                    _ => break,
+                }
+            };
+            if let Some(delta) = delta {
+                let mut bytes = b"data: ".to_vec();
+                bytes.extend_from_slice(&delta);
+                bytes.extend_from_slice(b"\n\n");
+                if !send(&bytes) { break; }
+                last = Instant::now();
+            } else if last.elapsed() >= EVENT_PING {
+                if !send(b": ping\n\n") { break; }
+                last = Instant::now();
+            }
+            std::thread::sleep(EVENT_TICK);
+        }
+    }
+    unsafe {
+        let _ = sys::httpd_resp_send_chunk(req, core::ptr::null(), 0);
+        sys::httpd_req_async_handler_complete(req);
+    }
+    EVENTS_BUSY.store(false, Ordering::Release);
 }
 
 /// Base MQTT topic for FlprogWebUI Client (`None` when MQTT is not enabled in the project).

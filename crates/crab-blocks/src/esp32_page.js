@@ -6,9 +6,9 @@
   var K = '';
   try { K = localStorage.getItem('crabk') || ''; } catch (e) {}
 
-  function F(u) {
+  function F(u, signal) {
     return fetch(u + (u.indexOf('?') < 0 ? '?' : '&') + 'k=' + encodeURIComponent(K), {
-      headers: { 'X-Crab': '1' }
+      headers: { 'X-Crab': '1' }, signal: signal
     });
   }
 
@@ -134,35 +134,148 @@
       document.body.style.background = model.bg;
     }
 
-    var panel = new CL.Panel(root, model, { showHeader: true, edit: false });
+    var WRITE_HOLD = 1500;
+    var panel = new CL.Panel(root, model, { showHeader: true, edit: false, writeHoldMs: WRITE_HOLD });
     if (panel.setConnStatus) panel.setConnStatus({ state: 'connected', message: '' });
 
     panel.onWrite(function (ev) {
       var idx = ev.widget in idxByWidget ? idxByWidget[ev.widget] : idxByTag[ev.tag];
       if (typeof idx !== 'number') return;
       var val = typeof ev.value === 'boolean' ? (ev.value ? 1 : 0) : ev.value;
-      F('/ui/set?i=' + idx + '&v=' + encodeURIComponent(String(val))).catch(function () {});
+      F('/ui/set?i=' + idx + '&v=' + encodeURIComponent(String(val)))
+        .then(function () { afterWrite(); }, afterWrite)
+        .catch(function () {});
     });
 
-    function pollState() {
-      F('/ui/state')
-        .then(function (r) { return r.json(); })
-        .then(function (arr) {
-          if (!Array.isArray(arr)) return;
-          var batch = {};
-          Object.keys(idxByTag).forEach(function (tag) {
-            var idx = idxByTag[tag];
-            if (idx < arr.length) {
-              var v = arr[idx];
-              batch[tag] = boolTags[tag] ? (v !== 0 && v !== false && v !== '0') : v;
-            }
-          });
-          panel.update(batch);
-        })
-        .catch(function () {})
-        .then(function () { setTimeout(pollState, 250); });
+    var stateTimer, stateController, stateBusy = false, stateAgain = false;
+    var stream, streamLive = false, retryTimer, repairTimer;
+    var tags = Object.keys(idxByTag);
+    function scheduleState(delay) {
+      clearTimeout(stateTimer);
+      stateTimer = setTimeout(pollState, delay);
     }
-    pollState();
+    function refreshState() {
+      if (!tags.length || document.hidden) return;
+      if (stateBusy) stateAgain = true;
+      else scheduleState(0);
+    }
+    function afterWrite() {
+      if (!streamLive) { refreshState(); return; }
+      // CL.Panel briefly holds optimistic writes. Reconcile once after that hold,
+      // even if the confirmed value arrived earlier and no further event is sent.
+      clearTimeout(repairTimer);
+      repairTimer = setTimeout(function retryRepair() {
+        if (!streamLive || document.hidden) return;
+        if (stateBusy) { repairTimer = setTimeout(retryRepair, 100); return; }
+        pollState();
+      }, WRITE_HOLD + 50);
+    }
+    function applyState(values) {
+      if (!values || typeof values !== 'object') return;
+      var batch = {};
+      tags.forEach(function (tag) {
+        var idx = idxByTag[tag];
+        if (Object.prototype.hasOwnProperty.call(values, idx)) {
+          var v = values[idx];
+          batch[tag] = boolTags[tag] ? (v !== 0 && v !== false && v !== '0') : v;
+        }
+      });
+      panel.update(batch);
+    }
+    function pollState() {
+      if (stateBusy) return;
+      stateBusy = true;
+      var started = performance.now();
+      var failed = false;
+      var controller = stateController = new AbortController();
+      var timeout = setTimeout(function () { controller.abort(); }, 3000);
+      F('/ui/state', controller.signal)
+        .then(function (r) {
+          if (!r.ok) throw new Error('state request failed');
+          return r.json();
+        })
+        .then(applyState)
+        .catch(function () { failed = true; })
+        .then(function () {
+          clearTimeout(timeout);
+          stateBusy = false;
+          stateController = null;
+          var immediate = stateAgain;
+          stateAgain = false;
+          if (streamLive) return;
+          // A fast link updates at 5 Hz; slow links, failed requests and hidden tabs yield.
+          scheduleState(document.hidden ? 1500 : failed ? 1000 : immediate ? 0 :
+            Math.max(75, 200 - (performance.now() - started)));
+        });
+    }
+    function startEvents() {
+      if (stream || document.hidden || typeof TextDecoder === 'undefined') return;
+      var conn = { controller: new AbortController(), watchdog: null };
+      stream = conn;
+      function armWatchdog() {
+        clearTimeout(conn.watchdog);
+        conn.watchdog = setTimeout(function () { conn.controller.abort(); }, 5500);
+      }
+      function finish() {
+        clearTimeout(conn.watchdog);
+        if (stream !== conn) return;
+        stream = null;
+        streamLive = false;
+        if (document.hidden) return;
+        refreshState();
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(startEvents, 8000);
+      }
+      armWatchdog();
+      F('/ui/events', conn.controller.signal).then(function (r) {
+        if (!r.ok || !r.body || !r.body.getReader ||
+            (r.headers.get('Content-Type') || '').indexOf('text/event-stream') !== 0) throw new Error('No event stream');
+        var reader = r.body.getReader();
+        var decoder = new TextDecoder();
+        var buffer = '';
+        function next() {
+          return reader.read().then(function (part) {
+            if (part.done || stream !== conn) return;
+            armWatchdog();
+            if (!streamLive) {
+              streamLive = true;
+              clearTimeout(stateTimer);
+              if (stateController) stateController.abort();
+            }
+            buffer += decoder.decode(part.value, { stream: true });
+            if (buffer.length > 65536) { conn.controller.abort(); throw new Error('Event too large'); }
+            var split;
+            while ((split = buffer.indexOf('\n\n')) >= 0) {
+              var event = buffer.slice(0, split);
+              buffer = buffer.slice(split + 2);
+              if (event.indexOf('data: ') === 0) applyState(JSON.parse(event.slice(6)));
+            }
+            return next();
+          });
+        }
+        return next();
+      }).then(finish, function () { conn.controller.abort(); finish(); });
+    }
+    function stopEvents() {
+      clearTimeout(retryTimer);
+      if (stream) {
+        var conn = stream;
+        stream = null;
+        streamLive = false;
+        clearTimeout(conn.watchdog);
+        conn.controller.abort();
+      }
+    }
+    if (tags.length) {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+          stopEvents();
+          if (!stateBusy) scheduleState(1500);
+        } else { refreshState(); startEvents(); }
+      });
+      pollState();
+      startEvents();
+    }
 
     (model.widgets || []).forEach(function (w, wi) {
       if (w.type !== 'trend') return;
@@ -181,8 +294,11 @@
           })
           .catch(function () {});
       }
-      loadHist();
-      setInterval(loadHist, 5000);
+      // The first state response takes priority over chart history.
+      setTimeout(function () {
+        loadHist();
+        setInterval(loadHist, 5000);
+      }, 600 + 100 * (wi % 10));
     });
 
     if (model.system !== false) {
@@ -227,8 +343,10 @@
           })
           .catch(function () {});
       }
-      loadInfo();
-      setInterval(loadInfo, 2000);
+      setTimeout(function () {
+        loadInfo();
+        setInterval(loadInfo, 2000);
+      }, 1000);
     }
   }
 
