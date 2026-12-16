@@ -1037,13 +1037,12 @@ impl WebState {
         out
     }
 
-    /// Per-connection sequence, monotonic microseconds since boot and time spent
-    /// sending the preceding event (zero for the initial snapshot).
-    pub fn ws_event(delta: &[u8], seq: u32, tx_us: i64, prev_send_us: i64) -> Vec<u8> {
-        let mut out = Vec::with_capacity(delta.len() + 96);
+    /// Per-connection sequence and monotonic send time in microseconds since boot.
+    pub fn ws_event(delta: &[u8], seq: u32, tx_us: i64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(delta.len() + 64);
         out.extend_from_slice(br#"{"ev":"#);
         out.extend_from_slice(delta);
-        let tail = format!(r#","seq":{seq},"tx_us":{tx_us},"prev_send_us":{prev_send_us}}}"#);
+        let tail = format!(r#","seq":{seq},"tx_us":{tx_us}}}"#);
         out.extend_from_slice(tail.as_bytes());
         out
     }
@@ -1324,8 +1323,8 @@ mod tests {
         assert!(a.contains(r#""s":403"#), "{a}");
         let mut cache = EventCache::default();
         let delta = w.events_delta(&mut cache).unwrap();
-        let first = String::from_utf8(WebState::ws_event(&delta, 7, 5_000_000_001, 32)).unwrap();
-        assert!(first.starts_with(r#"{"ev":{"#) && first.ends_with(r#"},"seq":7,"tx_us":5000000001,"prev_send_us":32}"#), "{first}");
+        let first = String::from_utf8(WebState::ws_event(&delta, 7, 5_000_000_001)).unwrap();
+        assert!(first.starts_with(r#"{"ev":{"#) && first.ends_with(r#"},"seq":7,"tx_us":5000000001}"#), "{first}");
         assert!(w.events_delta(&mut cache).is_none());
         let mut out = Vec::new();
         json_string("a\"b\\c\n\u{1}я", &mut out);

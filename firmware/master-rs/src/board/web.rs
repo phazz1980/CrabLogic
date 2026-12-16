@@ -315,7 +315,6 @@ static WS_QUEUED: AtomicBool = AtomicBool::new(false);
 
 struct WsSession {
     seq: u32,
-    prev_send_us: i64,
     request: Request,
     cache: EventCache,
     interval: Duration,
@@ -374,7 +373,6 @@ unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
         let now = Instant::now();
         let session = Box::new(WsSession {
             seq: 0,
-            prev_send_us: 0,
             interval: Duration::from_millis(request.ws_interval_ms()),
             request,
             cache: EventCache::default(),
@@ -474,11 +472,8 @@ impl WsSession {
             self.seq = self.seq.wrapping_add(1);
             // SAFETY: ESP-IDF's monotonic timer has no preconditions.
             let tx = unsafe { sys::esp_timer_get_time() };
-            let frame = WebState::ws_event(&bytes, self.seq, tx, self.prev_send_us);
-            let sent = ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &frame);
-            // SAFETY: same monotonic timer as above, including frame encoding.
-            self.prev_send_us = unsafe { sys::esp_timer_get_time() } - tx;
-            sent
+            let frame = WebState::ws_event(&bytes, self.seq, tx);
+            ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &frame)
         } else if self.last.elapsed() >= WS_PING {
             ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING, &[])
         } else {
