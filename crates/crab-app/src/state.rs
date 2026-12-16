@@ -501,6 +501,11 @@ impl AppState {
         &self.library
     }
 
+    /// The built-in block library used by this editor and by its upload subprocess.
+    pub fn builtin_library_dir(&self) -> &Path {
+        &self.library_dir
+    }
+
     /// A change of the sheets (`specs/tauri-ui/sheets.md`), undoable like any edit.
     /// Changes an array or a structure; returns the id of a new block, if one was put on a sheet.
     pub fn data_edit(&mut self, edit: &DataEdit) -> Result<Option<String>, String> {

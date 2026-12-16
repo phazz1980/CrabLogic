@@ -194,9 +194,32 @@ if (Test-Path $backup) { Remove-Item $backup -Recurse -Force }
 if (-not $NoZip) {
     Write-Host '== Архив dist\CrabLogic.zip ==' -ForegroundColor Cyan
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    if (Test-Path $zip) { Remove-Item $zip -Force }
-    [System.IO.Compression.ZipFile]::CreateFromDirectory(
-        $dist, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+    # Build beside the existing archive; an interrupted build leaves the last good one intact.
+    $stagedZip = "$zip.new"
+    if (Test-Path -LiteralPath $stagedZip) {
+        $stale = Get-Item -LiteralPath $stagedZip -Force
+        if ($stale.PSIsContainer -or ($stale.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected staged archive path.'
+        }
+        Remove-Item -LiteralPath $stagedZip -Force
+    }
+    try {
+        [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $dist, $stagedZip, [System.IO.Compression.CompressionLevel]::Fastest, $true)
+        if (Test-Path -LiteralPath $zip) {
+            $previous = Get-Item -LiteralPath $zip -Force
+            if ($previous.PSIsContainer -or ($previous.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Unexpected final archive path.'
+            }
+            [IO.File]::Replace($stagedZip, $zip, [NullString]::Value)
+        } else {
+            [IO.File]::Move($stagedZip, $zip)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $stagedZip -PathType Leaf) {
+            Remove-Item -LiteralPath $stagedZip -Force
+        }
+    }
 }
 
 Write-Host ''

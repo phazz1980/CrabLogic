@@ -9,6 +9,13 @@ fn main() {
     let custom_frontend_dist =
         std::env::var("TAURI_CONFIG").is_ok_and(|cfg| cfg.contains("frontendDist"));
     println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+    println!("cargo:rerun-if-env-changed=CRAB_RELEASE");
+    let build_time = if std::env::var_os("CRAB_RELEASE").is_some() {
+        String::new()
+    } else {
+        chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+    };
+    println!("cargo:rustc-env=CRAB_BUILD_TIME={build_time}");
 
     // tauri_build checks that `build.frontendDist` exists and holds an index.html. The UI is built
     // separately (npm in ../../ui), so a fresh checkout would fail in dev builds; write a placeholder

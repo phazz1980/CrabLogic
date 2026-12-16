@@ -1,0 +1,23 @@
+id = "розетка_1_фаза"
+name = "Розетка 1 фаза"
+prefix = "A"
+power_phases = 1
+
+[[terminal_group]]
+caption = "Питание"
+kind = "power"
+side = "top"
+terminals = ["L"]
+
+[[terminal_group]]
+kind = "power"
+side = "bottom"
+terminals = ["N"]
+
+[grid]
+cols = 3
+rows = 3
+cells = [
+    [1],
+    [1],
+]

@@ -451,19 +451,23 @@ fn upload(
     let guard = running.begin()?;
     mon.release(&app);
     debug::stop_session(&app);
-    let (project, lib) = {
+    let (project, lib, library_dir) = {
         let mut s = lock(&state)?;
         // The upload takes the project file from disk: unsaved edits go there first.
         if s.status().dirty {
             s.save()?;
         }
         // With debugging the session connects after the upload, so it needs the library too.
-        (s.project_copy()?, debug.then(|| s.library_data().clone()))
+        (
+            s.project_copy()?,
+            debug.then(|| s.library_data().clone()),
+            std::path::absolute(s.builtin_library_dir()).map_err(|e| e.to_string())?,
+        )
     };
     let link = port.clone();
     let debug_app = app.clone();
     jobs::spawn(app, Kind::Upload, guard, move |_progress| {
-        let text = crab_ai::upload_project(&project, port, debug)?;
+        let text = crab_ai::upload_project_with_library(&project, port, debug, Some(&library_dir))?;
         stats::board(&project);
         stats::features(&project, debug, false, false);
         let Some(lib) = lib else {
@@ -471,7 +475,8 @@ fn upload(
         };
         // The modules run the debug firmware: connect to them; a failure is reported in the text.
         match debug::connect(&debug_app, project, lib, link) {
-            Ok(_) => Ok(format!("{text}. Отладка подключена")),
+            Ok(frame) if frame.online => Ok(format!("{text}. Отладка подключена")),
+            Ok(frame) => Ok(format!("{text}. Отладка не подключилась: {}", frame.status)),
             Err(e) => Ok(format!("{text}. Отладка не подключилась: {e}")),
         }
     });
@@ -968,6 +973,32 @@ fn monitor_send(
     mon.send(data.into_bytes())
 }
 
+fn window_title(version: &str, build_time: &str) -> String {
+    if build_time.is_empty() {
+        format!("CrabLogic {version}")
+    } else {
+        format!("CrabLogic {version} ({build_time})")
+    }
+}
+
+#[cfg(test)]
+mod window_title_tests {
+    use super::window_title;
+
+    #[test]
+    fn intermediate_build_shows_local_time_after_version() {
+        assert_eq!(
+            window_title("2.9.2", "2026-12-16 12:18"),
+            "CrabLogic 2.9.2 (2026-12-16 12:18)"
+        );
+    }
+
+    #[test]
+    fn release_shows_only_version() {
+        assert_eq!(window_title("2.9.2", ""), "CrabLogic 2.9.2");
+    }
+}
+
 /// Starts the application window with the project that was open at closing.
 pub fn run() {
     let mut state = AppState::new();
@@ -986,6 +1017,15 @@ pub fn run() {
                     let _ = plot.destroy();
                 }
             }
+        })
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_title(&window_title(
+                    env!("CARGO_PKG_VERSION"),
+                    env!("CRAB_BUILD_TIME"),
+                ))?;
+            }
+            Ok(())
         })
         .manage(Mutex::new(state))
         .manage(edit_lock)

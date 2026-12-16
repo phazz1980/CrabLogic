@@ -485,7 +485,6 @@ fn handle_line(
                 .iter()
                 .any(|(n, c)| *n == m.name && (*c == m.crc || Some(*c) == m.image_crc))
         });
-        running.clear();
         l.connected = true;
         l.schema_matches = Some(missing.is_none());
         if missing.is_some() {
@@ -506,6 +505,7 @@ fn handle_line(
                     .map_or(String::new(), |c| format!(", образ {c:08x}"))
             )
         });
+        running.clear();
         return true;
     }
     if let Some(rest) = text.strip_prefix("text ") {
@@ -1272,6 +1272,7 @@ mod tests {
         };
         assert_eq!(run("00000abc"), Some(true));
         assert_eq!(run("00000001"), Some(false));
+        assert!(live.lock().unwrap().status.contains("00000001"));
     }
 
     #[test]

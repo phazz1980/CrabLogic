@@ -45,7 +45,8 @@ function Clear-DebugDependencies {
     }
 }
 
-Clear-DebugDependencies
+# Keep Cargo dependencies on a regular launch. Use -CleanOnly to reclaim disk space.
+if ($CleanOnly) { Clear-DebugDependencies }
 if (-not $CleanOnly -and -not $WhatIfPreference) {
     Push-Location -LiteralPath (Join-Path $root 'ui')
     try {

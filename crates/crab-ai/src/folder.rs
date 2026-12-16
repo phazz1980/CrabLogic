@@ -271,10 +271,23 @@ pub fn upload_project(
     port: Option<String>,
     debug: bool,
 ) -> Result<String, String> {
+    upload_project_with_library(project, port, debug, None)
+}
+
+/// Uploads with the same block library as the editor, bypassing the CLI search order.
+pub fn upload_project_with_library(
+    project: &Project,
+    port: Option<String>,
+    debug: bool,
+    library: Option<&Path>,
+) -> Result<String, String> {
     let cli = cli_program().ok_or(
         "рядом с программой нет crablogic: залейте модули командой crablogic gen-wasm --upload",
     )?;
     let mut command = cli_command(cli);
+    if let Some(library) = library {
+        command.arg("--library").arg(library);
+    }
     command.arg("gen-wasm").arg(&project.path).arg("--upload");
     if debug {
         command.arg("--watch");

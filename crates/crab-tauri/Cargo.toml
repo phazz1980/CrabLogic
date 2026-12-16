@@ -48,3 +48,4 @@ winreg = "0.55"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

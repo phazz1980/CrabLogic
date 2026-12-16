@@ -1,6 +1,32 @@
 id = "розетка_3ф"
-name = "Розетка 3Ф"
+name = "Розетка 3ф"
 prefix = "A"
+svg = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="300" height="300">
+  <title>Розетка 3 фазы + N + PE</title>
+  <!-- корпус -->
+  <circle cx="150" cy="150" r="120" fill="#f5f5f5" stroke="#333" stroke-width="3"/>
+  <!-- ключ -->
+  <rect x="142" y="26" width="16" height="8" fill="#333"/>
+  <!-- контакты: 5 отверстий по пятиугольнику -->
+  <g fill="#fff" stroke-width="3">
+    <circle cx="150" cy="88" r="9" stroke="#2e7d32"/>
+    <circle cx="209" cy="131" r="9" stroke="#8d4e1a"/>
+    <circle cx="186" cy="200" r="9" stroke="#111"/>
+    <circle cx="114" cy="200" r="9" stroke="#888"/>
+    <circle cx="91" cy="131" r="9" stroke="#1565c0"/>
+  </g>
+  <!-- подписи -->
+  <g font-family="Arial, sans-serif" font-size="15" font-weight="bold" text-anchor="middle" dominant-baseline="middle">
+    <text x="150" y="58" fill="#2e7d32">PE</text>
+    <text x="236" y="122" fill="#8d4e1a">L1</text>
+    <text x="203" y="223" fill="#111">L2</text>
+    <text x="97" y="223" fill="#555">L3</text>
+    <text x="64" y="122" fill="#1565c0">N</text>
+  </g>
+  <text x="150" y="292" font-family="Arial, sans-serif" font-size="13" text-anchor="middle" fill="#333">3P + N + PE</text>
+</svg>
+"""
 power_phases = 3
 
 [[terminal_group]]
@@ -18,9 +44,14 @@ kind = "power"
 side = "bottom"
 terminals = ["N"]
 
+[[terminal_group]]
+kind = "bus"
+side = "right"
+terminals = ["~R2"]
+
 [grid]
-cols = 4
-rows = 4
+cols = 3
+rows = 3
 cells = [
     [
     0,
@@ -28,4 +59,12 @@ cells = [
     2,
 ],
     [1],
+    [2],
 ]
+
+[grid.svg_at]
+x = 0.0
+y = 0.0
+w = 3.0
+h = 3.0
+angle = 0.0

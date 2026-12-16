@@ -83,6 +83,17 @@ function Get-SshArgs([int]$SshPort, [string]$KeyPath, [switch]$AllocateTty) {
     return ,$list
 }
 
+function Invoke-RemoteBash([string[]]$SshArgs, [string]$Target, [string]$Script, [bool]$UseSudo) {
+    $lfScript = $Script -replace "`r`n", "`n"
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($lfScript))
+    $tmpRemote = '/tmp/crablogic-remote-' + [guid]::NewGuid().ToString('N').Substring(0, 12) + '.sh'
+    $runPrefix = if ($UseSudo) { 'sudo ' } else { '' }
+    # Передача через base64 без кавычек обходит потерю внутренних " в Windows PowerShell 5.1 при вызове ssh.exe.
+    $remoteCmd = "echo $b64 | base64 -d > $tmpRemote && ${runPrefix}bash $tmpRemote; rc=`$?; rm -f $tmpRemote; exit `$rc"
+    & ssh @SshArgs $Target $remoteCmd
+    return $LASTEXITCODE
+}
+
 # Загрузка настроек из deploy\vps.local.toml (аргументы командной строки имеют приоритет).
 $cfg = Read-VpsConfig $configPath
 if ([string]::IsNullOrWhiteSpace($VpsHost) -and $cfg.ContainsKey('host')) { $VpsHost = $cfg['host'] }
@@ -156,7 +167,6 @@ if ($StaticOnly) {
 
 $target = "${User}@${VpsHost}"
 $needSudo = ($User -ne 'root')
-$sudoPrefix = if ($needSudo) { 'sudo ' } else { '' }
 $scpArgs = Get-ScpArgs -SshPort $Port -KeyPath $Key
 $sshArgs = Get-SshArgs -SshPort $Port -KeyPath $Key -AllocateTty:$needSudo
 
@@ -206,10 +216,26 @@ try {
         if ($LASTEXITCODE -ne 0) { Fail 'Не удалось скопировать статику на VPS через scp.' }
 
         Write-Host '==> Обновление /opt/crablogic-demo и перезапуск сервиса...' -ForegroundColor Cyan
-        $remoteTemplate = 'bash -lc ''set -e; __SUDO__test -d /opt/crablogic-demo; __SUDO__rm -rf /opt/crablogic-demo/docs /opt/crablogic-demo/ui; __SUDO__tar -xzf /tmp/crablogic-static.tar.gz -C /opt/crablogic-demo; __SUDO__chown -R crablogic:crablogic /opt/crablogic-demo/docs /opt/crablogic-demo/ui; __SUDO__systemctl restart crablogic-demo; rm -f /tmp/crablogic-static.tar.gz; ok=0; for _ in 1 2 3 4 5 6 7 8 9 10; do if curl -fsS http://127.0.0.1:8090/healthz; then ok=1; break; fi; sleep 1; done; [ "$ok" -eq 1 ]'''
-        $remoteCmd = $remoteTemplate.Replace('__SUDO__', $sudoPrefix)
-        & ssh @sshArgs $target $remoteCmd
-        if ($LASTEXITCODE -ne 0) { Fail 'Ошибка при обновлении статики на VPS.' }
+        $remoteScript = @'
+set -e
+trap 'rm -f /tmp/crablogic-static.tar.gz' EXIT
+test -d /opt/crablogic-demo
+rm -rf /opt/crablogic-demo/docs /opt/crablogic-demo/ui
+tar -xzf /tmp/crablogic-static.tar.gz -C /opt/crablogic-demo
+chown -R crablogic:crablogic /opt/crablogic-demo/docs /opt/crablogic-demo/ui
+systemctl restart crablogic-demo
+ok=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if curl -fsS http://127.0.0.1:8090/healthz; then
+    ok=1
+    break
+  fi
+  sleep 1
+done
+[ "$ok" -eq 1 ]
+'@
+        $rc = Invoke-RemoteBash -SshArgs $sshArgs -Target $target -Script $remoteScript -UseSudo:$needSudo
+        if ($rc -ne 0) { Fail 'Ошибка при обновлении статики на VPS.' }
     } else {
         $archivePath = ''
 
@@ -317,10 +343,17 @@ try {
         if ($LASTEXITCODE -ne 0) { Fail 'Не удалось загрузить архив на VPS через scp.' }
 
         Write-Host "==> Установка и перезапуск сервиса на VPS ($Domain)..." -ForegroundColor Cyan
-        $remoteTemplate = 'bash -lc ''set -e; trap "rm -f /tmp/crablogic-install.sh /tmp/crablogic-demo-linux-x86_64.tar.gz" EXIT; inst=$(tar -tzf /tmp/crablogic-demo-linux-x86_64.tar.gz | grep -m1 "deploy/install-ubuntu\.sh$"); tar -xOzf /tmp/crablogic-demo-linux-x86_64.tar.gz "$inst" > /tmp/crablogic-install.sh; chmod +x /tmp/crablogic-install.sh; __SUDO__bash /tmp/crablogic-install.sh "__DOMAIN__" /tmp/crablogic-demo-linux-x86_64.tar.gz'''
-        $remoteCmd = $remoteTemplate.Replace('__SUDO__', $sudoPrefix).Replace('__DOMAIN__', $Domain)
-        & ssh @sshArgs $target $remoteCmd
-        if ($LASTEXITCODE -ne 0) { Fail 'Ошибка установки или запуска на VPS.' }
+        $remoteScript = @'
+set -e
+trap 'rm -f /tmp/crablogic-install.sh /tmp/crablogic-demo-linux-x86_64.tar.gz' EXIT
+inst=$(tar -tzf /tmp/crablogic-demo-linux-x86_64.tar.gz | grep -m1 'deploy/install-ubuntu\.sh$')
+tar -xOzf /tmp/crablogic-demo-linux-x86_64.tar.gz "$inst" > /tmp/crablogic-install.sh
+chmod +x /tmp/crablogic-install.sh
+bash /tmp/crablogic-install.sh '__DOMAIN__' /tmp/crablogic-demo-linux-x86_64.tar.gz
+'@
+        $remoteScript = $remoteScript.Replace('__DOMAIN__', $Domain)
+        $rc = Invoke-RemoteBash -SshArgs $sshArgs -Target $target -Script $remoteScript -UseSudo:$needSudo
+        if ($rc -ne 0) { Fail 'Ошибка установки или запуска на VPS.' }
     }
 
     Write-Host ''

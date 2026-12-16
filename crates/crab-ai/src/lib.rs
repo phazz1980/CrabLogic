@@ -7,7 +7,7 @@
 
 pub mod agent;
 pub mod folder;
-pub use folder::{pull_project, read_live_values, upload_project};
+pub use folder::{pull_project, read_live_values, upload_project, upload_project_with_library};
 pub mod openai;
 pub mod panel;
 pub mod provider;
