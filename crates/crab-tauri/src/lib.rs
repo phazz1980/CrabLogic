@@ -980,6 +980,13 @@ pub fn run() {
     update::clean_old_files();
     let edit_lock = state.edit_lock();
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(plot) = window.get_webview_window("plots") {
+                    let _ = plot.destroy();
+                }
+            }
+        })
         .manage(Mutex::new(state))
         .manage(edit_lock)
         .manage(Jobs::default())
@@ -1069,6 +1076,10 @@ pub fn run() {
             monitor_start,
             debug_reset_stats,
             debug_set_value,
+            debug::plots::open_plot,
+            debug::plots::plot_frame,
+            debug::plots::remove_plot,
+            debug::plots::pin_plot,
             monitor_stop,
             monitor_send,
             debug_connect,

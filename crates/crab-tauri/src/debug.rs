@@ -20,6 +20,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crab_app::state::EditLock;
 
+pub mod plots;
+
 /// Name of the Tauri event with the debug frame.
 pub const DEBUG_EVENT: &str = "debug";
 /// How often the relay looks at the session: frames go out only when they changed.
@@ -139,6 +141,7 @@ fn firmware_mismatch(master_id: Option<&str>, bundled: Option<&str>) -> Option<F
 
 /// A running session with its relay thread.
 struct Running {
+    plots: Mutex<Vec<String>>,
     session: Arc<MasterSession>,
     outputs: Vec<Output>,
     watch: crate::watch::Watch,
@@ -526,6 +529,7 @@ fn connect_session(
         .0
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Running {
+        plots: Mutex::default(),
         session,
         outputs,
         watch,

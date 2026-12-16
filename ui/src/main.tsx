@@ -4,6 +4,8 @@ import "@fontsource/roboto/400.css";
 import "@fontsource/roboto/500.css";
 import "./index.css";
 import App from "./App";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { PlotWindow } from "./components/PlotWindow";
 import { applyTheme, loadThemeChoice } from "@crab/shared/theme/apply";
 import { isTauri } from "@crab/shared/api";
 import { mockBench } from "@crab/shared/logic/mock";
@@ -31,6 +33,6 @@ if (!rootElement) throw new Error("Element #root not found in index.html");
 
 ReactDOM.createRoot(rootElement).render(
   <React.StrictMode>
-    <App />
+    {isTauri() && getCurrentWindow().label === "plots" ? <PlotWindow /> : <App />}
   </React.StrictMode>,
 );

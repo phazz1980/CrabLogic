@@ -1,6 +1,7 @@
 import { wantWidget } from "@crab/shared/components/designerLink";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
 import * as api from "@crab/shared/api";
 import type { DebugFrame, DebugText, DebugValue, DiagInfo, JobEvent, Status, Tree } from "@crab/shared/api";
 import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@crab/shared/checkreport";
@@ -125,6 +126,11 @@ function CentreArea({
             <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-amber-950" />
             <strong className="shrink-0 uppercase tracking-wide">Режим отладки</strong>
             <span className="truncate">Схема заблокирована для редактирования</span>
+            <button
+              type="button"
+              className="ml-auto rounded border border-amber-900/40 px-2 py-0.5 font-medium hover:bg-amber-100"
+              onClick={() => void invoke("open_plot", { port: null }).catch((e) => window.alert(errorText(e)))}
+            >Графики</button>
           </div>
         )}
         <LogicCanvas

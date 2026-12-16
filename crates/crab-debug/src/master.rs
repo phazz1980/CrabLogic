@@ -202,6 +202,11 @@ impl MasterSession {
         self.live.lock().expect("live state").clone()
     }
 
+    /// Read selected history slices without cloning every signal and console line.
+    pub fn read_live<T>(&self, read: impl FnOnce(&Live) -> T) -> T {
+        read(&self.live.lock().expect("live state"))
+    }
+
     pub fn send(&self, command: Command) {
         let _ = self.tx.send(command);
     }

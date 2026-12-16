@@ -27,6 +27,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import * as api from "@crab/shared/api";
+import { invoke } from "@tauri-apps/api/core";
 import type { LogicView, SheetEdit, SimAction, SimFrame, ViewBlock, ViewPort } from "@crab/shared/api";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { isTextInput } from "@/shortcuts";
@@ -659,6 +660,14 @@ function CanvasInner({
     entries: CanvasMenuEntry[],
     target: { block: string; port?: ViewPort; side?: "in" | "out" },
   ) => {
+    if (debugOn && target.side === "out" && target.port && target.port.ty !== "string") {
+      const port = target.block + "." + target.port.name;
+      setMenu({ x, y, items: [{
+        label: "Добавить на график",
+        onSelect: () => void invoke("open_plot", { port }).catch((e) => setToast(errorText(e))),
+      }] });
+      return;
+    }
     if (entries.length === 0) return;
     const items: MenuItem[] = entries.map((entry) => ({
       label: entry.label,
