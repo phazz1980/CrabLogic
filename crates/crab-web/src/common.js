@@ -28,19 +28,16 @@ function setLink(ok) {
   el.textContent = ok ? "● Связь с сервером есть" : "● Нет связи с сервером: изменения не сохраняются, откройте конструктор из редактора заново";
 }
 async function api(name, args = {}) {
-  let r;
+  // over the WebSocket (src/crab-ws.js), falling back to POST /api/<name>; an error that comes
+  // from a command (not from the link) leaves the link marked as alive
   try {
-    r = await fetch("/api/" + name, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args),
-    });
+    const result = await window.crabCall(name, args);
+    setLink(true);
+    return result;
   } catch (e) {
-    setLink(false);
+    setLink(!/Связь с сервером потеряна|Failed to fetch|NetworkError|Load failed|^HTTP /.test(e.message));
     throw e;
   }
-  setLink(true);
-  const j = await r.json();
-  if (!j.ok) throw new Error(j.error);
-  return j.result;
 }
 function say(text, err) {
   const s = $("status");

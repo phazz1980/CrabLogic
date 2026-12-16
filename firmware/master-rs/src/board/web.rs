@@ -6,7 +6,7 @@ use crab_kernel::host::Mem;
 use crab_master_rs::web::{EventCache, NetSaved, Request, SystemInfo, WebState, NET_FIELDS};
 use esp_idf_svc::http::server::{Configuration, EspHttpServer};
 use esp_idf_svc::handle::RawHandle;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::io::Write;
 use esp_idf_svc::sys;
@@ -150,6 +150,18 @@ fn start_server() -> Option<EspHttpServer<'static>> {
     if unsafe { sys::httpd_register_uri_handler(server.handle(), &uri) } != sys::ESP_OK {
         super::notes::push("web", "SSE setup failed; using polling".into());
     }
+    // WebSocket: the page's first choice; SSE and polling stay as the fallback.
+    let ws_uri = sys::httpd_uri_t {
+        uri: c"/ui/ws".as_ptr(),
+        method: sys::http_method_HTTP_GET as _,
+        handler: Some(ws_request),
+        is_websocket: true,
+        ..Default::default()
+    };
+    // SAFETY: as above.
+    if unsafe { sys::httpd_register_uri_handler(server.handle(), &ws_uri) } != sys::ESP_OK {
+        super::notes::push("web", "WebSocket setup failed; using SSE".into());
+    }
     for method in [Method::Get, Method::Post] {
         let registered = server.fn_handler("/*", method, move |req| {
             let uri = req.uri().to_owned();
@@ -281,6 +293,135 @@ fn serve_events(addr: usize, request: Request) {
     EVENTS_BUSY.store(false, Ordering::Release);
 }
 
+// ---- WebSocket (`/ui/ws`) ----
+// One session at a time, the newest replaces the previous one. A text message of the page is
+// `<id> <uri>` (see `WebState::ws_message`); a worker pushes changed values as `{"ev":{..}}`.
+// The server answers the handshake before our handler runs, so a refused session is closed.
+
+static WS_GEN: AtomicU32 = AtomicU32::new(0);
+/// Frames of the session are written one at a time (the worker and the handler both send).
+static WS_SEND: Mutex<()> = Mutex::new(());
+/// The open session: server handle, socket and the opening request (password, host).
+static WS_CLIENT: Mutex<Option<(usize, i32, Request)>> = Mutex::new(None);
+const WS_MAX_MESSAGE: usize = 512;
+const WS_PING: Duration = Duration::from_secs(5);
+
+fn ws_client() -> std::sync::MutexGuard<'static, Option<(usize, i32, Request)>> {
+    WS_CLIENT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn ws_send(hd: usize, fd: i32, kind: sys::httpd_ws_type_t, bytes: &[u8]) -> bool {
+    let _one_at_a_time = WS_SEND.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: a plain C struct; the payload outlives the call, which copies it into the socket.
+    unsafe {
+        let mut frame: sys::httpd_ws_frame_t = core::mem::zeroed();
+        frame.final_ = true;
+        frame.type_ = kind;
+        frame.payload = bytes.as_ptr() as *mut u8;
+        frame.len = bytes.len();
+        sys::httpd_ws_send_frame_async(hd as sys::httpd_handle_t, fd, &mut frame) == sys::ESP_OK
+    }
+}
+
+unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    let hd = (*raw).handle as usize;
+    let fd = sys::httpd_req_to_sockfd(raw);
+    if (*raw).method == sys::http_method_HTTP_GET as _ {
+        // the handshake
+        let uri = std::ffi::CStr::from_ptr((*raw).uri.as_ptr()).to_string_lossy();
+        let mut request = Request::from_uri("GET", &uri);
+        request.host = event_header(raw, c"Host").unwrap_or_default();
+        let origin = event_header(raw, c"Origin").unwrap_or_default();
+        let allowed = lock()
+            .as_mut()
+            .is_some_and(|s| s.web.open_ws(&request, &origin, u64::from(now_ms())));
+        if !allowed {
+            return sys::ESP_FAIL;
+        }
+        let generation = WS_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let old = ws_client().replace((hd, fd, request.clone()));
+        if let Some((old_hd, old_fd, _)) = old {
+            if old_fd != fd {
+                sys::httpd_sess_trigger_close(old_hd as sys::httpd_handle_t, old_fd);
+            }
+        }
+        let spawned = std::thread::Builder::new()
+            .name("crab-ws".into())
+            .stack_size(6144)
+            .spawn(move || ws_push(hd, fd, request, generation));
+        if spawned.is_err() {
+            *ws_client() = None;
+            return sys::ESP_FAIL;
+        }
+        return sys::ESP_OK;
+    }
+    // a message
+    let mut frame: sys::httpd_ws_frame_t = core::mem::zeroed();
+    if sys::httpd_ws_recv_frame(raw, &mut frame, 0) != sys::ESP_OK || frame.len > WS_MAX_MESSAGE {
+        return sys::ESP_FAIL;
+    }
+    let mut buf = vec![0u8; frame.len];
+    if frame.len > 0 {
+        frame.payload = buf.as_mut_ptr();
+        if sys::httpd_ws_recv_frame(raw, &mut frame, frame.len) != sys::ESP_OK {
+            return sys::ESP_FAIL;
+        }
+    }
+    if frame.type_ != sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT {
+        return sys::ESP_OK;
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let opened = ws_client()
+        .as_ref()
+        .filter(|(_, f, _)| *f == fd)
+        .map(|(_, _, r)| r.clone());
+    let Some(opened) = opened else {
+        return sys::ESP_FAIL;
+    };
+    let info = system_info();
+    let reply = lock().as_mut().map(|s| s.web.ws_message(&opened, &text, &info));
+    match reply {
+        Some(r) if !ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &r) => sys::ESP_FAIL,
+        _ => sys::ESP_OK,
+    }
+}
+
+/// Pushes the changed values to one session until it ends, is replaced or loses its password.
+fn ws_push(hd: usize, fd: i32, request: Request, generation: u32) {
+    let mut cache = EventCache::default();
+    let mut last = Instant::now();
+    loop {
+        if WS_GEN.load(Ordering::Acquire) != generation {
+            return;
+        }
+        let event = {
+            let guard = lock();
+            match guard.as_ref() {
+                Some(s) if s.web.events_still_allowed(&request) => s.web.ws_event(&mut cache),
+                _ => break,
+            }
+        };
+        if let Some(bytes) = event {
+            if !ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &bytes) {
+                break;
+            }
+            last = Instant::now();
+        } else if last.elapsed() >= WS_PING {
+            // finds a closed tab even when no value changes
+            if !ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING, &[]) {
+                break;
+            }
+            last = Instant::now();
+        }
+        std::thread::sleep(EVENT_TICK);
+    }
+    if WS_GEN.load(Ordering::Acquire) == generation {
+        *ws_client() = None;
+        // SAFETY: closing a session by its socket is allowed from any task.
+        unsafe { sys::httpd_sess_trigger_close(hd as sys::httpd_handle_t, fd) };
+    }
+}
+
 /// Base MQTT topic for FlprogWebUI Client (`None` when MQTT is not enabled in the project).
 pub(super) fn mqtt_base() -> Option<String> {
     lock()
@@ -326,15 +467,25 @@ fn system_info() -> SystemInfo {
             sys::esp_timer_get_time(),
         )
     };
-    // SAFETY: the running partition is static data of ESP-IDF.
-    let app_size = unsafe {
-        let p = sys::esp_ota_get_running_partition();
-        if p.is_null() {
-            0
-        } else {
-            (*p).size
+    // The running image never changes before reboot. Read its headers only once.
+    static APP_USAGE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    let &(app_size, app_free) = APP_USAGE.get_or_init(|| {
+        // SAFETY: the partition is static, and ESP-IDF writes metadata to a local C struct.
+        unsafe {
+            let p = sys::esp_ota_get_running_partition();
+            if p.is_null() {
+                return (0, 0);
+            }
+            let part = sys::esp_partition_pos_t { offset: (*p).address, size: (*p).size };
+            let mut metadata: sys::esp_image_metadata_t = std::mem::zeroed();
+            if sys::esp_image_get_metadata(&part, &mut metadata) != 0
+                || metadata.image_len == 0 || metadata.image_len > part.size
+            {
+                return (0, 0);
+            }
+            (metadata.image_len, part.size - metadata.image_len)
         }
-    };
+    });
     SystemInfo {
         ip: format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
         mac: mac
@@ -358,7 +509,7 @@ fn system_info() -> SystemInfo {
         heap_total,
         flash_size,
         app_size,
-        app_free: 0,
+        app_free,
         build: format!("crab-master-rs {}", env!("CARGO_PKG_VERSION")),
         scan: String::new(),
     }

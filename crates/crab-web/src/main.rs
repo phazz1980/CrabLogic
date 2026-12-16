@@ -2,7 +2,8 @@
 //!
 //! Routes: `GET /` and `/designer` (web page designer), `GET /screens[?display=<id>]` (display screens and menu),
 //! `GET /common.js` and `/common.css` (shared by both pages), `GET /dispfont.js` (board font), `GET /ui_page.html` (the device page for the preview),
-//! `POST /api/<command>` (the command set of the AI chat and the MCP server).
+//! `POST /api/<command>` (the command set of the AI chat and the MCP server), `GET /ws` (WebSocket: the same commands
+//! as `{"id", "cmd", "args"}` messages; the pages use it and fall back to `POST` when it is not available).
 //! A tiny local HTTP server (std only): it serves the page and forwards `POST /api/<command>` to the same command set
 //! that the AI chat and the MCP server use, so every edit is validated and saved
 //! to the project file exactly as there.
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use crab_ai::folder::FolderContext;
 use crab_web::asset;
+mod ws;
 use serde_json::{json, Value};
 
 const DEFAULT_PORT: u16 = 8080;
@@ -85,7 +87,7 @@ fn run() -> Result<(), String> {
     });
     // A browser opens idle sockets ahead of a request (typing an address, preconnect): each
     // connection is read on its own thread, so a silent one never holds the others back.
-    let (tx, rx) = std::sync::mpsc::channel::<(TcpStream, Request)>();
+    let (tx, rx) = std::sync::mpsc::channel::<Job>();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (tx, last_seen) = (tx.clone(), last_seen.clone());
@@ -94,7 +96,15 @@ fn run() -> Result<(), String> {
                 match read_request(&stream) {
                     Ok(req) => {
                         last_seen.store(started.elapsed().as_secs(), Ordering::Relaxed);
-                        let _ = tx.send((stream, req));
+                        if req.path == "/ws" && !req.ws_key.is_empty() {
+                            // the whole WebSocket session lives on this connection's thread
+                            let seen = || last_seen.store(started.elapsed().as_secs(), Ordering::Relaxed);
+                            if let Err(e) = ws_session(stream, &req, port, &tx, &seen) {
+                                eprintln!("crablogic-web: websocket: {e}");
+                            }
+                            return;
+                        }
+                        let _ = tx.send(Job::Http(stream, req));
                     }
                     // A socket that never said anything: not worth a message.
                     Err(e) => eprintln!("crablogic-web: {e}"),
@@ -103,12 +113,108 @@ fn run() -> Result<(), String> {
         }
     });
     // One user: requests are served one at a time, edits never race.
-    for (stream, req) in rx {
-        if let Err(e) = serve(stream, req, &mut ctx, port) {
-            eprintln!("crablogic-web: {e}");
+    for job in rx {
+        match job {
+            Job::Http(stream, req) => {
+                if let Err(e) = serve(stream, req, &mut ctx, port) {
+                    eprintln!("crablogic-web: {e}");
+                }
+            }
+            Job::Call { cmd, args, reply } => {
+                let _ = reply.send(call_command(&mut ctx, &cmd, &args));
+            }
         }
     }
     Ok(())
+}
+
+/// Work for the single thread that owns the project.
+enum Job {
+    Http(TcpStream, Request),
+    /// A command that came over a WebSocket; the answer goes back through `reply`.
+    Call {
+        cmd: String,
+        args: Value,
+        reply: std::sync::mpsc::Sender<Value>,
+    },
+}
+
+/// Runs a command of the shared set: `{"ok": true, "result": ..}` or `{"ok": false, "error": ..}`.
+fn call_command(ctx: &mut FolderContext, cmd: &str, args: &Value) -> Value {
+    match ctx.refresh().and_then(|()| crab_ai::call(ctx, cmd, args)) {
+        Ok(v) => json!({"ok": true, "result": v}),
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+/// Is this `Origin` one of the loopback pages of this server (a foreign page must not open the socket)?
+fn local_origin(origin: &str, port: u16) -> bool {
+    [format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")]
+        .iter()
+        .any(|o| o == origin)
+}
+
+/// A WebSocket session: each text message is `{"id", "cmd", "args"}`, the answer is
+/// `{"id", "ok", "result" | "error"}`.
+fn ws_session(
+    mut stream: TcpStream,
+    req: &Request,
+    port: u16,
+    jobs: &std::sync::mpsc::Sender<Job>,
+    seen: &dyn Fn(),
+) -> Result<(), String> {
+    let host_ok = [format!("127.0.0.1:{port}"), format!("localhost:{port}")].contains(&req.host);
+    if !host_ok || !local_origin(&req.origin, port) {
+        respond(&mut stream, "403 Forbidden", "text/plain", b"forbidden");
+        return Ok(());
+    }
+    stream
+        .write_all(ws::handshake_response(&req.ws_key).as_bytes())
+        .map_err(|e| e.to_string())?;
+    // a session may stay silent: the page pings, and a closed tab ends the read with an error
+    let _ = stream.set_read_timeout(None);
+    let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
+    loop {
+        let msg = match ws::read_message(&mut reader, MAX_BODY) {
+            Ok(m) => m,
+            Err(_) => return Ok(()),
+        };
+        seen();
+        let text = match msg {
+            ws::Message::Text(t) => t,
+            ws::Message::Ping(p) => {
+                ws::write_frame(&mut stream, ws::OP_PONG, &p).map_err(|e| e.to_string())?;
+                continue;
+            }
+            ws::Message::Close => {
+                let _ = ws::write_frame(&mut stream, ws::OP_CLOSE, &[]);
+                return Ok(());
+            }
+        };
+        let mut answer = match serde_json::from_str::<Value>(&text) {
+            Ok(m) => match m.get("cmd").and_then(Value::as_str) {
+                Some(cmd) => {
+                    let (reply, answer) = std::sync::mpsc::channel();
+                    let job = Job::Call {
+                        cmd: cmd.to_owned(),
+                        args: m.get("args").cloned().unwrap_or_else(|| json!({})),
+                        reply,
+                    };
+                    jobs.send(job).map_err(|e| e.to_string())?;
+                    let mut a = answer.recv().map_err(|e| e.to_string())?;
+                    a["id"] = m.get("id").cloned().unwrap_or(Value::Null);
+                    a
+                }
+                None => json!({"id": m.get("id"), "ok": false, "error": "нет поля cmd"}),
+            },
+            Err(e) => json!({"ok": false, "error": format!("плохой JSON: {e}")}),
+        };
+        if answer.get("id").is_none() {
+            answer["id"] = Value::Null;
+        }
+        ws::write_frame(&mut stream, ws::OP_TEXT, answer.to_string().as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
 }
 
 struct Request {
@@ -116,6 +222,9 @@ struct Request {
     path: String,
     host: String,
     content_type: String,
+    /// `Sec-WebSocket-Key` of an upgrade request (empty otherwise).
+    ws_key: String,
+    origin: String,
     body: Vec<u8>,
 }
 
@@ -127,6 +236,7 @@ fn read_request(stream: &TcpStream) -> Result<Request, String> {
     let method = parts.next().ok_or("пустой запрос")?.to_owned();
     let path = parts.next().ok_or("нет пути")?.to_owned();
     let (mut host, mut content_type, mut length) = (String::new(), String::new(), 0usize);
+    let (mut ws_key, mut origin) = (String::new(), String::new());
     loop {
         let mut h = String::new();
         reader.read_line(&mut h).map_err(|e| e.to_string())?;
@@ -138,6 +248,8 @@ fn read_request(stream: &TcpStream) -> Result<Request, String> {
             let v = v.trim();
             match k.to_ascii_lowercase().as_str() {
                 "host" => host = v.to_owned(),
+                "sec-websocket-key" => ws_key = v.to_owned(),
+                "origin" => origin = v.to_owned(),
                 "content-type" => content_type = v.to_ascii_lowercase(),
                 "content-length" => length = v.parse().map_err(|_| "плохой Content-Length")?,
                 _ => {}
@@ -154,6 +266,8 @@ fn read_request(stream: &TcpStream) -> Result<Request, String> {
         path,
         host,
         content_type,
+        ws_key,
+        origin,
         body,
     })
 }
@@ -212,13 +326,7 @@ fn serve(
             } else {
                 serde_json::from_slice(&req.body).map_err(|e| format!("плохой JSON: {e}"))?
             };
-            let answer = match ctx
-                .refresh()
-                .and_then(|()| crab_ai::call(ctx, &path["/api/".len()..], &args))
-            {
-                Ok(v) => json!({"ok": true, "result": v}),
-                Err(e) => json!({"ok": false, "error": e}),
-            };
+            let answer = call_command(ctx, &path["/api/".len()..], &args);
             respond(
                 &mut stream,
                 "200 OK",

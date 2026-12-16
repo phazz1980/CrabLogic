@@ -68,3 +68,6 @@ CONFIG_LWIP_TCP_WND_DEFAULT=2880
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=6
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=4
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=16
+
+# WebSocket of the device page (/ui/ws): the page's first choice, SSE and polling stay as the fallback.
+CONFIG_HTTPD_WS_SUPPORT=y

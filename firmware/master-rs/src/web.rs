@@ -118,6 +118,23 @@ impl Request {
     }
 }
 
+/// Appends `text` as a JSON string literal.
+fn json_string(text: &str, out: &mut Vec<u8>) {
+    out.push(b'"');
+    for c in text.chars() {
+        match c {
+            '"' => out.extend_from_slice(b"\\\""),
+            '\\' => out.extend_from_slice(b"\\\\"),
+            '\n' => out.extend_from_slice(b"\\n"),
+            '\r' => out.extend_from_slice(b"\\r"),
+            '\t' => out.extend_from_slice(b"\\t"),
+            c if (c as u32) < 0x20 => out.extend_from_slice(format!("\\u{:04x}", c as u32).as_bytes()),
+            c => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    out.push(b'"');
+}
+
 /// `%XX` and `+` of a query part; bad escapes stay as they are, invalid UTF-8 is replaced.
 pub fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
@@ -978,6 +995,49 @@ impl WebState {
         req.own_page && host_ok(&req.host) && self.allowed(req, now_ms)
     }
 
+    /// WebSocket (`/ui/ws`): same password and host policy as the stream, and the `Origin` of
+    /// the page must be the board itself (a socket is not covered by CORS).
+    pub fn open_ws(&mut self, req: &Request, origin: &str, now_ms: u64) -> bool {
+        let same_site = origin
+            .split_once("://")
+            .is_some_and(|(_, h)| h.eq_ignore_ascii_case(&req.host));
+        same_site && host_ok(&req.host) && self.allowed(req, now_ms)
+    }
+
+    /// Answers one text message of an open socket: `<id> <uri>` (`/ui/...` of the page, the
+    /// password of the opening request is added). The answer is
+    /// `{"id":<id>,"s":<status>,"b":"<body>"}`.
+    pub fn ws_message(&mut self, opened: &Request, text: &str, sys: &SystemInfo) -> Vec<u8> {
+        let (id, uri) = text.split_once(' ').unwrap_or((text, ""));
+        let id: u32 = id.parse().unwrap_or(0);
+        let mut req = Request::from_uri("GET", uri);
+        req.own_page = true;
+        req.host = opened.host.clone();
+        if req.arg("k").is_none() {
+            if let Some(k) = opened.arg("k") {
+                req.query.push(("k".into(), k.to_owned()));
+            }
+        }
+        let r = if !req.path.starts_with("/ui/") || req.path == "/ui/events" || req.path == "/ui/ws" {
+            Response::new(404, PLAIN, "not found")
+        } else {
+            self.handle(&req, sys)
+        };
+        let mut out = format!("{{\"id\":{id},\"s\":{},\"b\":", r.status).into_bytes();
+        json_string(&r.text(), &mut out);
+        out.push(b'}');
+        out
+    }
+
+    /// A socket event: the changed values as `{"ev":{...}}`.
+    pub fn ws_event(&self, previous: &mut EventCache) -> Option<Vec<u8>> {
+        let delta = self.events_delta(previous)?;
+        let mut out = b"{\"ev\":".to_vec();
+        out.extend_from_slice(&delta);
+        out.push(b'}');
+        Some(out)
+    }
+
     /// Stop an existing stream if the password changes. Unlike a login attempt this
     /// does not reset the rate limiter or count against other clients.
     pub fn events_still_allowed(&self, req: &Request) -> bool {
@@ -1220,6 +1280,37 @@ mod tests {
         assert_eq!(w.events_delta(&mut state), None);
         w.password = "new".into();
         assert!(!w.events_still_allowed(&valid));
+    }
+
+    #[test]
+    fn websocket_checks_origin_and_password_and_answers_ui_calls() {
+        let mut w = board("tw", false);
+        let open = Request::get("/ui/ws", &[("k", "tw")]);
+        assert!(w.open_ws(&open, "http://192.168.0.5", 0));
+        assert!(!w.open_ws(&open, "http://example.org", 0));
+        assert!(!w.open_ws(&open, "", 0));
+        assert!(!w.open_ws(&Request::get("/ui/ws", &[("k", "bad")]), "http://192.168.0.5", 0));
+        let sys = SystemInfo::default();
+        let a = String::from_utf8(w.ws_message(&open, "7 /ui/set?i=0&v=1", &sys)).unwrap();
+        assert!(a.starts_with(r#"{"id":7,"s":200,"b":"#), "{a}");
+        let a = String::from_utf8(w.ws_message(&open, "8 /ui/state", &sys)).unwrap();
+        assert!(a.starts_with(r#"{"id":8,"s":200,"b":"["#) && a.contains(r#"\"\""#), "{a}");
+        // only the page calls, never the external client API or the stream itself
+        for bad in ["9 /state", "9 /ui/events", "9 /ui/ws", "9 "] {
+            let a = String::from_utf8(w.ws_message(&open, bad, &sys)).unwrap();
+            assert!(a.contains(r#""s":404"#), "{bad}: {a}");
+        }
+        // the password of the opening request is used; a changed password stops the calls
+        w.password = "new".into();
+        let a = String::from_utf8(w.ws_message(&open, "1 /ui/state", &sys)).unwrap();
+        assert!(a.contains(r#""s":403"#), "{a}");
+        let mut cache = EventCache::default();
+        let first = String::from_utf8(w.ws_event(&mut cache).unwrap()).unwrap();
+        assert!(first.starts_with(r#"{"ev":{"#) && first.ends_with("}}"), "{first}");
+        assert!(w.ws_event(&mut cache).is_none());
+        let mut out = Vec::new();
+        json_string("a\"b\\c\n\u{1}я", &mut out);
+        assert_eq!(String::from_utf8(out).unwrap(), "\"a\\\"b\\\\c\\n\\u0001я\"");
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub const DASH_ADAPTERS_JS: &str = include_str!("dashbord/src/adapters.js");
 pub const DASH_DEMO_JS: &str = include_str!("dashbord/src/demo.js");
 pub const DASH_EDITOR_JS: &str = include_str!("dashbord/src/editor.js");
 pub const DASH_HOST_SDK_JS: &str = include_str!("dashbord/src/host-sdk.js");
+pub const DASH_WS_JS: &str = include_str!("dashbord/src/crab-ws.js");
 pub const DASH_BRIDGE_JS: &str = include_str!("dashbord/src/crab-bridge.js");
 pub const SCREENS: &str = include_str!("screens.html");
 pub const COMMON_JS: &str = include_str!("common.js");
@@ -36,6 +37,7 @@ pub fn asset(path: &str) -> Option<(&'static str, Vec<u8>)> {
         "/src/demo.js" => (js, DASH_DEMO_JS.as_bytes().to_vec()),
         "/src/editor.js" => (js, DASH_EDITOR_JS.as_bytes().to_vec()),
         "/src/host-sdk.js" => (js, DASH_HOST_SDK_JS.as_bytes().to_vec()),
+        "/src/crab-ws.js" => (js, DASH_WS_JS.as_bytes().to_vec()),
         "/src/crab-bridge.js" => (js, DASH_BRIDGE_JS.as_bytes().to_vec()),
         "/screens" => (html, SCREENS.replace("{{VERSION}}", VERSION).into_bytes()),
         "/common.js" => (js, COMMON_JS.as_bytes().to_vec()),
@@ -64,6 +66,7 @@ mod tests {
             ("/src/demo.js", "application/javascript"),
             ("/src/editor.js", "application/javascript"),
             ("/src/host-sdk.js", "application/javascript"),
+            ("/src/crab-ws.js", "application/javascript"),
             ("/src/crab-bridge.js", "application/javascript"),
             ("/screens", "text/html"),
             ("/ui_page.html", "text/html"),

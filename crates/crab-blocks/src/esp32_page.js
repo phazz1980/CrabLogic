@@ -134,21 +134,61 @@
       document.body.style.background = model.bg;
     }
 
-    var WRITE_HOLD = 1500;
-    var panel = new CL.Panel(root, model, { showHeader: true, edit: false, writeHoldMs: WRITE_HOLD });
+    var panel = new CL.Panel(root, model, { showHeader: true, edit: false, writeHoldMs: 0 });
+    var writes = Object.create(null), revisions = Object.create(null), revision = 0;
     if (panel.setConnStatus) panel.setConnStatus({ state: 'connected', message: '' });
 
     panel.onWrite(function (ev) {
       var idx = ev.widget in idxByWidget ? idxByWidget[ev.widget] : idxByTag[ev.tag];
       if (typeof idx !== 'number') return;
       var val = typeof ev.value === 'boolean' ? (ev.value ? 1 : 0) : ev.value;
-      F('/ui/set?i=' + idx + '&v=' + encodeURIComponent(String(val)))
-        .then(function () { afterWrite(); }, afterWrite)
-        .catch(function () {});
+      revisions[idx] = ++revision;
+      var entry = writes[idx];
+      if (entry) {
+        // Preserve button edges, but avoid replaying a backlog of slider positions.
+        if (!boolTags[ev.tag]) entry.queue.length = 0;
+        entry.queue.push(val);
+        return;
+      }
+      writes[idx] = { queue: [] };
+      sendWrite(idx, val);
     });
 
+    function sendWrite(idx, val) {
+      var entry = writes[idx];
+      entry.value = val;
+      entry.confirmed = false;
+      var uri = '/ui/set?i=' + idx + '&v=' + encodeURIComponent(String(val));
+      var controller = new AbortController();
+      var timeout = setTimeout(function () { controller.abort(); }, 3000);
+      function finish() {
+        clearTimeout(timeout);
+        if (entry.queue.length) return sendWrite(idx, entry.queue.shift());
+        delete writes[idx];
+        revisions[idx] = ++revision;
+        // A successful HTTP response alone does not prove the value was applied.
+        if (!entry.confirmed) refreshState();
+      }
+      if (wsOpen) {
+        // over the open socket; no answer within its timeout counts as a failed write
+        wsCall(uri, function () { finish(); });
+        return;
+      }
+      F(uri, controller.signal)
+        .then(finish, finish);
+    }
+
     var stateTimer, stateController, stateBusy = false, stateAgain = false;
-    var stream, streamLive = false, retryTimer, repairTimer;
+    var stream, streamLive = false, retryTimer;
+    // WebSocket /ui/ws: values and writes over one socket; SSE and polling are the fallback.
+    var ws = null, wsOpen = false, wsFailed = false, wsId = 1, wsWait = {};
+    function wsCall(uri, done) {
+      var id = wsId++;
+      var timer = setTimeout(function () { delete wsWait[id]; done(false); }, 3000);
+      wsWait[id] = function (m) { clearTimeout(timer); done(m.s === 200, m); };
+      try { ws.send(id + ' ' + uri); }
+      catch (e) { clearTimeout(timer); delete wsWait[id]; done(false); }
+    }
     var tags = Object.keys(idxByTag);
     function scheduleState(delay) {
       clearTimeout(stateTimer);
@@ -159,24 +199,23 @@
       if (stateBusy) stateAgain = true;
       else scheduleState(0);
     }
-    function afterWrite() {
-      if (!streamLive) { refreshState(); return; }
-      // CL.Panel briefly holds optimistic writes. Reconcile once after that hold,
-      // even if the confirmed value arrived earlier and no further event is sent.
-      clearTimeout(repairTimer);
-      repairTimer = setTimeout(function retryRepair() {
-        if (!streamLive || document.hidden) return;
-        if (stateBusy) { repairTimer = setTimeout(retryRepair, 100); return; }
-        pollState();
-      }, WRITE_HOLD + 50);
-    }
-    function applyState(values) {
+    function applyState(values, pollRevision) {
       if (!values || typeof values !== 'object') return;
       var batch = {};
       tags.forEach(function (tag) {
         var idx = idxByTag[tag];
+        if (pollRevision !== undefined && revisions[idx] > pollRevision) return;
         if (Object.prototype.hasOwnProperty.call(values, idx)) {
           var v = values[idx];
+          var entry = writes[idx];
+          if (entry) {
+            if (entry.queue.length) return;
+            var matches = boolTags[tag] ? (v !== 0 && v !== false && v !== '0') === !!entry.value
+              : String(v) === String(entry.value);
+            if (!entry.confirmed && !matches) return;
+            entry.confirmed = true;
+          }
+          if (pollRevision === undefined) revisions[idx] = ++revision;
           batch[tag] = boolTags[tag] ? (v !== 0 && v !== false && v !== '0') : v;
         }
       });
@@ -186,6 +225,7 @@
       if (stateBusy) return;
       stateBusy = true;
       var started = performance.now();
+      var pollRevision = revision;
       var failed = false;
       var controller = stateController = new AbortController();
       var timeout = setTimeout(function () { controller.abort(); }, 3000);
@@ -194,7 +234,7 @@
           if (!r.ok) throw new Error('state request failed');
           return r.json();
         })
-        .then(applyState)
+        .then(function (values) { applyState(values, pollRevision); })
         .catch(function () { failed = true; })
         .then(function () {
           clearTimeout(timeout);
@@ -202,13 +242,48 @@
           stateController = null;
           var immediate = stateAgain;
           stateAgain = false;
-          if (streamLive) return;
+          if (streamLive && !immediate) return;
           // A fast link updates at 5 Hz; slow links, failed requests and hidden tabs yield.
           scheduleState(document.hidden ? 1500 : failed ? 1000 : immediate ? 0 :
             Math.max(75, 200 - (performance.now() - started)));
         });
     }
     function startEvents() {
+      if (ws || stream || document.hidden) return;
+      if (wsFailed || typeof WebSocket === 'undefined') return startSse();
+      var s, gotMessage = false;
+      try {
+        s = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host +
+          '/ui/ws?k=' + encodeURIComponent(K));
+      } catch (e) { wsFailed = true; return startSse(); }
+      ws = s;
+      s.onopen = function () { if (ws === s) wsOpen = true; };
+      s.onmessage = function (e) {
+        if (ws !== s) return;
+        var m;
+        try { m = JSON.parse(e.data); } catch (_) { return; }
+        gotMessage = true;
+        if (!streamLive) {
+          streamLive = true;
+          clearTimeout(stateTimer);
+          if (stateController) stateController.abort();
+        }
+        if (m.ev) applyState(m.ev);
+        else if (wsWait[m.id]) { var f = wsWait[m.id]; delete wsWait[m.id]; f(m); }
+      };
+      s.onclose = function () {
+        if (ws !== s) return;
+        ws = null; wsOpen = false; streamLive = false;
+        // a socket that never spoke (old firmware, refused, blocked) is given up for this page
+        if (!gotMessage) wsFailed = true;
+        Object.keys(wsWait).forEach(function (id) { var f = wsWait[id]; delete wsWait[id]; f({ s: 0 }); });
+        if (document.hidden) return;
+        refreshState();
+        clearTimeout(retryTimer);
+        if (wsFailed) startSse(); else retryTimer = setTimeout(startEvents, 3000);
+      };
+    }
+    function startSse() {
       if (stream || document.hidden || typeof TextDecoder === 'undefined') return;
       var conn = { controller: new AbortController(), watchdog: null };
       stream = conn;
@@ -258,6 +333,11 @@
     }
     function stopEvents() {
       clearTimeout(retryTimer);
+      if (ws) {
+        var s = ws;
+        ws = null; wsOpen = false; streamLive = false;
+        s.close();
+      }
       if (stream) {
         var conn = stream;
         stream = null;
@@ -302,10 +382,10 @@
     });
 
     if (model.system !== false) {
-      var sysWrap = document.createElement('div');
-      sysWrap.style.cssText = 'max-width:560px;margin:12px auto;padding:8px 12px;font:13px system-ui,sans-serif';
-      var tbl = document.createElement('table');
-      tbl.style.cssText = 'width:100%;border-collapse:collapse';
+      // The device owns the system card. Never render the designer's model summary.
+      var el = CL.util.el;
+      var card = el('div', 'cl-sys');
+      card.appendChild(el('div', 'cl-sys-h', 'Система'));
       var fields = [
         ['ip', 'IP-адрес'], ['mac', 'MAC'], ['rssi', 'Сигнал Wi-Fi'],
         ['up', 'Аптайм'], ['chip', 'Чип'], ['heap', 'Память (свободно)'],
@@ -313,22 +393,25 @@
       ];
       var cells = {};
       fields.forEach(function (f) {
-        var tr = document.createElement('tr');
-        var td1 = document.createElement('td');
-        td1.textContent = f[1];
-        td1.style.cssText = 'padding:4px 8px;opacity:.7;border-bottom:1px solid #8883';
-        var td2 = document.createElement('td');
-        td2.style.cssText = 'padding:4px 8px;border-bottom:1px solid #8883';
-        tr.appendChild(td1);
-        tr.appendChild(td2);
-        tbl.appendChild(tr);
-        cells[f[0]] = td2;
+        var row = el('div', 'cl-sys-r');
+        row.style.gap = '12px';
+        row.appendChild(el('span', 'cl-sys-k', f[1]));
+        var cell = cells[f[0]] = el('span', 'cl-sys-v', '—');
+        cell.style.cssText = 'text-align:right;overflow-wrap:anywhere;min-width:0';
+        row.appendChild(cell);
+        card.appendChild(row);
       });
-      sysWrap.appendChild(tbl);
-      root.appendChild(sysWrap);
+      var infoBusy = false;
       function loadInfo() {
-        F('/ui/info')
-          .then(function (r) { return r.json(); })
+        if (panel.page !== -1 || document.hidden || infoBusy) return;
+        infoBusy = true;
+        var controller = new AbortController();
+        var timeout = setTimeout(function () { controller.abort(); }, 4000);
+        F('/ui/info', controller.signal)
+          .then(function (r) {
+            if (!r.ok) throw new Error('info request failed');
+            return r.json();
+          })
           .then(function (d) {
             var s = d.up | 0;
             cells.ip.textContent = d.ip || '';
@@ -338,15 +421,22 @@
             cells.chip.textContent = (d.chip || '') + ', ' + (d.cpu || 0) + ' МГц';
             cells.heap.textContent = Math.round((d.heap || 0) / 1024) + ' из ' + Math.round((d.heapAll || 0) / 1024) + ' КБ';
             cells.flash.textContent = Math.round((d.flash || 0) / 1048576) + ' МБ';
-            cells.app.textContent = Math.round((d.sketch || 0) / 1024) + ' КБ, свободно ' + Math.round((d.free || 0) / 1024) + ' КБ';
+            cells.app.textContent = d.sketch > 0 && d.free >= 0
+              ? Math.ceil(d.sketch / 1024) + ' КБ, свободно ' + (d.free > 0 && d.free < 1024 ? '< 1' : Math.floor(d.free / 1024)) + ' КБ'
+              : 'Нет данных';
             cells.build.textContent = d.build || '';
           })
-          .catch(function () {});
+          .catch(function () {
+            fields.forEach(function (f) { cells[f[0]].textContent = '—'; });
+          })
+          .finally(function () { clearTimeout(timeout); infoBusy = false; });
       }
-      setTimeout(function () {
+      panel._renderSystem = function () {
+        this.deck.appendChild(card);
         loadInfo();
-        setInterval(loadInfo, 2000);
-      }, 1000);
+      };
+      if (panel.page === -1) panel.render();
+      setInterval(loadInfo, 2000);
     }
   }
 
