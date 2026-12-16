@@ -1,0 +1,2 @@
+version = "2.5.7"
+modcaps = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,rv32imc"
