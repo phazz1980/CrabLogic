@@ -4,7 +4,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../crates/crab-blocks/src/esp32_page.js'), 'utf8');
 
-async function systemCard() {
+async function systemCard(search = '', expected = 20) {
+  const sockets = [], storage = {};
+  const location = {protocol:'http:', host:'board.local', search};
+  class WebSocket {
+    constructor(url) { this.url = url; sockets.push(this); }
+    close() { this.closed = true; }
+  }
   let panel, tick, reads = 0;
   const el = (tag, className, textContent) => ({
     className, textContent, children: [], style: {},
@@ -18,14 +24,15 @@ async function systemCard() {
   }
   const info = { ip:'192.0.2.1', sketch:1536*1024, free:512*1024, heap:76*1024, heapAll:278*1024 };
   const fetch = async url => {
-    if (url.startsWith('/ui/layout')) return {json:async () => ({version:1, widgets:[], tags:[]})};
+    if (url.startsWith('/ui/layout')) return {json:async () => ({version:1, widgets:[{i:0,id:"x",type:"switch"}], tags:[]})};
+    if (url.startsWith('/ui/state')) return new Promise(() => {});
     assert.ok(url.startsWith('/ui/info'));
     reads++;
     return {ok:true, json:async () => info};
   };
   const flush = () => new Promise(resolve => setImmediate(resolve));
-  vm.runInNewContext(source, {window:{CL:{Panel, migrate:x=>x, util:{el}}},
-    document:{getElementById:()=>({}), hidden:false}, fetch, AbortController, setTimeout, clearTimeout,
+  vm.runInNewContext(source, {URLSearchParams, location, WebSocket, localStorage:{getItem:k=>storage[k], setItem:(k,v)=>storage[k]=v}, window:{location, CL:{Panel, migrate:x=>x, util:{el}}},
+    document:{getElementById:()=>({}), hidden:false, addEventListener(){}}, fetch, performance, AbortController, setTimeout(){}, clearTimeout,
     setInterval(fn) {tick = fn;}});
   await flush();
   tick();
@@ -34,7 +41,19 @@ async function systemCard() {
   panel.render();
   await flush();
   const card = panel.deck.children[0];
-  assert.equal(card.children.length, 10);
+  assert.equal(card.children.length, 11);
+  const interval = card.children[10].children[1];
+  assert.equal(interval.value, String(expected));
+  interval.value = '5';
+  interval.onchange();
+  assert.equal(interval.value, String(expected));
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].url, 'ws://board.local/ui/ws?k=&wsMs=' + expected);
+  interval.value = '40';
+  interval.onchange();
+  assert.equal(storage.crabWsMs, '40');
+  assert.ok(sockets[0].closed);
+  assert.equal(sockets[1].url, 'ws://board.local/ui/ws?k=&wsMs=40');
   const value = i => card.children[i].children[1].textContent;
   assert.equal(value(1), info.ip);
   assert.equal(value(6), '76 из 278 КБ');
@@ -93,7 +112,7 @@ async function scenario(latency, shouldFail = false, streaming = false, writeDel
     });
   }
   function flush() { return new Promise(resolve => setImmediate(resolve)); }
-  vm.runInNewContext(source, { window: { CL: { Panel, migrate: x => x } }, document: docs,
+  vm.runInNewContext(source, { URLSearchParams, window: { CL: { Panel, migrate: x => x } }, document: docs,
     localStorage: { getItem: () => '' }, fetch, AbortController, TextDecoder: streaming ? TextDecoder : undefined,
     performance: { now: () => now },
     setTimeout: schedule, clearTimeout: id => pending.delete(id), setInterval() {} });
@@ -112,6 +131,7 @@ async function scenario(latency, shouldFail = false, streaming = false, writeDel
 
 (async () => {
   await systemCard();
+  await systemCard('?wsMs=35', 35);
   const fast = await scenario(40);
   await fast.advance(430);
   assert.deepEqual(fast.state(), [0,200,400]);

@@ -16,6 +16,7 @@ pub fn device_page() -> &'static str {
             "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">\
              <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
              <title>CrabLogic</title><style>{CORE_CSS}\
+             .cl-swbtn,.cl-swknob{{transition-duration:30ms}}\
              html,body{{margin:0;min-height:100%;background:#f3f4f5}}\
              </style></head><body><div id=\"root\"></div>\
              <script>{CORE_JS}\n{WIDGETS_JS}\n{ESP32_PAGE_JS}</script></body></html>"

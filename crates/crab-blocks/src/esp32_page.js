@@ -182,6 +182,14 @@
     var stream, streamLive = false, retryTimer;
     // WebSocket /ui/ws: values and writes over one socket; SSE and polling are the fallback.
     var ws = null, wsOpen = false, wsFailed = false, wsId = 1, wsWait = {};
+    var wsMs = 20;
+    function validInterval(n) { return Number.isInteger(n) && n >= 10 && n <= 1000; }
+    try {
+      var saved = Number(localStorage.getItem('crabWsMs'));
+      if (validInterval(saved)) wsMs = saved;
+    } catch (e) {}
+    var override = Number(new URLSearchParams(window.location && window.location.search).get('wsMs'));
+    if (validInterval(override)) wsMs = override;
     function wsCall(uri, done) {
       var id = wsId++;
       var timer = setTimeout(function () { delete wsWait[id]; done(false); }, 3000);
@@ -254,7 +262,7 @@
       var s, gotMessage = false;
       try {
         s = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host +
-          '/ui/ws?k=' + encodeURIComponent(K));
+          '/ui/ws?k=' + encodeURIComponent(K) + '&wsMs=' + wsMs);
       } catch (e) { wsFailed = true; return startSse(); }
       ws = s;
       s.onopen = function () { if (ws === s) wsOpen = true; };
@@ -401,6 +409,28 @@
         row.appendChild(cell);
         card.appendChild(row);
       });
+      var control = el('label', 'cl-sys-r');
+      control.appendChild(el('span', 'cl-sys-k', 'WebSocket, мс'));
+      var interval = el('input', 'cl-sys-v');
+      interval.type = 'number';
+      interval.min = '10';
+      interval.max = '1000';
+      interval.value = String(wsMs);
+      interval.title = 'Интервал проверки изменений от 10 до 1000 мс';
+      interval.onchange = function () {
+        var next = Number(interval.value);
+        if (!validInterval(next)) { interval.value = String(wsMs); return; }
+        if (next === wsMs) return;
+        wsMs = next;
+        try { localStorage.setItem('crabWsMs', String(next)); } catch (e) {}
+        if (tags.length && !wsFailed) {
+          stopEvents();
+          refreshState();
+          startEvents();
+        }
+      };
+      control.appendChild(interval);
+      card.appendChild(control);
       var infoBusy = false;
       function loadInfo() {
         if (panel.page !== -1 || document.hidden || infoBusy) return;

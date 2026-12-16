@@ -111,6 +111,13 @@ impl Request {
         }
     }
 
+    pub fn ws_interval_ms(&self) -> u64 {
+        self.arg("wsMs")
+            .and_then(|s| s.parse().ok())
+            .filter(|ms| (10..=1000).contains(ms))
+            .unwrap_or(20)
+    }
+
     fn arg(&self, key: &str) -> Option<&str> {
         self.query
             .iter()
@@ -1030,13 +1037,15 @@ impl WebState {
         out
     }
 
-    /// A socket event: the changed values as `{"ev":{...}}`.
-    pub fn ws_event(&self, previous: &mut EventCache) -> Option<Vec<u8>> {
-        let delta = self.events_delta(previous)?;
-        let mut out = b"{\"ev\":".to_vec();
-        out.extend_from_slice(&delta);
-        out.push(b'}');
-        Some(out)
+    /// Per-connection sequence, monotonic microseconds since boot and time spent
+    /// sending the preceding event (zero for the initial snapshot).
+    pub fn ws_event(delta: &[u8], seq: u32, tx_us: i64, prev_send_us: i64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(delta.len() + 96);
+        out.extend_from_slice(br#"{"ev":"#);
+        out.extend_from_slice(delta);
+        let tail = format!(r#","seq":{seq},"tx_us":{tx_us},"prev_send_us":{prev_send_us}}}"#);
+        out.extend_from_slice(tail.as_bytes());
+        out
     }
 
     /// Stop an existing stream if the password changes. Unlike a login attempt this
@@ -1197,6 +1206,14 @@ impl WebState {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ws_interval_bounds() {
+        assert_eq!(Request::from_uri("GET", "/ui/ws").ws_interval_ms(), 20);
+        for (value, expected) in [("10", 10), ("33", 33), ("1000", 1000), ("9", 20), ("1001", 20), ("bad", 20)] {
+            assert_eq!(Request::get("/ui/ws", &[("wsMs", value)]).ws_interval_ms(), expected);
+        }
+    }
+
     fn row(kind: u8, rw: u8, dec: u8, points: u8, lo: f32, hi: f32, init: f32) -> Vec<u8> {
         let mut r = vec![kind, rw, dec, points];
         for x in [lo, hi, init] {
@@ -1306,9 +1323,10 @@ mod tests {
         let a = String::from_utf8(w.ws_message(&open, "1 /ui/state", &sys)).unwrap();
         assert!(a.contains(r#""s":403"#), "{a}");
         let mut cache = EventCache::default();
-        let first = String::from_utf8(w.ws_event(&mut cache).unwrap()).unwrap();
-        assert!(first.starts_with(r#"{"ev":{"#) && first.ends_with("}}"), "{first}");
-        assert!(w.ws_event(&mut cache).is_none());
+        let delta = w.events_delta(&mut cache).unwrap();
+        let first = String::from_utf8(WebState::ws_event(&delta, 7, 5_000_000_001, 32)).unwrap();
+        assert!(first.starts_with(r#"{"ev":{"#) && first.ends_with(r#"},"seq":7,"tx_us":5000000001,"prev_send_us":32}"#), "{first}");
+        assert!(w.events_delta(&mut cache).is_none());
         let mut out = Vec::new();
         json_string("a\"b\\c\n\u{1}я", &mut out);
         assert_eq!(String::from_utf8(out).unwrap(), "\"a\\\"b\\\\c\\n\\u0001я\"");

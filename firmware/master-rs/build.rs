@@ -80,6 +80,7 @@ fn device_page(root: &Path, out: &Path) {
         "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>CrabLogic</title><style>{}\
+         .cl-swbtn,.cl-swknob{{transition-duration:30ms}}\
          html,body{{margin:0;min-height:100%;background:#f3f4f5}}\
          </style></head><body><div id=\"root\"></div>\
          <script>{}\n{}\n{}</script></body></html>",

@@ -128,7 +128,7 @@ fn start_server() -> Option<EspHttpServer<'static>> {
     let config = Configuration {
         uri_match_wildcard: true,
         stack_size: 6144,
-        max_open_sockets: 3,
+        max_open_sockets: HTTP_SOCKETS,
         lru_purge_enable: true,
         ..Default::default()
     };
@@ -198,6 +198,16 @@ fn start_server() -> Option<EspHttpServer<'static>> {
             super::notes::push("web", format!("обработчик не зарегистрирован: {e}"));
             return None;
         }
+    }
+    let hd = server.handle() as usize;
+    if std::thread::Builder::new()
+        .name("crab-ws".into())
+        .stack_size(4096)
+        .spawn(move || ws_clock(hd))
+        .is_err()
+    {
+        super::notes::push("web", "WebSocket worker unavailable".into());
+        return None;
     }
     Some(server)
 }
@@ -294,24 +304,32 @@ fn serve_events(addr: usize, request: Request) {
 }
 
 // ---- WebSocket (`/ui/ws`) ----
-// One session at a time, the newest replaces the previous one. A text message of the page is
-// `<id> <uri>` (see `WebState::ws_message`); a worker pushes changed values as `{"ev":{..}}`.
-// The server answers the handshake before our handler runs, so a refused session is closed.
-
-static WS_GEN: AtomicU32 = AtomicU32::new(0);
-/// Frames of the session are written one at a time (the worker and the handler both send).
-static WS_SEND: Mutex<()> = Mutex::new(());
-/// The open session: server handle, socket and the opening request (password, host).
-static WS_CLIENT: Mutex<Option<(usize, i32, Request)>> = Mutex::new(None);
+// Each upgraded socket owns its request, cadence and delta cache. Only HTTPD's
+// task accesses session data, including when sending periodic updates.
+const HTTP_SOCKETS: usize = 8;
+const WS_LIMIT: u32 = 4;
 const WS_MAX_MESSAGE: usize = 512;
 const WS_PING: Duration = Duration::from_secs(5);
+static WS_COUNT: AtomicU32 = AtomicU32::new(0);
+static WS_QUEUED: AtomicBool = AtomicBool::new(false);
 
-fn ws_client() -> std::sync::MutexGuard<'static, Option<(usize, i32, Request)>> {
-    WS_CLIENT.lock().unwrap_or_else(|e| e.into_inner())
+struct WsSession {
+    seq: u32,
+    prev_send_us: i64,
+    request: Request,
+    cache: EventCache,
+    interval: Duration,
+    next: Instant,
+    last: Instant,
+}
+
+unsafe extern "C" fn ws_free(ctx: *mut core::ffi::c_void) {
+    // SAFETY: HTTPD calls this once for the box installed during the handshake.
+    drop(Box::from_raw(ctx.cast::<WsSession>()));
+    WS_COUNT.fetch_sub(1, Ordering::Relaxed);
 }
 
 fn ws_send(hd: usize, fd: i32, kind: sys::httpd_ws_type_t, bytes: &[u8]) -> bool {
-    let _one_at_a_time = WS_SEND.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: a plain C struct; the payload outlives the call, which copies it into the socket.
     unsafe {
         let mut frame: sys::httpd_ws_frame_t = core::mem::zeroed();
@@ -338,21 +356,34 @@ unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
         if !allowed {
             return sys::ESP_FAIL;
         }
-        let generation = WS_GEN.fetch_add(1, Ordering::AcqRel) + 1;
-        let old = ws_client().replace((hd, fd, request.clone()));
-        if let Some((old_hd, old_fd, _)) = old {
-            if old_fd != fd {
-                sys::httpd_sess_trigger_close(old_hd as sys::httpd_handle_t, old_fd);
-            }
+        // Send small state deltas immediately, without waiting for the previous ACK.
+        let enabled: core::ffi::c_int = 1;
+        // SAFETY: fd is the live handshake socket; lwIP copies the integer during this call.
+        if sys::lwip_setsockopt(
+            fd,
+            sys::IPPROTO_TCP as _,
+            sys::TCP_NODELAY as _,
+            core::ptr::addr_of!(enabled).cast(),
+            core::mem::size_of_val(&enabled) as _,
+        ) != 0 {
+            super::notes::push("web", "TCP_NODELAY failed".into());
         }
-        let spawned = std::thread::Builder::new()
-            .name("crab-ws".into())
-            .stack_size(6144)
-            .spawn(move || ws_push(hd, fd, request, generation));
-        if spawned.is_err() {
-            *ws_client() = None;
+        if WS_COUNT.load(Ordering::Relaxed) >= WS_LIMIT || !(*raw).sess_ctx.is_null() {
             return sys::ESP_FAIL;
         }
+        let now = Instant::now();
+        let session = Box::new(WsSession {
+            seq: 0,
+            prev_send_us: 0,
+            interval: Duration::from_millis(request.ws_interval_ms()),
+            request,
+            cache: EventCache::default(),
+            next: now,
+            last: now,
+        });
+        WS_COUNT.fetch_add(1, Ordering::Relaxed);
+        (*raw).sess_ctx = Box::into_raw(session).cast();
+        (*raw).free_ctx = Some(ws_free);
         return sys::ESP_OK;
     }
     // a message
@@ -371,54 +402,94 @@ unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
         return sys::ESP_OK;
     }
     let text = String::from_utf8_lossy(&buf).into_owned();
-    let opened = ws_client()
-        .as_ref()
-        .filter(|(_, f, _)| *f == fd)
-        .map(|(_, _, r)| r.clone());
-    let Some(opened) = opened else {
+    // SAFETY: only this handler installs the context of an upgraded connection.
+    let Some(session) = (*raw).sess_ctx.cast::<WsSession>().as_ref() else {
         return sys::ESP_FAIL;
     };
     let info = system_info();
-    let reply = lock().as_mut().map(|s| s.web.ws_message(&opened, &text, &info));
+    let reply = lock().as_mut().map(|s| s.web.ws_message(&session.request, &text, &info));
     match reply {
         Some(r) if !ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &r) => sys::ESP_FAIL,
         _ => sys::ESP_OK,
     }
 }
 
-/// Pushes the changed values to one session until it ends, is replaced or loses its password.
-fn ws_push(hd: usize, fd: i32, request: Request, generation: u32) {
-    let mut cache = EventCache::default();
-    let mut last = Instant::now();
+// Schedule at most one pass. Never hold the board lock during network I/O.
+fn ws_clock(hd: usize) {
     loop {
-        if WS_GEN.load(Ordering::Acquire) != generation {
-            return;
+        if WS_COUNT.load(Ordering::Relaxed) == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        if !WS_QUEUED.swap(true, Ordering::AcqRel) {
+            // SAFETY: the server is kept alive for the lifetime of the firmware.
+            let handle = hd as sys::httpd_handle_t;
+            if unsafe { sys::httpd_queue_work(handle, Some(ws_tick), handle) } != sys::ESP_OK {
+                WS_QUEUED.store(false, Ordering::Release);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+unsafe extern "C" fn ws_tick(hd: *mut core::ffi::c_void) {
+    let mut sockets = [0; HTTP_SOCKETS];
+    let mut count = sockets.len();
+    if sys::httpd_get_client_list(hd, &mut count, sockets.as_mut_ptr()) == sys::ESP_OK {
+        for &fd in &sockets[..count] {
+            if sys::httpd_ws_get_fd_info(hd, fd) != sys::httpd_ws_client_info_t_HTTPD_WS_CLIENT_WEBSOCKET {
+                continue;
+            }
+            // SAFETY: /ui/ws is the only WS handler. HTTPD serializes this work
+            // with handshakes and teardown, even when a descriptor gets reused.
+            let ctx = sys::httpd_sess_get_ctx(hd, fd);
+            if let Some(client) = ctx.cast::<WsSession>().as_mut() {
+                if !client.push(hd as usize, fd) {
+                    sys::httpd_sess_trigger_close(hd, fd);
+                }
+            }
+        }
+    }
+    WS_QUEUED.store(false, Ordering::Release);
+}
+
+impl WsSession {
+    fn push(&mut self, hd: usize, fd: i32) -> bool {
+        let now = Instant::now();
+        if now < self.next {
+            return true;
+        }
+        self.next += self.interval;
+        if self.next <= now {
+            self.next = now + self.interval;
         }
         let event = {
             let guard = lock();
             match guard.as_ref() {
-                Some(s) if s.web.events_still_allowed(&request) => s.web.ws_event(&mut cache),
-                _ => break,
+                Some(s) if s.web.events_still_allowed(&self.request) => s.web.events_delta(&mut self.cache),
+                _ => return false,
             }
         };
-        if let Some(bytes) = event {
-            if !ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &bytes) {
-                break;
-            }
-            last = Instant::now();
-        } else if last.elapsed() >= WS_PING {
-            // finds a closed tab even when no value changes
-            if !ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING, &[]) {
-                break;
-            }
-            last = Instant::now();
+        let ok = if let Some(bytes) = event {
+            self.seq = self.seq.wrapping_add(1);
+            // SAFETY: ESP-IDF's monotonic timer has no preconditions.
+            let tx = unsafe { sys::esp_timer_get_time() };
+            let frame = WebState::ws_event(&bytes, self.seq, tx, self.prev_send_us);
+            let sent = ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &frame);
+            // SAFETY: same monotonic timer as above, including frame encoding.
+            self.prev_send_us = unsafe { sys::esp_timer_get_time() } - tx;
+            sent
+        } else if self.last.elapsed() >= WS_PING {
+            ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING, &[])
+        } else {
+            return true;
+        };
+        if ok {
+            self.last = now;
+            // SAFETY: the session is still owned by the current HTTPD task.
+            unsafe { sys::httpd_sess_update_lru_counter(hd as sys::httpd_handle_t, fd) };
         }
-        std::thread::sleep(EVENT_TICK);
-    }
-    if WS_GEN.load(Ordering::Acquire) == generation {
-        *ws_client() = None;
-        // SAFETY: closing a session by its socket is allowed from any task.
-        unsafe { sys::httpd_sess_trigger_close(hd as sys::httpd_handle_t, fd) };
+        ok
     }
 }
 

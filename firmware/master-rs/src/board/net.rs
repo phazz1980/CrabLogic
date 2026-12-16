@@ -596,6 +596,14 @@ impl Worker {
             .and_then(|()| self.wifi.start());
         match result {
             Ok(()) => {
+                // Keep the station awake between beacons for low-latency dashboard traffic.
+                if !r.ssid.is_empty() {
+                    // SAFETY: the Wi-Fi driver has started and the mode is a valid IDF constant.
+                    let err = unsafe { sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_NONE) };
+                    if err != sys::ESP_OK {
+                        note!("cannot disable wifi power saving: {err}");
+                    }
+                }
                 note!(
                     "wifi started (client {:?}, access point {})",
                     r.ssid,
