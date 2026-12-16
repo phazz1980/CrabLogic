@@ -4,7 +4,53 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../crates/crab-blocks/src/esp32_page.js'), 'utf8');
 
-async function scenario(latency, shouldFail = false, streaming = false) {
+async function systemCard() {
+  let panel, tick, reads = 0;
+  const el = (tag, className, textContent) => ({
+    className, textContent, children: [], style: {},
+    appendChild(child) { this.children.push(child); }
+  });
+  class Panel {
+    constructor() { panel = this; this.page = 0; this.deck = el('div'); }
+    onWrite() {}
+    _renderSystem() { throw Error('unexpected designer summary'); }
+    render() { this.deck.children = []; if (this.page === -1) this._renderSystem(); }
+  }
+  const info = { ip:'192.0.2.1', sketch:1536*1024, free:512*1024, heap:76*1024, heapAll:278*1024 };
+  const fetch = async url => {
+    if (url.startsWith('/ui/layout')) return {json:async () => ({version:1, widgets:[], tags:[]})};
+    assert.ok(url.startsWith('/ui/info'));
+    reads++;
+    return {ok:true, json:async () => info};
+  };
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  vm.runInNewContext(source, {window:{CL:{Panel, migrate:x=>x, util:{el}}},
+    document:{getElementById:()=>({}), hidden:false}, fetch, AbortController, setTimeout, clearTimeout,
+    setInterval(fn) {tick = fn;}});
+  await flush();
+  tick();
+  assert.equal(reads, 0);
+  panel.page = -1;
+  panel.render();
+  await flush();
+  const card = panel.deck.children[0];
+  assert.equal(card.children.length, 10);
+  const value = i => card.children[i].children[1].textContent;
+  assert.equal(value(1), info.ip);
+  assert.equal(value(6), '76 из 278 КБ');
+  assert.equal(value(8), '1536 КБ, свободно 512 КБ');
+  info.sketch = 0;
+  tick();
+  await flush();
+  assert.equal(value(8), 'Нет данных');
+  panel.page = 0;
+  panel.render();
+  tick();
+  assert.equal(reads, 2);
+  assert.equal(panel.deck.children.length, 0);
+}
+
+async function scenario(latency, shouldFail = false, streaming = false, writeDelay = 0) {
   let now = 0, serial = 0, live = 0, peak = 0, write;
   let docs = { hidden: false, getElementById: () => ({}), addEventListener: (_, cb) => { docs.visibility = cb; } };
   const calls = [], updates = [], pending = new Map();
@@ -14,12 +60,16 @@ async function scenario(latency, shouldFail = false, streaming = false) {
     { id:'w2', i:1, type:'trend', bind:{value:'y'} }
   ] };
   class Panel {
+    constructor(root, model, options) { assert.equal(options.writeHoldMs, 0); }
     onWrite(fn) { write = fn; }
     update(values) { updates.push({ now, values }); }
   }
   function fetch(url, options) {
     const endpoint = url.split('?')[0];
-    calls.push({ endpoint, now });
+    calls.push({ endpoint, now, url });
+    if (endpoint === '/ui/set' && writeDelay) {
+      return new Promise(resolve => schedule(() => resolve({ok:true}), writeDelay));
+    }
     if (endpoint === '/ui/layout') return Promise.resolve({ ok: true, json: async () => model });
     if (endpoint === '/ui/events') {
       if (!streaming) throw Error('SSE should not be opened by a legacy browser');
@@ -56,16 +106,20 @@ async function scenario(latency, shouldFail = false, streaming = false) {
     }
     now = end;
   }
-  return { advance, docs, write: () => write({widget:'w1',tag:'x',value:true}),
+  return { advance, docs, write: (value = true) => write({widget:'w1',tag:'x',value}),
     get peak() { return peak; }, calls, updates, state: () => calls.filter(x => x.endpoint === '/ui/state').map(x => x.now) };
 }
 
 (async () => {
+  await systemCard();
   const fast = await scenario(40);
   await fast.advance(430);
   assert.deepEqual(fast.state(), [0,200,400]);
   fast.write();
   await fast.advance(500);
+  assert.equal(fast.updates.find(row => row.now === 440).values.x, undefined, 'ignore pre-write snapshot');
+  assert.equal(fast.updates.find(row => row.now === 440).values.y, 3, 'unrelated data still updates');
+  assert.equal(fast.updates.find(row => row.now === 480).values.x, true, 'fresh state is immediate');
   assert.deepEqual(fast.state(), [0,200,400,440]);
   assert.equal(fast.peak, 1);
   await fast.advance(650);
@@ -97,5 +151,20 @@ async function scenario(latency, shouldFail = false, streaming = false) {
   assert.equal(events.peak, 1);
   await events.advance(850);
   assert.deepEqual(events.state(), [0,610,810], 'polling resumes as soon as the stream ends');
+  const ack = await scenario(60, false, true, 100);
+  await ack.advance(15);
+  ack.write(false);
+  await ack.advance(45);
+  assert.equal(ack.updates.at(-1).values.x, false, 'SSE confirms even before HTTP completes');
+  await ack.advance(150);
+  assert.deepEqual(ack.state(), [0], 'confirmed write needs no repair poll');
+  const rapid = await scenario(60, false, true, 100);
+  await rapid.advance(15);
+  rapid.write(true);
+  rapid.write(false);
+  await rapid.advance(300);
+  assert.deepEqual(rapid.calls.filter(c => c.endpoint === '/ui/set').map(c => [c.now, new URL(c.url,'http://board').searchParams.get('v')]),
+    [[15, '1'], [115, '0']], 'button edges are sent in order');
+  assert.deepEqual(rapid.state(), [0,215], 'missing SSE confirmation triggers an immediate read');
   console.log('Device page: SSE delta, fallback, fast, slow, hidden, write and failure scenarios passed');
 })().catch(e => { console.error(e); process.exitCode = 1; });

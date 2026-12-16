@@ -6,6 +6,7 @@
 //! what must survive a reset (layout, saved network form) in flash.
 
 use alloc::borrow::ToOwned;
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
