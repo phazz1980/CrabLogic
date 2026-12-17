@@ -107,6 +107,9 @@ pub fn glyph(kind: &str, group: &str) -> Glyph {
         "sparkplug_node" | "sparkplug_metric" => "SpB",
         "uart_read" => "RX",
         "uart_send" => "TX",
+        "uart_control" => "UART",
+        "zigbee_join" => "ZB+",
+        "zigbee_on_off" => "0/1",
         _ => "",
     };
     if !text.is_empty() {
@@ -362,6 +365,9 @@ mod tests {
                 "ds18b20",
                 "lcd",
                 "wifi",
+                "uart_control",
+                "zigbee_join",
+                "zigbee_on_off",
                 "timer_on",
                 "my_block",
             ] {
