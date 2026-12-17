@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -14,6 +15,7 @@ use crab_core::SignalType;
 use crate::protocol::{MasterMemory, ModuleMemory, NvsStats, SheetStats, Stats};
 use crate::table::{DebugTable, Value};
 use crate::transport::{Connector, Transport};
+use crate::tune::{parse_reply, TuneAction, TuneReply, TUNE_CAP};
 
 /// What the editor shows. Shared with the session thread.
 #[derive(Debug, Clone, Default)]
@@ -67,6 +69,12 @@ pub struct Live {
     /// Reason of the last restart of the master from the `reset=` line of `info`
     /// (`panic`, `int_wdt`, `poweron`, ...); `None` until told.
     pub master_reset: Option<String>,
+    /// Advanced on every transport connection; dialog edits cannot cross a reconnect.
+    pub tune_epoch: u64,
+    /// Disabled as soon as the owner closes this debugging session.
+    pub tune_open: bool,
+    /// Image CRCs most recently observed in a complete list reply.
+    pub module_crcs: BTreeMap<String, u32>,
 }
 
 impl Live {
@@ -95,8 +103,22 @@ pub enum Command {
     TextIn(Vec<u8>),
     /// A new password for a locked firmware (after "needs password" or "wrong password").
     Password(String),
+    Tune(TuneRequest),
     Stop,
 }
+
+#[derive(Debug, Clone)]
+pub struct TuneRequest {
+    epoch: u64,
+    module: String,
+    slot: usize,
+    action: TuneAction,
+    deadline: Instant,
+    reply: Sender<Result<TuneReply, String>>,
+}
+
+const TUNE_DEADLINE: Duration = Duration::from_secs(3);
+static NEXT_TUNE_REQUEST: AtomicU32 = AtomicU32::new(1);
 
 /// Points of one chart; a fast blink makes two points per change.
 const HISTORY: usize = 6000;
@@ -186,6 +208,7 @@ impl MasterSession {
             forced: vec![None; n],
             history: vec![Vec::new(); n],
             status: "Подключение...".into(),
+            tune_open: true,
             ..Default::default()
         }));
         let (tx, rx) = mpsc::channel();
@@ -211,11 +234,47 @@ impl MasterSession {
         let _ = self.tx.send(command);
     }
 
+    pub fn tune_epoch(&self) -> Result<u64, String> {
+        self.read_live(tune_epoch)
+    }
+
+    /// Waits for a correlated board reply, never retries the write.
+    pub fn tune(
+        &self,
+        epoch: u64,
+        module: String,
+        slot: usize,
+        action: TuneAction,
+    ) -> Result<TuneReply, String> {
+        if self.tune_epoch()? != epoch {
+            return Err("Сеанс отладки изменился. Откройте параметры заново".into());
+        }
+        let (reply, answer) = mpsc::channel();
+        self.tx
+            .send(Command::Tune(TuneRequest {
+                epoch,
+                module,
+                slot,
+                action,
+                deadline: Instant::now() + TUNE_DEADLINE,
+                reply,
+            }))
+            .map_err(|_| "Сеанс отладки завершён".to_owned())?;
+        answer
+            .recv_timeout(TUNE_DEADLINE)
+            .map_err(|_| tune_timeout())?
+    }
+
+    pub fn disable_tuning(&self) {
+        self.live.lock().expect("live state").tune_open = false;
+    }
+
     pub fn stop(mut self) {
         self.shutdown();
     }
 
     fn shutdown(&mut self) {
+        self.disable_tuning();
         let _ = self.tx.send(Command::Stop);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -269,6 +328,59 @@ fn run(
     }
 }
 
+fn tune_timeout() -> String {
+    "Нет подтверждения платы. Проверьте текущее значение перед повторной записью".into()
+}
+
+fn tune_epoch(live: &Live) -> Result<u64, String> {
+    if !live.tune_open
+        || !live.connected
+        || live.schema_matches != Some(true)
+        || live.needs_password
+    {
+        return Err("Нет активной отладки текущей схемы на плате".into());
+    }
+    if !live.modcaps.iter().any(|cap| cap == TUNE_CAP) {
+        return Err(
+            "Мастер-прошивка не поддерживает параметры отладки. Обновите её до сборки с tune1"
+                .into(),
+        );
+    }
+    Ok(live.tune_epoch)
+}
+
+fn tune_line(
+    req: &TuneRequest,
+    id: u32,
+    modules: &[ModuleMap],
+    live: &Live,
+) -> Result<String, String> {
+    if Instant::now() >= req.deadline {
+        return Err("Запрос просрочен и не отправлен".into());
+    }
+    if tune_epoch(live)? != req.epoch {
+        return Err("Сеанс отладки изменился. Откройте параметры заново".into());
+    }
+    let module = modules
+        .iter()
+        .find(|m| m.name == req.module)
+        .ok_or_else(|| "Модуль не входит в текущую схему".to_owned())?;
+    let crc = live
+        .module_crcs
+        .get(&module.name)
+        .copied()
+        .filter(|&crc| crc == module.crc || Some(crc) == module.image_crc)
+        .ok_or_else(|| "Образ модуля на плате изменился".to_owned())?;
+    req.action
+        .line(id, &module.name, crc, req.slot)
+        .ok_or_else(|| "Неверный параметр отладки".to_owned())
+}
+
+struct PendingTune {
+    id: u32,
+    req: TuneRequest,
+}
+
 /// Longest board line kept; longer ones are dropped.
 const MAX_LINE: usize = 4096;
 
@@ -307,10 +419,43 @@ fn serve(
         .collect();
     let mut next_text = 0;
     let mut last_text_poll = Instant::now() - POLL;
+    let mut tuning: Option<PendingTune> = None;
     loop {
+        if tuning
+            .as_ref()
+            .is_some_and(|p| p.req.deadline <= Instant::now())
+        {
+            if let Some(p) = tuning.take() {
+                let _ = p.req.reply.send(Err(tune_timeout()));
+            }
+        }
         loop {
             match rx.try_recv() {
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return Ok(true),
+                Ok(Command::Tune(req)) => {
+                    if tuning.is_some() {
+                        let _ = req
+                            .reply
+                            .send(Err("Другой запрос параметра ещё выполняется".into()));
+                        continue;
+                    }
+                    let id = NEXT_TUNE_REQUEST.fetch_add(1, Ordering::Relaxed);
+                    // Closing the session and sending a tune command cannot pass each other:
+                    // disable_tuning takes this same lock. Firmware also checks the exact CRC.
+                    let l = live.lock().expect("live state");
+                    match tune_line(&req, id, modules, &l) {
+                        Ok(line) => {
+                            if let Err(e) = port.write_all(line.as_bytes()) {
+                                let _ = req.reply.send(Err(tune_timeout()));
+                                return Err(e);
+                            }
+                            tuning = Some(PendingTune { id, req });
+                        }
+                        Err(e) => {
+                            let _ = req.reply.send(Err(e));
+                        }
+                    }
+                }
                 Ok(command) => send_command(command, table, modules, port, live)?,
                 Err(TryRecvError::Empty) => break,
             }
@@ -377,6 +522,14 @@ fn serve(
             }
             let text = String::from_utf8_lossy(&line).trim().to_owned();
             line.clear();
+            if let Some((id, reply)) = parse_reply(&text) {
+                if tuning.as_ref().is_some_and(|p| p.id == id) {
+                    if let Some(p) = tuning.take() {
+                        let _ = p.req.reply.send(reply);
+                    }
+                }
+                continue;
+            }
             changed |= handle_line(
                 &text,
                 table,
@@ -487,6 +640,7 @@ fn handle_line(
         });
         l.connected = true;
         l.schema_matches = Some(missing.is_none());
+        l.module_crcs = running.iter().cloned().collect();
         if missing.is_some() {
             l.texts.fill(None);
         }
@@ -861,7 +1015,7 @@ fn send_command(
             }
             Ok(())
         }
-        // The master has no setpoints yet.
+        // Tune commands are correlated with replies by serve; old variable setpoints stay unchanged.
         _ => Ok(()),
     }
 }
@@ -910,9 +1064,13 @@ fn apply_text_sample(line: &str, modules: &[ModuleMap], live: &mut Live) -> bool
 
 fn set_status(live: &Arc<Mutex<Live>>, connected: bool, status: String) {
     let mut l = live.lock().expect("live state");
+    if connected && !l.connected {
+        l.tune_epoch = l.tune_epoch.wrapping_add(1);
+    }
     l.connected = connected;
     l.status = status;
     if !connected {
+        l.module_crcs.clear();
         l.texts.fill(None);
         l.schema_matches = None;
         l.master_id = None;
@@ -1209,6 +1367,102 @@ mod tests {
         assert_eq!(l.master_reset.as_deref(), Some("task_wdt"));
         assert!(l.console.is_empty(), "{:?}", l.console);
         assert!(!aux.in_info);
+    }
+
+    #[test]
+    fn tune_awaits_the_matching_reply_and_rejects_a_closed_or_stale_session() {
+        use crate::tune::TuneKind;
+        use std::collections::VecDeque;
+
+        struct FakeMaster {
+            incoming: VecDeque<Vec<u8>>,
+            sent: Arc<Mutex<Vec<String>>>,
+        }
+        impl Transport for FakeMaster {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let Some(answer) = self.incoming.pop_front() else {
+                    thread::sleep(Duration::from_millis(1));
+                    return Ok(0);
+                };
+                let n = answer.len();
+                buf[..n].copy_from_slice(&answer);
+                Ok(n)
+            }
+
+            fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+                let req = core::str::from_utf8(bytes).unwrap().trim();
+                if req == "list" {
+                    self.incoming.push_back(
+                        b"sheet1 run steps=1 crc=00000007\nmodcaps=abi5,tune1\nend\n".to_vec(),
+                    );
+                } else if let Some(rest) = req.strip_prefix("tune ") {
+                    let id = rest
+                        .split_ascii_whitespace()
+                        .next()
+                        .unwrap()
+                        .parse::<u32>()
+                        .unwrap();
+                    self.sent.lock().unwrap().push(req.into());
+                    // An unrelated response must not be confused with the success of this write.
+                    self.incoming.push_back(
+                        format!(
+                            "tune {} ok 1 000000ff\ntune {id} ok 1 00000000\n",
+                            id.wrapping_add(1)
+                        )
+                        .into_bytes(),
+                    );
+                }
+                Ok(())
+            }
+        }
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let fake_sent = sent.clone();
+        let session = MasterSession::start(
+            DebugTable::default(),
+            vec![ModuleMap {
+                name: "sheet1".into(),
+                slots: Vec::new(),
+                text_slots: Vec::new(),
+                crc: 5,
+                image_crc: Some(7),
+                sheet: 1,
+            }],
+            Box::new(move || {
+                Ok(Box::new(FakeMaster {
+                    incoming: VecDeque::new(),
+                    sent: fake_sent.clone(),
+                }))
+            }),
+            || {},
+        );
+        let until = Instant::now() + Duration::from_secs(1);
+        let epoch = loop {
+            if let Ok(epoch) = session.tune_epoch() {
+                break epoch;
+            }
+            assert!(Instant::now() < until, "mock board did not connect");
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(session
+            .tune(epoch.wrapping_add(1), "sheet1".into(), 2, TuneAction::Get)
+            .is_err());
+        let found = session
+            .tune(
+                epoch,
+                "sheet1".into(),
+                2,
+                TuneAction::Set(TuneKind::Float, Value::Float(0.0)),
+            )
+            .unwrap();
+        assert_eq!(found.override_word, Some(0));
+        session.disable_tuning();
+        assert!(session
+            .tune(epoch, "sheet1".into(), 2, TuneAction::Reset)
+            .is_err());
+        let requests = sent.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].ends_with(" sheet1 00000007 2 f 0e0"));
     }
 
     #[test]

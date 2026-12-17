@@ -66,6 +66,111 @@ fn timers_and_memory_blocks_match_the_simulation() {
     compare("crates/crab-sim/tests/fixtures/wasm_timers", 10, 120, 50);
 }
 
+/// Set/unset the same isolated ABI words as the guarded firmware handler. Run the
+/// actual generated WASM over multiple scans, not a mock of the block's logic.
+fn temporary_words(slot: usize, value: Option<Word>) -> Vec<Word> {
+    let present = 8 + slot * 2;
+    let mut words = vec![Word::default(); present + 2];
+    if let Some(value) = value {
+        words[present] = Word::int(1);
+        words[present + 1] = value;
+    }
+    words
+}
+
+#[test]
+fn live_constant_changes_the_running_wasm_without_mutating_the_project() {
+    let lib = library();
+    let project = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_logic")).unwrap();
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let slot = built
+        .tune_params
+        .iter()
+        .position(|p| p.block == "one" && p.name == "value")
+        .unwrap();
+    let output = built
+        .watched
+        .iter()
+        .position(|label| label == "one.out")
+        .unwrap();
+    wasmparser::Validator::new()
+        .validate_all(&built.wasm_aot)
+        .unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+
+    module.step(10).unwrap();
+    assert_eq!(module.outputs()[output], Word::float(1.0));
+    module.set_params(&temporary_words(slot, Some(Word::float(0.0))));
+    module.step(10).unwrap();
+    assert_eq!(module.outputs()[output], Word::float(0.0));
+    module.set_params(&temporary_words(slot, Some(Word::float(-2.5))));
+    module.step(10).unwrap();
+    assert_eq!(module.outputs()[output], Word::float(-2.5));
+    module.set_params(&temporary_words(slot, None));
+    module.step(10).unwrap();
+    assert_eq!(module.outputs()[output], Word::float(1.0));
+    assert_eq!(
+        project
+            .logic
+            .blocks
+            .iter()
+            .find(|b| b.id == "one")
+            .unwrap()
+            .params["value"],
+        ParamValue::Float(1.0)
+    );
+    assert!(program.wasm_module(1).unwrap().tune_params.is_empty());
+    assert!(!built.needs.iter().any(|cap| cap == "tune1"));
+}
+
+#[test]
+fn tuning_a_running_timer_preserves_elapsed_time_and_can_be_reset() {
+    let lib = library();
+    let project = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_timers")).unwrap();
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let slot = built
+        .tune_params
+        .iter()
+        .position(|p| p.block == "ton" && p.name == "time")
+        .unwrap();
+    let out = |label| built.watched.iter().position(|name| name == label).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    for _ in 0..10 {
+        module.step(10).unwrap();
+    }
+    assert_eq!(module.outputs()[out("slow.out")], Word::int(1));
+    assert_eq!(module.outputs()[out("ton.out")], Word::int(0));
+
+    module.set_params(&temporary_words(slot, Some(Word::int(60))));
+    module.step(10).unwrap();
+    assert_eq!(module.outputs()[out("ton.out")], Word::int(1));
+    module.set_params(&temporary_words(slot, None));
+    module.step(10).unwrap();
+    assert_eq!(module.outputs()[out("ton.out")], Word::int(0));
+}
+
+#[test]
+fn structural_and_linked_parameters_are_ineligible() {
+    let lib = library();
+    let mut project =
+        Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_logic")).unwrap();
+    project.set_param_input(&lib, "one", "value", true).unwrap();
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    assert!(!built.tune_params.iter().any(|p| p.block == "one"));
+    assert!(built.tune_params.iter().any(|p| p.block == "three"));
+    assert!(built
+        .tune_params
+        .iter()
+        .all(|p| p.name != "op" && p.name != "clamp"));
+}
+
 #[test]
 fn pins_match_the_simulation() {
     let lib = library();
@@ -351,7 +456,17 @@ fn zigbee_switch_preserves_blocks_but_omits_hardware_capability_when_off() {
     project.config.board.fqbn = "esp32:esp32:esp32c6".into();
     project.config.board.model = None;
     for (kind, x) in [("zigbee_join", 100), ("zigbee_on_off", 260)] {
-        let id = project.add_block(&lib, kind, crab_core::BlockPos { sheet: 1, x, y: 100 }).unwrap();
+        let id = project
+            .add_block(
+                &lib,
+                kind,
+                crab_core::BlockPos {
+                    sheet: 1,
+                    x,
+                    y: 100,
+                },
+            )
+            .unwrap();
         if kind == "zigbee_join" {
             project.take_service_off_board(&id).unwrap();
         }
@@ -362,7 +477,15 @@ fn zigbee_switch_preserves_blocks_but_omits_hardware_capability_when_off() {
         let program = Program::build(&project, &lib).unwrap();
         let built = program.wasm_module(1).unwrap();
         assert_eq!(built.needs.iter().any(|s| s == "zigbee"), enabled);
-        assert_eq!(project.logic.blocks.iter().filter(|b| b.kind.starts_with("zigbee_")).count(), 2);
+        assert_eq!(
+            project
+                .logic
+                .blocks
+                .iter()
+                .filter(|b| b.kind.starts_with("zigbee_"))
+                .count(),
+            2
+        );
     }
 }
 
@@ -370,17 +493,35 @@ fn zigbee_switch_preserves_blocks_but_omits_hardware_capability_when_off() {
 fn uart_readers_on_two_ports_consume_separate_buffers() {
     let lib = library();
     let mut project = Project::load(repo_path("examples/uart_bytes")).unwrap();
-    let mut reader = project.logic.blocks.iter().find(|b| b.kind == "uart_read").unwrap().clone();
+    let mut reader = project
+        .logic
+        .blocks
+        .iter()
+        .find(|b| b.kind == "uart_read")
+        .unwrap()
+        .clone();
     reader.id = "other_reader".into();
-    reader.params.insert("port".into(), crab_core::ParamValue::Int(1));
+    reader
+        .params
+        .insert("port".into(), crab_core::ParamValue::Int(1));
     project.logic.blocks.push(reader);
     project.config.uart.push(crab_core::UartConfig::new(1));
     let program = Program::build(&project, &lib).unwrap();
     let built = program.wasm_module(1).unwrap();
     let manifest = Manifest::parse(&built.manifest).unwrap();
     let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
-    module.io_mut().uart_rx.entry(1).or_default().extend([1, 2, 3]);
-    module.io_mut().uart_rx.entry(2).or_default().extend([65, 66]);
+    module
+        .io_mut()
+        .uart_rx
+        .entry(1)
+        .or_default()
+        .extend([1, 2, 3]);
+    module
+        .io_mut()
+        .uart_rx
+        .entry(2)
+        .or_default()
+        .extend([65, 66]);
     module.step(10).unwrap();
     assert_eq!(module.io().uart_rx[&1].front(), Some(&2));
     assert_eq!(module.io().uart_rx[&2].front(), Some(&66));
@@ -1076,8 +1217,14 @@ fn uart_frame_format_comes_from_an_input() {
 fn uart_control_uses_project_port_and_validates_commands() {
     use crab_core::{ParamValue, UartConfig};
     let lib = library();
-    let mut project = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_uartfmt")).unwrap();
-    let control = project.logic.blocks.iter_mut().find(|b| b.id == "cfg").unwrap();
+    let mut project =
+        Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_uartfmt")).unwrap();
+    let control = project
+        .logic
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "cfg")
+        .unwrap();
     control.kind = "uart_control".into();
     control.params.clear();
     control.params.insert("port".into(), ParamValue::Int(2));
@@ -1085,11 +1232,26 @@ fn uart_control_uses_project_port_and_validates_commands() {
 
     let run = |format: &str, apply: bool, rate: i64| {
         let mut project = project.clone();
-        let control = project.logic.blocks.iter_mut().find(|b| b.id == "cfg").unwrap();
-        control.consts.insert("apply".into(), ParamValue::Bool(apply));
-        control.consts.insert("new_speed".into(), ParamValue::Int(rate));
-        let src = project.logic.blocks.iter_mut().find(|b| b.id == "fmt").unwrap();
-        src.params.insert("value".into(), ParamValue::Text(format.into()));
+        let control = project
+            .logic
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == "cfg")
+            .unwrap();
+        control
+            .consts
+            .insert("apply".into(), ParamValue::Bool(apply));
+        control
+            .consts
+            .insert("new_speed".into(), ParamValue::Int(rate));
+        let src = project
+            .logic
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == "fmt")
+            .unwrap();
+        src.params
+            .insert("value".into(), ParamValue::Text(format.into()));
         let program = Program::build(&project, &lib).unwrap();
         let built = program.wasm_module_with(1, true).unwrap();
         let manifest = Manifest::parse(&built.manifest).unwrap();

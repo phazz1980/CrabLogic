@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use crab_core::value::parse_duration_ms;
 use crab_core::{ParamKind, ParamValue, SignalType};
+use crab_debug::tune::TuneParam;
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, EntityType, ExportKind, ExportSection, Function,
     FunctionSection, GlobalSection, GlobalType, ImportSection, Instruction as I, MemorySection,
@@ -37,6 +38,7 @@ mod retain;
 mod sparkplug;
 mod structs;
 mod text;
+mod tune;
 mod types;
 mod uart;
 mod user_block;
@@ -99,9 +101,10 @@ const HW_LOG: u32 = HW_BASE + 17;
 const HW_DAC_WRITE: u32 = HW_BASE + 18;
 /// `crab.restart(op, a, b) -> i32`: asks the master to restart the board (`specs/restart`).
 const HW_RESTART: u32 = HW_BASE + 19;
+const HW_PARAM_I: u32 = HW_BASE + 20;
 /// Placeholder of the module's own text append function (see `Emitter::append`), defined last.
 const APPEND_FN: u32 = HW_BASE - 1;
-const HW_NAMES: [&str; 20] = [
+const HW_NAMES: [&str; 21] = [
     "gpio_read",
     "gpio_write",
     "adc_read",
@@ -122,6 +125,7 @@ const HW_NAMES: [&str; 20] = [
     "log",
     "dac_write",
     "restart",
+    "param_i",
 ];
 /// Bit of the pin number passed to `gpio_read` that asks for the pull-up.
 const PIN_PULLUP: i32 = 0x100;
@@ -181,6 +185,8 @@ pub struct WasmModule {
     pub watched: Vec<String>,
     /// Text output or `var:` labels, indexed separately from numeric watches.
     pub watched_texts: Vec<String>,
+    /// Debug-only parameter slots. Position is the firmware slot number.
+    pub tune_params: Vec<TuneParam>,
 }
 
 /// Why a sheet cannot become a WASM module.
@@ -346,6 +352,7 @@ struct Emitter<'a, 'p> {
     watch: bool,
     watched: Vec<String>,
     watched_texts: Vec<String>,
+    tune_params: Vec<TuneParam>,
     /// Hardware imports the code calls (placeholders, see `HW_BASE`).
     hw: std::collections::BTreeSet<u32>,
     /// The code calls the module's own append function (`APPEND_FN`).
@@ -486,6 +493,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             watch: false,
             watched: Vec::new(),
             watched_texts: Vec::new(),
+            tune_params: Vec::new(),
             hw: Default::default(),
             uses_append: false,
             fault_counter: None,
@@ -808,7 +816,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 .params
                 .get(p.name.as_str())
                 .map_or(0.0, |v| num(v, p.kind));
-            self.c(ty, x);
+            if !self.tuned_value(inst, p, x) {
+                self.c(ty, x);
+            }
             ty
         }
     }
@@ -855,7 +865,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 .params
                 .get(p.name.as_str())
                 .map_or(0.0, |v| num(v, p.kind));
-            self.c_i((ms as u32) as i32);
+            if !self.tuned_value(inst, p, ms) {
+                self.c_i((ms as u32) as i32);
+            }
         }
     }
 
@@ -1084,6 +1096,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             needs,
             watched: self.watched,
             watched_texts: self.watched_texts,
+            tune_params: self.tune_params,
         }
     }
 
@@ -1135,7 +1148,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         for &h in &used {
             let name = HW_NAMES[(h - HW_BASE) as usize];
             let ty = match h {
-                HW_GPIO_READ | HW_ADC_READ => 0,
+                HW_GPIO_READ | HW_ADC_READ | HW_PARAM_I => 0,
                 HW_SENSOR_READ => 9,
                 HW_PCF_READ => 10,
                 HW_PCF_WRITE => 7,
@@ -1149,7 +1162,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
             };
             imports.import("crab", name, EntityType::Function(ty));
             import_types.push(ty);
-            allow.push(format!("\"{name}\""));
+            if h != HW_PARAM_I {
+                allow.push(format!("\"{name}\""));
+            }
         }
         let first = FIXED_IMPORTS + used.len() as u32;
         let remap = |n: u32| match used.iter().position(|&h| h == n) {
@@ -1164,7 +1179,8 @@ impl<'a, 'p> Emitter<'a, 'p> {
         let period_fn = append_fn + u32::from(self.uses_append);
         let outputs_fn = period_fn + 1;
         let faults_fn = outputs_fn + 1;
-        let wrap_base = period_fn + 2 + u32::from(self.fault_counter.is_some());
+        let tune_fn = period_fn + 2 + u32::from(self.fault_counter.is_some());
+        let wrap_base = tune_fn + u32::from(!self.tune_params.is_empty());
         // Blocks with their own `block.wasm` come last: per use, its shims, then its functions.
         let mut cursor = wrap_base + if aot { import_types.len() as u32 } else { 0 };
         let mut type_cursor = FIXED_TYPES;
@@ -1232,6 +1248,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
         funcs.function(4); // outputs
         if self.fault_counter.is_some() {
             funcs.function(4); // faults
+        }
+        if !self.tune_params.is_empty() {
+            funcs.function(0); // tune_type
         }
         if aot {
             for &ty in &import_types {
@@ -1311,6 +1330,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
         exports.export("outputs", ExportKind::Func, outputs_fn);
         if self.fault_counter.is_some() {
             exports.export("faults", ExportKind::Func, faults_fn);
+        }
+        if !self.tune_params.is_empty() {
+            exports.export("tune_type", ExportKind::Func, tune_fn);
         }
 
         let mut abi = Function::new([]);
@@ -1519,6 +1541,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 .instruction(&I::GlobalGet(counter))
                 .instruction(&I::End);
             code.function(&faults);
+        }
+        if !self.tune_params.is_empty() {
+            code.function(&self.tune_type_function());
         }
         if aot {
             for (k, &ty) in import_types.iter().enumerate() {

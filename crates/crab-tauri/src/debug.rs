@@ -5,7 +5,7 @@
 //! uploads and flashing.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -20,7 +20,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crab_app::state::EditLock;
 
+pub mod params;
 pub mod plots;
+
+static NEXT_TUNE_SESSION: AtomicU32 = AtomicU32::new(1);
 
 /// Name of the Tauri event with the debug frame.
 pub const DEBUG_EVENT: &str = "debug";
@@ -145,6 +148,8 @@ struct Running {
     session: Arc<MasterSession>,
     outputs: Vec<Output>,
     watch: crate::watch::Watch,
+    tuning: Vec<crab_build::debug_link::TuneModule>,
+    tune_id: u32,
     stop: Arc<AtomicBool>,
     relay: Option<JoinHandle<()>>,
 }
@@ -227,7 +232,9 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
         needs_password: live.needs_password,
         stale: live.connected && live.schema_matches == Some(false),
         firmware_mismatch: None,
-        text_debug_unavailable: live.connected && live.text_watch == Some(false) && !live.texts.is_empty(),
+        text_debug_unavailable: live.connected
+            && live.text_watch == Some(false)
+            && !live.texts.is_empty(),
         diag: live
             .stats
             .as_ref()
@@ -350,7 +357,8 @@ fn relay_frames(
         drop(session);
         let mut next = frame_of(&live, &outputs);
         if live.connected {
-            next.firmware_mismatch = firmware_mismatch(live.master_id.as_deref(), bundled.as_deref());
+            next.firmware_mismatch =
+                firmware_mismatch(live.master_id.as_deref(), bundled.as_deref());
         }
         (next.values, next.texts) = crate::watch::values_of(&live, &watch);
         // Lines are counted always, so the monitor attached later starts from the present.
@@ -376,6 +384,7 @@ fn relay_frames(
 
 /// Stops a session: releases the forced values, stops the threads, tells the front end.
 fn shutdown(app: &AppHandle, mut running: Running) {
+    running.session.disable_tuning();
     running.session.send(Command::ReleaseAll);
     running.stop.store(true, Ordering::Release);
     if let Some(handle) = running.relay.take() {
@@ -403,11 +412,18 @@ fn shutdown(app: &AppHandle, mut running: Running) {
 /// monitor, simulation); blocks for the time the session thread needs to stop.
 pub fn stop_session(app: &AppHandle) {
     let slot = app.state::<DebugSlot>();
-    let taken = slot
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
+    let taken = {
+        let mut guard = slot
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Close tuning before this session ceases to be current. A dialog command
+        // holding a cloned Arc cannot write after a replacement session takes over.
+        if let Some(running) = guard.as_ref() {
+            running.session.disable_tuning();
+        }
+        guard.take()
+    };
     if let Some(running) = taken {
         shutdown(app, running);
     }
@@ -474,7 +490,8 @@ fn connect_session(
         .auto_group_for_board(true)
         .map_err(|e| e.to_string())?;
     let table = crab_codegen::debug::debug_table(&program);
-    let modules = crab_build::debug_modules(&program, &table, &prepared.work_dir())?;
+    let (modules, tuning) =
+        crab_build::debug_link::debug_modules_with_tuning(&program, &table, &prepared.work_dir())?;
 
     let mut outputs = watched_outputs(&table);
     bind_vars(&mut outputs, &project, &table);
@@ -533,6 +550,8 @@ fn connect_session(
         session,
         outputs,
         watch,
+        tuning,
+        tune_id: NEXT_TUNE_SESSION.fetch_add(1, Ordering::Relaxed),
         stop,
         relay: Some(relay),
     });

@@ -9,6 +9,7 @@ import { AppBar } from "@/components/AppBar";
 import { BoardEditorDialog } from "@/components/BoardEditorDialog";
 import { BottomPanel, type LogEntry } from "@/components/BottomPanel";
 import { DiagnosticsWindow } from "@/components/DiagnosticsWindow";
+import { DebugParamsDialog } from "@/components/DebugParamsDialog";
 import { DebugMuted, DebugReadPanel } from "@/components/DebugMuted";
 import { ValuesWindow } from "@/components/ValuesWindow";
 import { usePanelPins } from "@/components/panelPins";
@@ -37,6 +38,7 @@ import { PanelView } from "@/panel/PanelView";
 import type { PanelGroup, PanelSelection } from "@crab/shared/panel/selection";
 import { usePanelData, type PanelData } from "@/panel/usePanel";
 import { matchAppShortcut } from "@/shortcuts";
+import { runDebugActivation } from "@/debugActivation";
 import { useTheme } from "@/theme/useTheme";
 
 function errorText(e: unknown): string {
@@ -58,6 +60,7 @@ function firmwareWarning(mismatch: NonNullable<DebugFrame["firmware_mismatch"]>)
 export interface CentreAreaProps {
   mode: Mode;
   debugFocus?: boolean;
+  onOpenDebugParams?: (id: string) => void;
   revision: number;
   onReload: () => Promise<void>;
   onOpenProperties: (id: string) => void;
@@ -92,6 +95,7 @@ export interface CentreAreaProps {
 function CentreArea({
   mode,
   debugFocus = false,
+  onOpenDebugParams,
   revision,
   onReload,
   onOpenProperties,
@@ -135,6 +139,7 @@ function CentreArea({
         )}
         <LogicCanvas
           debugOn={debugFocus}
+          onOpenDebugParams={onOpenDebugParams}
           revision={revision}
           onReload={onReload}
           onOpenProperties={onOpenProperties}
@@ -257,6 +262,9 @@ export default function App() {
   /** The debug link: its summary (null when never connected); its ports go to simStore like the simulation. */
   const [debugInfo, setDebugInfo] = useState<DebugInfo | null>(null);
   const debugOn = debugInfo?.connected ?? false;
+  const debugParamsOnline = debugOn && debugInfo?.online === true;
+  const [debugParamsBlock, setDebugParamsBlock] = useState<string>();
+  useEffect(() => { if (!debugParamsOnline) setDebugParamsBlock(undefined); }, [debugParamsOnline]);
   useEffect(() => {
     if (debugOn) return;
     setMessage((current) =>
@@ -268,8 +276,9 @@ export default function App() {
   }, [debugOn]);
   /** The link is on, read by callbacks without re-creating them on every change. */
   const debugOnRef = useRef(false);
-  /** Set while the link is being opened. */
+  /** A toolbar operation also spans confirmation, disconnect or queuing an upload. */
   const [debugConnecting, setDebugConnecting] = useState(false);
+  const debugActionPending = useRef(false);
   /** The diagnostics window of the debug link: open flag and the latest figures of the board. */
   const [diagOpen, setDiagOpen] = useState(false);
   const [debugDiag, setDebugDiag] = useState<DiagInfo | null>(null);
@@ -369,40 +378,33 @@ export default function App() {
     else void startSim();
   }, [startSim, stopSim]);
 
-  /** Opens the debug link on `link` (the selected port, null for the default); the simulation stops first. */
-  const startDebug = useCallback(
-    async (link: string | null) => {
+  const activateDebug = useCallback(
+    async (link: string | null, force: boolean) => {
+      if (busy || debugActionPending.current) return;
+      debugActionPending.current = true;
       setDebugConnecting(true);
       try {
-        if (simUnsub.current) await stopSim();
-        const frame = await api.debugConnect(link);
-        if (frame.stale) {
-          await stopDebug();
-          if (!window.confirm("Схема в редакторе отличается от программы на плате.\n\nЗагрузить текущую схему на плату и включить отладку?")) {
-            showInfo("Загрузка отменена. Программа на плате не изменена.");
-            return;
-          }
-          showInfo("Загружаю схему для отладки…");
-          await api.upload(link, true);
-        } else {
-          applyDebugFrame(frame);
-          if (frame.online) showInfo("Проект совпадает с платой");
-        }
+        await runDebugActivation(link, {
+          force,
+          connected: debugOnRef.current,
+          simulating: simUnsub.current !== null,
+        }, {
+          confirm: (message) => window.confirm(message),
+          connect: api.debugConnect,
+          disconnect: stopDebug,
+          stopSimulation: stopSim,
+          upload: api.upload,
+          applyFrame: applyDebugFrame,
+          showInfo,
+        });
       } catch (e) {
         showError(e);
       } finally {
+        debugActionPending.current = false;
         setDebugConnecting(false);
       }
     },
-    [applyDebugFrame, showError, showInfo, stopDebug, stopSim],
-  );
-
-  const toggleDebug = useCallback(
-    (link: string | null) => {
-      if (debugOnRef.current) void stopDebug();
-      else void startDebug(link);
-    },
-    [startDebug, stopDebug],
+    [applyDebugFrame, busy, showError, showInfo, stopDebug, stopSim],
   );
 
   const releaseDebug = useCallback(async () => {
@@ -520,14 +522,14 @@ export default function App() {
   }, [showError, showInfo]);
 
   const upload = useCallback(
-    async (port: string | null, debug: boolean) => {
+    async (port: string | null) => {
       try {
         if (port === null) {
           const s = await api.projectSettings();
           const target = s.host ?? s.port;
           if (target && !window.confirm(`Залить модули на ${target}?`)) return;
         }
-        await api.upload(port, debug);
+        await api.upload(port, false);
       } catch (e) {
         showError(e);
       }
@@ -874,7 +876,7 @@ export default function App() {
           void check();
           break;
         case "upload":
-          if (!demoMode && !busy && status?.name != null) void upload(null, false);
+          if (!demoMode && !busy && status?.name != null) void upload(null);
           break;
         case "fullscreen":
           void api.toggleFullscreen();
@@ -956,7 +958,7 @@ export default function App() {
         debugConnecting={debugConnecting}
         debugStatus={debugInfo?.status ?? ""}
         debugForced={debugInfo?.forced ?? 0}
-        onToggleDebug={toggleDebug}
+        onToggleDebug={activateDebug}
         onReleaseDebug={releaseDebug}
       />
 
@@ -998,6 +1000,7 @@ export default function App() {
         <CentreArea
           mode={debugOn ? "logic" : mode}
           debugFocus={debugOn}
+          onOpenDebugParams={debugParamsOnline ? setDebugParamsBlock : undefined}
           revision={revision}
           onReload={reload}
           onOpenProperties={debugOn ? () => undefined : openProperties}
@@ -1074,6 +1077,9 @@ export default function App() {
 
       {toast && <Toast text={toast.text} onClose={closeToast} />}
 
+      {debugParamsOnline && debugParamsBlock && (
+        <DebugParamsDialog key={debugParamsBlock} block={debugParamsBlock} onClose={() => setDebugParamsBlock(undefined)} />
+      )}
       {!debugOn && propertiesBlock && (
         <BlockDialog
           blockId={propertiesBlock}

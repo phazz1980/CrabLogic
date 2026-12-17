@@ -497,6 +497,33 @@ impl<H> WamrInstance<H> {
         ok.then_some(f)
     }
 
+    /// Discover the type of a generated tune slot. Reject lookalike exports with any other ABI.
+    pub fn tune_type(&mut self, slot: usize) -> Result<u32, &'static str> {
+        let f = self.lookup(c"tune_type").ok_or("unsupported parameter")?;
+        let matches_signature = unsafe {
+            if wasm_func_get_param_count(f, self.inst) != 1
+                || wasm_func_get_result_count(f, self.inst) != 1
+            {
+                false
+            } else {
+                let (mut arg, mut result) = (u8::MAX, u8::MAX);
+                wasm_func_get_param_types(f, self.inst, &mut arg);
+                wasm_func_get_result_types(f, self.inst, &mut result);
+                arg == 0 && result == 0
+            }
+        };
+        if !matches_signature {
+            return Err("bad tuning export");
+        }
+        let mut argv = [slot as u32, 0, 0, 0];
+        self.call(f, 1, &mut argv)
+            .map_err(|_| "tuning export failed")?;
+        match argv[0] {
+            ty @ 1..=4 => Ok(ty),
+            _ => Err("unsupported parameter"),
+        }
+    }
+
     /// Calls a function; `argv` holds the arguments and then the result.
     #[link_section = ".iram1.crab_call"]
     fn call(&mut self, func: Func, argc: u32, argv: &mut [u32; 4]) -> Result<(), String> {
