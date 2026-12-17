@@ -3,15 +3,14 @@
 mod support;
 
 use crab_codegen::Program;
-use crab_core::Project;
+use crab_core::{Library, Project};
 use crab_sim::mcu::{Manifest, McuModule};
 
 const PROJECT: &str = "[project]\nname = \"w\"\n\n[board]\nfqbn = \"esp32:esp32:esp32\"\n";
 
-fn load(logic: &str) -> McuModule {
-    let lib = support::library();
+fn load(logic: &str, lib: &Library) -> McuModule {
     let project = Project::from_sources("w", PROJECT, logic, "").unwrap();
-    let built = Program::build(&project, &lib)
+    let built = Program::build(&project, lib)
         .unwrap()
         .wasm_module(1)
         .unwrap();
@@ -46,6 +45,7 @@ to = "ton.in"
 from = "ton.out"
 to = "o.in"
 "#,
+        &support::library(),
     );
     m.io_mut().gpio_in.insert(4, 1);
     m.step(10).unwrap();
@@ -66,6 +66,13 @@ to = "o.in"
 
 #[test]
 fn restart_stays_armed_after_the_clock_wraps() {
+    // The block was removed from the public catalogue, but the WASM restart ABI remains.
+    let mut lib = support::library();
+    assert!(lib.get("restart").is_none());
+    let fixture = include_str!("fixtures/legacy_restart/restart/block.toml");
+    let (legacy, errors) = Library::from_sources([("restart", fixture)]);
+    assert!(errors.is_empty(), "{errors:?}");
+    lib.insert(legacy.get("restart").unwrap().clone());
     let mut m = load(
         r#"
 [[block]]
@@ -88,6 +95,7 @@ to = "rst.go"
 from = "rst.blocked"
 to = "blk.in"
 "#,
+        &lib,
     );
     m.step(11_000).unwrap();
     assert_eq!(level(&m, 18), 0, "armed");
