@@ -98,7 +98,8 @@ fn run() -> Result<(), String> {
                         last_seen.store(started.elapsed().as_secs(), Ordering::Relaxed);
                         if req.path == "/ws" && !req.ws_key.is_empty() {
                             // the whole WebSocket session lives on this connection's thread
-                            let seen = || last_seen.store(started.elapsed().as_secs(), Ordering::Relaxed);
+                            let seen =
+                                || last_seen.store(started.elapsed().as_secs(), Ordering::Relaxed);
                             if let Err(e) = ws_session(stream, &req, port, &tx, &seen) {
                                 eprintln!("crablogic-web: websocket: {e}");
                             }
@@ -149,9 +150,12 @@ fn call_command(ctx: &mut FolderContext, cmd: &str, args: &Value) -> Value {
 
 /// Is this `Origin` one of the loopback pages of this server (a foreign page must not open the socket)?
 fn local_origin(origin: &str, port: u16) -> bool {
-    [format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")]
-        .iter()
-        .any(|o| o == origin)
+    [
+        format!("http://127.0.0.1:{port}"),
+        format!("http://localhost:{port}"),
+    ]
+    .iter()
+    .any(|o| o == origin)
 }
 
 /// A WebSocket session: each text message is `{"id", "cmd", "args"}`, the answer is

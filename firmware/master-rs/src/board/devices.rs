@@ -27,11 +27,16 @@ fn zigbee_call(command: i32, value: i32) -> i32 {
                     sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_ANY,
                     name.as_ptr(),
                 )
-            }.is_null()
+            }
+            .is_null()
         })
     });
     if !ready {
-        return if command == 3 { sys::ESP_ERR_NOT_FOUND as i32 } else { 0 };
+        return if command == 3 {
+            sys::ESP_ERR_NOT_FOUND as i32
+        } else {
+            0
+        };
     }
     // SAFETY: the shim accepts integers and communicates with the Zigbee task by atomics.
     unsafe { crab_zigbee_call(command, value) }
@@ -326,9 +331,13 @@ impl BoardDevices {
                     sparkplug::call(op, a(1), a(2), a(3), &mut mem)
                 } else if op == 34 {
                     #[cfg(chip = "esp32c6")]
-                    { zigbee_call(a(1), a(2)) }
+                    {
+                        zigbee_call(a(1), a(2))
+                    }
                     #[cfg(not(chip = "esp32c6"))]
-                    { 0 }
+                    {
+                        0
+                    }
                 } else {
                     net::call(op, a(1), a(2), a(3), &mut mem)
                 }))

@@ -65,7 +65,9 @@ fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
             if i <= c.len() {
                 out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -79,7 +81,9 @@ fn base64(data: &[u8]) -> String {
 
 /// The `Sec-WebSocket-Accept` value for the client's `Sec-WebSocket-Key`.
 pub fn accept_key(key: &str) -> String {
-    base64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()))
+    base64(&sha1(
+        format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+    ))
 }
 
 /// The server's handshake answer.
@@ -170,7 +174,10 @@ mod tests {
 
     #[test]
     fn handshake_key_matches_the_rfc_example() {
-        assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        assert_eq!(
+            accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
     }
 
     fn masked(opcode: u8, fin: bool, payload: &[u8]) -> Vec<u8> {
@@ -192,12 +199,21 @@ mod tests {
         let long = "я".repeat(200);
         for s in ["{\"a\":1}", long.as_str()] {
             let mut input = &masked(1, true, s.as_bytes())[..];
-            assert_eq!(read_message(&mut input, 1 << 20).unwrap(), Message::Text(s.into()));
+            assert_eq!(
+                read_message(&mut input, 1 << 20).unwrap(),
+                Message::Text(s.into())
+            );
         }
         let mut two = masked(1, false, b"ab");
         two.extend(masked(0, true, b"cd"));
-        assert_eq!(read_message(&mut &two[..], 100).unwrap(), Message::Text("abcd".into()));
-        assert_eq!(read_message(&mut &masked(8, true, b"")[..], 100).unwrap(), Message::Close);
+        assert_eq!(
+            read_message(&mut &two[..], 100).unwrap(),
+            Message::Text("abcd".into())
+        );
+        assert_eq!(
+            read_message(&mut &masked(8, true, b"")[..], 100).unwrap(),
+            Message::Close
+        );
         assert!(read_message(&mut &masked(1, true, &[b'x'; 50])[..], 10).is_err());
     }
 

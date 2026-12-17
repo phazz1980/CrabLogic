@@ -589,9 +589,13 @@ impl StubIo {
             0 => {
                 self.uart_cfg.push((port, a, b));
                 if a == 63 && !self.uart_speed.contains_key(&port) {
-                    if let Some(&(_, _, rate)) = self.uart_cfg.iter().rev()
+                    if let Some(&(_, _, rate)) = self
+                        .uart_cfg
+                        .iter()
+                        .rev()
                         .take_while(|&&(p, code, _)| p != port || code != 0)
-                        .find(|&&(p, code, _)| p == port && code == 1) {
+                        .find(|&&(p, code, _)| p == port && code == 1)
+                    {
                         self.uart_speed.insert(port, rate);
                     }
                 }

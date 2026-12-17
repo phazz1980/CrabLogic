@@ -42,7 +42,10 @@ impl<'a, 'p> Emitter<'a, 'p> {
     /// over (see `uart` in `master.ino`).
     pub(super) fn uart_block(&mut self, inst: &Instance) -> Result<bool, WasmError> {
         let kind = inst.block.kind.as_str();
-        if !matches!(kind, "uart_read" | "uart_send" | "uart_config" | "uart_control") {
+        if !matches!(
+            kind,
+            "uart_read" | "uart_send" | "uart_config" | "uart_control"
+        ) {
             return Ok(false);
         }
         let Some((u, _)) = crate::program::uart_of(self.program, inst) else {

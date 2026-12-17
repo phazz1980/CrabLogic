@@ -315,7 +315,10 @@ impl Project {
 
     pub fn zigbee_enabled(&self) -> bool {
         self.config.run.zigbee_enabled.unwrap_or_else(|| {
-            self.logic.blocks.iter().any(|b| ZIGBEE_KINDS.contains(&b.kind.as_str()))
+            self.logic
+                .blocks
+                .iter()
+                .any(|b| ZIGBEE_KINDS.contains(&b.kind.as_str()))
         })
     }
 

@@ -82,9 +82,15 @@ impl Emitter<'_, '_> {
                     return Err(self.unsupported(inst, "Zigbee requires ESP32-C6"));
                 }
                 if inst.block.kind == "zigbee_on_off"
-                    && !self.program.blocks.iter().any(|b| b.block.kind == "zigbee_join")
+                    && !self
+                        .program
+                        .blocks
+                        .iter()
+                        .any(|b| b.block.kind == "zigbee_join")
                 {
-                    return Err(self.unsupported(inst, "Zigbee On/Off requires the Zigbee network block"));
+                    return Err(
+                        self.unsupported(inst, "Zigbee On/Off requires the Zigbee network block")
+                    );
                 }
                 self.zigbee_block(inst)?;
             }

@@ -112,26 +112,54 @@ pub struct DisplayItem {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BusEdit {
     /// Switches a UART on (default settings) or off.
-    UartToggle { number: u8, on: bool },
-    UartReadAdd { port: i64 },
+    UartToggle {
+        number: u8,
+        on: bool,
+    },
+    UartReadAdd {
+        port: i64,
+    },
     /// Places the control block for an enabled UART; a repeated drag moves it.
-    UartPlace { number: u8, sheet: u32, x: i32, y: i32 },
+    UartPlace {
+        number: u8,
+        sheet: u32,
+        x: i32,
+        y: i32,
+    },
     /// Stores the settings of a switched-on UART.
-    UartSet { config: UartConfig },
+    UartSet {
+        config: UartConfig,
+    },
     /// Transfers a legacy settings block to the port and removes the block in one edit.
-    UartMigrate { config: UartConfig },
+    UartMigrate {
+        config: UartConfig,
+    },
     /// Adds a block that waits in the tree: a UART, Modbus or radio kind.
-    Add { kind: String },
+    Add {
+        kind: String,
+    },
     /// Adds a slave device under a master, with the next free Unit ID.
-    AddDevice { master: String },
+    AddDevice {
+        master: String,
+    },
     /// Adds a tag to a device or a slave role, at the next free Holding address.
-    AddTag { owner: String },
+    AddTag {
+        owner: String,
+    },
     /// Removes a block with what hangs on it (devices and tags of a master, menus of a display, …).
-    Remove { id: String },
+    Remove {
+        id: String,
+    },
     /// Adds a menu block to a display (on the display's sheet) or removes its menus.
-    DisplayMenu { display: String, on: bool },
+    DisplayMenu {
+        display: String,
+        on: bool,
+    },
     /// Sets the shared I2C bus of the project (`[i2c]`).
-    I2cSet { sda: i64, scl: i64 },
+    I2cSet {
+        sda: i64,
+        scl: i64,
+    },
     /// Clears the shared I2C bus: the board's default bus applies again.
     I2cClear,
 }
@@ -367,22 +395,39 @@ pub fn uart_tree(p: &Project, lib: &Library) -> UartTree {
                 .find(|(_, u)| u.number == number)
                 .map(|(id, _)| id.clone());
             let missing = chip.is_some_and(|c| !chip_uarts(c).contains(&number));
-            let pullable = !missing && block.is_none() && (1..=2).contains(&number)
+            let pullable = !missing
+                && block.is_none()
+                && (1..=2).contains(&number)
                 && p.config.uart.iter().any(|u| u.number == number)
-                && !users.iter().any(|u| u.number == number && u.access == UartAccess::Exclusive);
-            let control = users.iter().find(|u| u.number == number && u.access == UartAccess::Control)
+                && !users
+                    .iter()
+                    .any(|u| u.number == number && u.access == UartAccess::Exclusive);
+            let control = users
+                .iter()
+                .find(|u| u.number == number && u.access == UartAccess::Control)
                 .map(|u| u.block.clone());
             UartItem {
                 number,
                 pullable,
                 control,
-                config: p.config.uart.iter().find(|u| u.number == number).cloned().or_else(|| {
-                    by_block.iter().find(|(_, u)| u.number == number)
-                        .map(|(_, u)| normalized_legacy_uart(u))
-                }),
+                config: p
+                    .config
+                    .uart
+                    .iter()
+                    .find(|u| u.number == number)
+                    .cloned()
+                    .or_else(|| {
+                        by_block
+                            .iter()
+                            .find(|(_, u)| u.number == number)
+                            .map(|(_, u)| normalized_legacy_uart(u))
+                    }),
                 users: users
                     .iter()
-                    .filter(|u| u.number == number && !matches!(u.access, UartAccess::Config | UartAccess::Control))
+                    .filter(|u| {
+                        u.number == number
+                            && !matches!(u.access, UartAccess::Config | UartAccess::Control)
+                    })
                     .map(|u| u.block.clone())
                     .collect(),
                 block,
@@ -395,22 +440,27 @@ pub fn uart_tree(p: &Project, lib: &Library) -> UartTree {
             .map(|b| row(p, b, b.id.clone(), ""))
             .collect()
     };
-    let read_ports: Vec<_> = ports.iter()
+    let read_ports: Vec<_> = ports
+        .iter()
         .filter(|p| !p.missing && p.config.is_some() && (1..=2).contains(&p.number))
         .map(|p| (i64::from(p.number), p.number))
         .chain([(-1, crab_core::uart::USB)])
-        .filter(|&(_, number)| !users.iter().any(|u| {
-            u.number == number && matches!(u.access, UartAccess::Read | UartAccess::Exclusive)
-        }))
+        .filter(|&(_, number)| {
+            !users.iter().any(|u| {
+                u.number == number && matches!(u.access, UartAccess::Read | UartAccess::Exclusive)
+            })
+        })
         .map(|(port, _)| port)
         .collect();
-    let reads = of_kind(&p.logic, "uart_read").map(|b| {
-        let caption = users.iter().find(|u| u.block == b.id).map_or_else(
-            || b.id.clone(),
-            |u| format!("{} · {}", b.id, crab_core::uart::port_name(u.number)),
-        );
-        row(p, b, caption, "")
-    }).collect();
+    let reads = of_kind(&p.logic, "uart_read")
+        .map(|b| {
+            let caption = users.iter().find(|u| u.block == b.id).map_or_else(
+                || b.id.clone(),
+                |u| format!("{} · {}", b.id, crab_core::uart::port_name(u.number)),
+            );
+            row(p, b, caption, "")
+        })
+        .collect();
     UartTree {
         ports,
         reads,
@@ -674,15 +724,29 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
             let id = add_waiting(p, lib, "uart_read")?;
             set(p, &id, "port", ParamValue::Int(*port))
         }
-        BusEdit::UartPlace { number, sheet, x, y } => {
-            let item = uart_tree(p, lib).ports.into_iter().find(|u| u.number == *number)
+        BusEdit::UartPlace {
+            number,
+            sheet,
+            x,
+            y,
+        } => {
+            let item = uart_tree(p, lib)
+                .ports
+                .into_iter()
+                .find(|u| u.number == *number)
                 .filter(|u| u.pullable)
                 .ok_or_else(|| format!("UART{number} не включён или недоступен для управления"))?;
-            let pos = BlockPos { sheet: *sheet, x: *x, y: *y };
+            let pos = BlockPos {
+                sheet: *sheet,
+                x: *x,
+                y: *y,
+            };
             if let Some(id) = item.control {
                 p.move_block(&id, pos).map_err(|e| e.to_string())?;
             } else {
-                let id = p.add_block(lib, "uart_control", pos).map_err(|e| e.to_string())?;
+                let id = p
+                    .add_block(lib, "uart_control", pos)
+                    .map_err(|e| e.to_string())?;
                 set(p, &id, "port", ParamValue::Int(i64::from(*number)))?;
             }
             Ok(())
@@ -722,17 +786,30 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
             }
             let original = normalized_legacy_uart(first);
             let project_config = p.config.uart.iter().find(|u| u.number == config.number);
-            if legacy.iter().any(|(_, u)| normalized_legacy_uart(u) != original)
+            if legacy
+                .iter()
+                .any(|(_, u)| normalized_legacy_uart(u) != original)
                 || project_config.is_some_and(|u| *u != original)
             {
-                return Err(format!("Настройки UART{} различаются. Сначала устрани конфликт настроек.", config.number));
+                return Err(format!(
+                    "Настройки UART{} различаются. Сначала устрани конфликт настроек.",
+                    config.number
+                ));
             }
             for (id, _) in &legacy {
                 let pure_settings = p.logic.block(id).is_some_and(|block| {
                     block.kind == "uart_config"
                         && !matches!(block.params.get("runtime"), Some(ParamValue::Bool(true)))
-                }) && !p.logic.links.iter().any(|link| link.from.block == *id || link.to.block == *id)
-                    && !p.logic.order.iter().any(|link| link.before == *id || link.after == *id);
+                }) && !p
+                    .logic
+                    .links
+                    .iter()
+                    .any(|link| link.from.block == *id || link.to.block == *id)
+                    && !p
+                        .logic
+                        .order
+                        .iter()
+                        .any(|link| link.before == *id || link.after == *id);
                 if !pure_settings {
                     return Err(format!("Блок <{id}> используется схемой. Настройки UART не перенесены, связи сохранены."));
                 }
@@ -747,7 +824,10 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
         }
         BusEdit::Add { kind } => {
             if kind == "uart_read" {
-                let port = uart_tree(p, lib).read_ports.into_iter().next()
+                let port = uart_tree(p, lib)
+                    .read_ports
+                    .into_iter()
+                    .next()
                     .ok_or("Нет свободных портов для чтения UART")?;
                 return apply(p, lib, &BusEdit::UartReadAdd { port });
             }
@@ -758,7 +838,9 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 if p.logic.blocks.iter().any(|b| b.kind == *kind) {
                     return Err("Такой блок Zigbee уже есть".into());
                 }
-                if kind == "zigbee_on_off" && !p.logic.blocks.iter().any(|b| b.kind == "zigbee_join") {
+                if kind == "zigbee_on_off"
+                    && !p.logic.blocks.iter().any(|b| b.kind == "zigbee_join")
+                {
                     return Err("Сначала добавь блок подключения к сети Zigbee".into());
                 }
                 return add_waiting(p, lib, kind).map(drop);
@@ -865,7 +947,9 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
             set(p, &id, "display", ParamValue::Text(display.clone()))
         }
         BusEdit::Remove { id } => {
-            if p.logic.block(id).is_some_and(|block| block.kind == "zigbee_join")
+            if p.logic
+                .block(id)
+                .is_some_and(|block| block.kind == "zigbee_join")
                 && p.logic.blocks.iter().any(|b| b.kind == "zigbee_on_off")
             {
                 return Err("Сначала удали зависимый блок Zigbee «Вкл/выкл»".into());

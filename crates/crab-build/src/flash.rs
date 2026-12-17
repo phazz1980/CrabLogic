@@ -382,7 +382,10 @@ mod tests {
             MasterChip::of_fqbn("esp32:esp32:esp32s3"),
             Some(MasterChip::Esp32s3)
         );
-        assert_eq!(MasterChip::of_fqbn("esp32:esp32:esp32c6"), Some(MasterChip::Esp32c6));
+        assert_eq!(
+            MasterChip::of_fqbn("esp32:esp32:esp32c6"),
+            Some(MasterChip::Esp32c6)
+        );
         assert_eq!(MasterChip::of_fqbn("esp32:esp32:esp32s2"), None);
         assert_eq!(MasterChip::of_fqbn("avr:avr:uno"), None);
     }

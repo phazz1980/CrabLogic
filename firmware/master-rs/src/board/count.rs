@@ -64,11 +64,17 @@ struct Slot {
     /// Software count (C3): edges or quadrature quarter steps.
     soft: AtomicI32,
     /// Last A/B state (C3 quadrature).
-    #[cfg_attr(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"), allow(dead_code))]
+    #[cfg_attr(
+        any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"),
+        allow(dead_code)
+    )]
     quad: AtomicU32,
     /// Filter and the time of the last accepted edge (C3), µs.
     filter_us: AtomicU32,
-    #[cfg_attr(any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"), allow(dead_code))]
+    #[cfg_attr(
+        any(chip = "esp32", chip = "esp32c6", chip = "esp32s3"),
+        allow(dead_code)
+    )]
     last_edge_us: AtomicU32,
     // Edge timing, written by the interrupt under `seq` (odd while writing).
     seq: AtomicU32,

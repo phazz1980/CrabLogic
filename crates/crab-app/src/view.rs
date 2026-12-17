@@ -480,18 +480,19 @@ fn block_info_with_local(
                 label: param.title().to_owned(),
                 kind: param.kind,
                 value,
-            default: param.default.as_ref().map(to_json),
-            min: param.min,
-            max: param.max,
-            choices: param.choices.clone(),
-            description: param.description.clone(),
-            as_input: block.param_in.contains(&param.name),
-            saved_for: def
-                .params
-                .iter()
-                .find(|p| p.local.as_deref() == Some(param.name.as_str()))
-                .map(|p| p.name.clone()),
-        }})
+                default: param.default.as_ref().map(to_json),
+                min: param.min,
+                max: param.max,
+                choices: param.choices.clone(),
+                description: param.description.clone(),
+                as_input: block.param_in.contains(&param.name),
+                saved_for: def
+                    .params
+                    .iter()
+                    .find(|p| p.local.as_deref() == Some(param.name.as_str()))
+                    .map(|p| p.name.clone()),
+            }
+        })
         .collect();
     Ok(BlockInfo {
         id: block.id.clone(),
@@ -1055,14 +1056,12 @@ mod tests {
 
         let mut store = crab_core::LocalValues::default();
         assert!(project.take_local(&lib, &mut store));
-        assert!(
-            !project
-                .logic
-                .block("wifi1")
-                .unwrap()
-                .params
-                .contains_key("password")
-        );
+        assert!(!project
+            .logic
+            .block("wifi1")
+            .unwrap()
+            .params
+            .contains_key("password"));
 
         let pass_value = |p: &Project| {
             block_info_with_local(p, &lib, "wifi1", Some(&store))

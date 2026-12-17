@@ -357,8 +357,10 @@ impl Simulation {
                 .resolve(logic, block)
                 .ok_or_else(|| format!("нет блока «{}» в библиотеке", block.kind))?;
             let def = lb.def.clone();
-            let service_off = (!modbus_enabled && crab_core::project::MODBUS_KINDS.contains(&block.kind.as_str()))
-                || (!zigbee_enabled && crab_core::project::ZIGBEE_KINDS.contains(&block.kind.as_str()));
+            let service_off = (!modbus_enabled
+                && crab_core::project::MODBUS_KINDS.contains(&block.kind.as_str()))
+                || (!zigbee_enabled
+                    && crab_core::project::ZIGBEE_KINDS.contains(&block.kind.as_str()));
             let params: Vec<f64> = def
                 .params
                 .iter()

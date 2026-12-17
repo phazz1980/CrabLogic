@@ -387,8 +387,13 @@ pub(crate) fn check_uarts(
         let name = port_name(b.number);
         // USB needs no settings; while debugging, readers get the console input.
         if b.access == UartAccess::Control && !(1..=2).contains(&b.number) {
-            report.push(DiagKind::Uart, Severity::Error, Some(id), None,
-                format!("Блок <{id}>: управление доступно только для UART1 и UART2"));
+            report.push(
+                DiagKind::Uart,
+                Severity::Error,
+                Some(id),
+                None,
+                format!("Блок <{id}>: управление доступно только для UART1 и UART2"),
+            );
             continue;
         }
         if b.number == USB && b.access == UartAccess::Exclusive {
@@ -429,9 +434,11 @@ pub(crate) fn check_uarts(
         if b.access == UartAccess::Config {
             continue;
         }
-        if b.access == UartAccess::Control && blocks.iter().any(|o| {
-            o.number == b.number && o.access == UartAccess::Config
-        }) {
+        if b.access == UartAccess::Control
+            && blocks
+                .iter()
+                .any(|o| o.number == b.number && o.access == UartAccess::Config)
+        {
             report.push(DiagKind::Uart, Severity::Error, Some(id), None,
                 format!("Блок <{id}>: перенеси начальные настройки {name} из старого блока в дерево проекта"));
             continue;
@@ -446,8 +453,16 @@ pub(crate) fn check_uarts(
         });
         if let Some(other) = clash {
             if b.access == UartAccess::Control && other.access == UartAccess::Control {
-                report.push(DiagKind::Uart, Severity::Error, Some(id), None,
-                    format!("Блок <{id}>: {name} уже управляется блоком <{}>", other.block));
+                report.push(
+                    DiagKind::Uart,
+                    Severity::Error,
+                    Some(id),
+                    None,
+                    format!(
+                        "Блок <{id}>: {name} уже управляется блоком <{}>",
+                        other.block
+                    ),
+                );
                 continue;
             }
             let why = if b.access == UartAccess::Read && other.access == UartAccess::Read {

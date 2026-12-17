@@ -1785,18 +1785,27 @@ mod tests {
             }
             let l = live.lock().unwrap();
             assert!(l.stats.is_none(), "no modules were reported");
-            assert!(l.console.is_empty(), "uptime is telemetry, not console text");
+            assert!(
+                l.console.is_empty(),
+                "uptime is telemetry, not console text"
+            );
             l.uptime_ms
         };
         // Incomplete replies and nested info do not publish a new uptime.
-        assert_eq!(feed(&["free=50000 largest=31000 min=42000 uptime_ms=8640012345"]), None);
+        assert_eq!(
+            feed(&["free=50000 largest=31000 min=42000 uptime_ms=8640012345"]),
+            None
+        );
         assert_eq!(feed(&["master=crab-master-rs 2.5.7", "end"]), None);
         assert_eq!(feed(&["end"]), Some(8_640_012_345));
         // Real zero after a reset is not an absent field.
         assert_eq!(feed(&["free=100 uptime_ms=0", "end"]), Some(0));
         assert_eq!(feed(&["free=100 uptime_ms=bad", "end"]), None);
         assert_eq!(feed(&["free=100 uptime_ms=-1", "end"]), None);
-        assert_eq!(feed(&["free=100 uptime_ms=18446744073709551616", "end"]), None);
+        assert_eq!(
+            feed(&["free=100 uptime_ms=18446744073709551616", "end"]),
+            None
+        );
         assert_eq!(feed(&["free=100 uptime_ms=25", "end"]), Some(25));
         assert_eq!(feed(&["free=100 largest=50 min=75", "end"]), None);
         assert_eq!(feed(&["free=100 uptime_ms=42", "end"]), Some(42));

@@ -207,13 +207,19 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
             })
         }),
         zigbee: p.has_zigbee_controller().then(|| {
-            let blocks = |kind: &str| logic.blocks.iter().filter(|b| b.kind == kind)
-                .map(|b| crate::buses::BlockRow {
-                    id: b.id.clone(),
-                    caption: b.id.clone(),
-                    ty: String::new(),
-                    placed: placed(&b.id),
-                }).collect();
+            let blocks = |kind: &str| {
+                logic
+                    .blocks
+                    .iter()
+                    .filter(|b| b.kind == kind)
+                    .map(|b| crate::buses::BlockRow {
+                        id: b.id.clone(),
+                        caption: b.id.clone(),
+                        ty: String::new(),
+                        placed: placed(&b.id),
+                    })
+                    .collect()
+            };
             ZigbeeTree {
                 enabled: p.zigbee_enabled(),
                 join: blocks("zigbee_join"),

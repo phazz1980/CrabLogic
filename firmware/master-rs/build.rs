@@ -21,7 +21,9 @@ const WAMRC_C3: &[&str] = &[
 ];
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(chip, values(\"esp32\", \"esp32c3\", \"esp32c6\", \"esp32s3\"))");
+    println!(
+        "cargo:rustc-check-cfg=cfg(chip, values(\"esp32\", \"esp32c3\", \"esp32c6\", \"esp32s3\"))"
+    );
     println!("cargo:rerun-if-changed=build.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("espidf") {
         return;
