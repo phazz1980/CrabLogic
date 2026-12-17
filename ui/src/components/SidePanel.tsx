@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { AutoHidePanel } from "@/components/AutoHidePanel";
 import { Card, CardContent } from "@/components/ui/card";
 import { TabsContent, TabsList, TabsTrigger, Tabs } from "@/components/ui/tabs";
@@ -6,6 +6,9 @@ import type { Mode } from "@/components/NavRail";
 import type { PanelSheets } from "@crab/shared/api";
 import { LibraryPanel } from "@/logic/LibraryPanel";
 import { WebWidgets } from "@/components/WebWidgets";
+import { Markdown } from "@/components/Markdown";
+import { webWidgetDocs } from "@/components/webWidgetHelp";
+import { designerView, onDesignerView } from "@crab/shared/components/designerLink";
 import { ScreenPalette } from "@/components/ScreensPanels";
 import { PanelPalette } from "@/panel/PanelPalette";
 import type { PanelSelection } from "@crab/shared/panel/selection";
@@ -53,6 +56,17 @@ export function SidePanel({
   const first = MAIN_TAB[mode];
   const [tab, setTab] = useState<string>(first?.value ?? "ai");
 
+  const readWidgetHelp = () => designerView().widgetHelp;
+  const widgetHelp = useSyncExternalStore(onDesignerView, readWidgetHelp);
+  const [helpRequest, setHelpRequest] = useState(0);
+  useEffect(() => {
+    if (mode === "web" && widgetHelp) {
+      setTab("widgets");
+      setHelpRequest((value) => value + 1);
+    }
+  }, [mode, widgetHelp]);
+  const docs = widgetHelp ? webWidgetDocs(widgetHelp) : undefined;
+
   // A new view opens on its own first tab.
   useEffect(() => {
     setTab(first?.value ?? "ai");
@@ -63,6 +77,7 @@ export function SidePanel({
       side="right"
       title={first?.label ?? "ИИ"}
       width={300}
+      openRequest={helpRequest}
       pinned={pinned}
       onPinnedChange={onPinnedChange}
     >
@@ -81,7 +96,15 @@ export function SidePanel({
 
           {mode === "web" && (
             <TabsContent value="widgets" className="min-h-0 flex-1 overflow-y-auto">
-              <WebWidgets revision={revision} />
+              <div hidden={widgetHelp !== null && mode === "web"}><WebWidgets revision={revision} /></div>
+              {widgetHelp && (
+                <section key={widgetHelp} aria-label="Справка блока" data-widget-help={widgetHelp}>
+                  <h2 className="mb-2 text-xs font-medium text-muted-foreground">Справка блока</h2>
+                  {docs
+                    ? <Markdown text={docs} />
+                    : <p className="text-xs text-muted-foreground">Для этого блока пока нет справки.</p>}
+                </section>
+              )}
             </TabsContent>
           )}
 

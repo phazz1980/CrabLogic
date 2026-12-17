@@ -20,26 +20,7 @@ import {
   type WidgetManifest,
 } from "@crab/shared/components/designerLink";
 
-const CRAB_ALLOWED_WIDGETS = [
-  "lamp",
-  "button",
-  "number",
-  "setpoint",
-  "trend",
-  "switch",
-  "slider",
-  "gauge",
-  "tank",
-  "text",
-  "text_input",
-  "logger",
-  "label",
-  "clock",
-  "icon",
-  "shape",
-  "image",
-  "net",
-];
+import { CRAB_ALLOWED_WIDGETS, widgetHelpType } from "@/components/webWidgetHelp";
 
 function readHostTheme(): { mode: "light" | "dark"; vars: Record<string, string> } {
   const root = document.documentElement;
@@ -198,6 +179,7 @@ export function WebFrame({ path, designer = false, revision = 0, onSet }: WebFra
         schema?: unknown;
         panel?: unknown;
         view?: unknown;
+        widgetType?: unknown;
       } | null;
       if (!data) return;
       if (data.type === "crab-view-error") {
@@ -209,6 +191,12 @@ export function WebFrame({ path, designer = false, revision = 0, onSet }: WebFra
       }
       const ready = data.type === "crab-view-ready" && data.frameDocument === frameDocument;
       if (data.type === "crab-view-ready" && !ready) return;
+      if (data.type === "crab-widget-help") {
+        if (path !== "/designer" || data.frameDocument !== frameDocument) return;
+        const type = widgetHelpType(data.widgetType);
+        if (type !== undefined) report({ widgetHelp: type });
+        return;
+      }
       if (data.type === "crab-palette" && Array.isArray(data.items)) {
         const items = data.items.filter(
           (i): i is PaletteItem => typeof i?.key === "string" && typeof i?.name === "string",
@@ -283,7 +271,7 @@ export function WebFrame({ path, designer = false, revision = 0, onSet }: WebFra
       el.removeEventListener("load", send);
       window.removeEventListener("message", onMessage);
       setDesignerTarget(null);
-      setFromDesigner({ palette: null, display: null, schema: null, panel: null });
+      setFromDesigner({ palette: null, display: null, schema: null, panel: null, widgetHelp: null });
     };
   }, [designer, url, reach, path, frameDocument]);
 

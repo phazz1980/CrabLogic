@@ -4,8 +4,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
 const source = name => fs.readFileSync(path.join(root, name === 'crab-bridge.js' || name === 'editor.js' ? 'crates/crab-web/src/dashboard_overlay' : 'crates/crab-web/src/dashbord/src', name), 'utf8');
-const allowed = [...fs.readFileSync(path.join(root, 'ui/src/components/WebFrame.tsx'), 'utf8')
-  .match(/const CRAB_ALLOWED_WIDGETS = \[([\s\S]+?)\];/)[1].matchAll(/"(\w+)"/g)].map(x => x[1]);
+const allowed = [...fs.readFileSync(path.join(root, 'ui/src/components/webWidgetHelp.ts'), 'utf8')
+  .match(/WEB_WIDGET_BLOCKS = \{([\s\S]+?)\};?/)[1].matchAll(/(\w+): "web_\w+"/g)].map(x => x[1]);
 const special = { lamp: 'web_led', number: 'web_value', setpoint: 'web_input', trend: 'web_chart' };
 const kind = type => special[type] || ('web_' + type);
 const catalog = type => fs.readFileSync(path.join(root, 'library', type, 'block.toml'), 'utf8')

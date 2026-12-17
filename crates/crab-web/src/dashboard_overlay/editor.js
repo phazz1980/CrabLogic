@@ -1059,6 +1059,16 @@
       Array.prototype.forEach.call(g.children, function (it) { it.classList.toggle('ed-sel', it.dataset.id === id); });
     });
   }
+  var shownWidgetHelp = null;
+  function reportWidgetHelp(type) {
+    var documentId = qp.get('frameDocument');
+    if (!isEmbed || isView || !documentId || window.parent === window || shownWidgetHelp === type) return;
+    shownWidgetHelp = type;
+    window.parent.postMessage({ type: 'crab-widget-help', frameDocument: documentId, widgetType: type }, '*');
+  }
+  $('propsDlg').addEventListener('close', function () {
+    if (!$('propsDlg').open) reportWidgetHelp(null);
+  });
   function openProps(id) {
     var w = find(id);
     if (!w) return;
@@ -1072,6 +1082,7 @@
     var w = propsId && find(propsId);
     if (!w) return;
     var def = CL.widgets[w.type];
+    reportWidgetHelp(def ? w.type : null);
     $('propsTitle').textContent = def ? def.title : w.type;
     var singleIdTag = !!CL.singleIdTag;
     var schemaOwnsNumberType = singleIdTag && w.type === 'setpoint';

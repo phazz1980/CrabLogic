@@ -90,6 +90,8 @@ export interface DesignerView {
   schema: DashboardSchema | null;
   /** Latest exported panel state from CrabDashbord. */
   panel: Record<string, unknown> | null;
+  /** Canonical manifest type of the widget whose properties dialog is open. */
+  widgetHelp: string | null;
 }
 
 let view: DesignerView = {
@@ -100,6 +102,7 @@ let view: DesignerView = {
   display: null,
   schema: null,
   panel: null,
+  widgetHelp: null,
 };
 let target: (() => Window | null | undefined) | null = null;
 const listeners = new Set<() => void>();
@@ -170,7 +173,7 @@ export function setDesignerView(next: Partial<Pick<DesignerView, "edit" | "width
 
 /** What the page in the frame reported: its palette, display, schema, panel, or view state. */
 export function setFromDesigner(
-  next: Partial<Pick<DesignerView, "palette" | "display" | "schema" | "panel" | "theme" | "width" | "edit">>,
+  next: Partial<Pick<DesignerView, "palette" | "display" | "schema" | "panel" | "theme" | "width" | "edit" | "widgetHelp">>,
 ): void {
   view = { ...view, ...next };
   notify();

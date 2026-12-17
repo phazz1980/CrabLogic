@@ -7,6 +7,13 @@ const path = require("node:path");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
 
+const widgetHelpProbe = process.argv.includes("--widget-help");
+const repo = path.resolve(__dirname, "..");
+const dashboard = path.join(repo, "crates/crab-web/src");
+const widgetHelpMap = Object.fromEntries(
+  [...fs.readFileSync(path.join(repo, "ui/src/components/webWidgetHelp.ts"), "utf8")
+    .match(/WEB_WIDGET_BLOCKS = \{([\s\S]+?)\}/)[1].matchAll(/(\w+): "(web_\w+)"/g)].map(m => [m[1], m[2]]),
+);
 const dist = path.resolve(process.argv[2] || path.join(__dirname, "../ui/dist"));
 const chromeBin = process.env.CHROME_BIN || (process.platform === "win32"
   ? ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe"].find(fs.existsSync)
@@ -58,7 +65,31 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(value ?? null));
   };
-  if (pathname === "/designer" || pathname === "/screens") {
+  if (widgetHelpProbe && pathname === "/designer") {
+    const source = fs.readFileSync(path.join(dashboard, "dashbord/index.html"), "utf8");
+    const fixture = `<script>
+      const kinds = ${JSON.stringify(Object.keys(widgetHelpMap))};
+      const widgets = kinds.map((type, i) => ({
+        id: "probe-" + type, type, page: 0, card: 0, placed: true, x: 1 + (i % 4)*5, y: 1 + Math.floor(i/4)*4,
+        w: 4, h: 3, props: CL.defaultProps(type), bind: {}
+      }));
+      CrabDash.loadPanel(CL.migrate({title:"Help fixture",pages:["Probe"],tags:[],widgets}));
+      const frameDocument=new URLSearchParams(location.search).get("frameDocument");
+      parent.postMessage({type:"crab-view-ready",frameDocument,schema:CrabDash.getSchema(),panel:{}}, "*");
+      window.addEventListener("message", e => {
+        if (e.data.flushSave !== undefined) parent.postMessage({type:"crab-web-saved",id:e.data.flushSave,ok:true}, "*");
+      });
+    </script>`;
+    res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
+    res.end(source.replace('<script src="src/crab-bridge.js"></script>', fixture));
+  } else if (widgetHelpProbe && /^\/src\/[\w.-]+$/.test(pathname)) {
+    const name = pathname.split("/").at(-1);
+    const file = name === "editor.js" ? path.join(dashboard, "dashboard_overlay", name) : path.join(dashboard, "dashbord/src", name);
+    if (fs.existsSync(file)) {
+      res.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream" });
+      res.end(fs.readFileSync(file));
+    } else res.writeHead(404).end();
+  } else if (pathname === "/designer" || pathname === "/screens") {
     res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
     res.end(designer(pathname === "/screens"));
   } else if (pathname === "/demo/api/upload-project" && req.method === "POST") {
@@ -72,7 +103,13 @@ const server = http.createServer((req, res) => {
     if (cmd === "project_tree") revisionReads += 1;
     json({
       status: status(), project_tree: tree(), library_view: library, get_schema: { blocks: [] },
-      library: [], logic_view: { sheets: [], blocks: [], links: [], page_refs: [], routes: [], order_links: [] },
+      library: [],
+      logic_view: {
+        sheets: widgetHelpProbe ? [{number:1,title:"Probe",name:"Probe",comment:"",background:false,disabled:false}] : [],
+        blocks: widgetHelpProbe ? [{id:"logic-probe",kind:"const",label:"CONST",group:"math",shape:"box",sheet:1,x:100,y:100,w:80,h:40,inputs:[],outputs:[],note:null}] : [],
+        links: [], page_refs: [], routes: [], order_links: [],
+      },
+      block_info: {id:"logic-probe",kind:"const",name:"CONST",description:"Synthetic block",params:[],docs:"# Логическая справка\nКонтрольный текст."},
       widget_choices: [], editor_settings: { autosave_minutes: 0 },
       panel_sheets: [], check: { errors: [], warnings: [] },
     }[cmd]);
@@ -94,7 +131,7 @@ async function run() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "crab-sidebar-test-"));
   const chrome = spawn(chromeBin, [
     "--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking",
-    "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank",
+    "--remote-debugging-port=0", "--user-data-dir=" + profile, "--window-size=1500,900", "about:blank",
   ], { windowsHide: true, stdio: "ignore" });
   let ws;
   let chromeError;
@@ -174,6 +211,56 @@ async function run() {
 
     await send("Page.navigate", { url: "http://127.0.0.1:" + server.address().port + "/" });
     await until("logic UI boot", () => evaluate(`Boolean(${nav("Веб")})`));
+    if (widgetHelpProbe) {
+      const logic = "document.querySelector('.react-flow__node[data-id=logic-probe]')";
+      await until("real Logic block before opening properties", () => evaluate(`Boolean(${logic})`));
+      await evaluate(`${logic}.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
+      const logicHelp = "document.querySelector('[role=dialog] section[aria-label=\"Справка блока\"] h3')";
+      await until("Logic properties opens its reusable Markdown reader", () => evaluate(`${logicHelp}?.textContent === 'Логическая справка'`));
+      await evaluate(`[...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent.trim()==='Сохранить').click()`);
+      await goto("Веб");
+      const iframe = "document.querySelector('iframe')";
+      const doc = `${iframe}.contentDocument`;
+      const helpSelector = "document.querySelector('[data-widget-help]')";
+      for (const [type, block] of Object.entries(widgetHelpMap)) {
+        const widget = `${doc}.querySelector('.cl-item[data-id="probe-${type}"]')`;
+        await until("real widget exists: " + type, () => evaluate(`Boolean(${iframe}?.contentDocument && ${widget})`));
+        if (type === "icon") {
+          await evaluate(`(${widget}).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:160,clientY:140}))`);
+          await evaluate(`[...${doc}.querySelectorAll('#tabMenu button')].find(b=>b.textContent.startsWith('Свойства')).click()`);
+        } else {
+          await evaluate(`(${widget}).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
+        }
+        await until("real properties plus right help: " + type, () => evaluate(
+          `(${doc}.getElementById('propsDlg').open && ${helpSelector}?.dataset.widgetHelp === ${JSON.stringify(type)})`,
+        ));
+        if (!process.argv.includes("--layout-only")) {
+          const expected = fs.readFileSync(path.join(repo, "library", block, "docs.md"), "utf8").match(/^#\s+([^\r\n]+)/m)[1].trim();
+          const rendered = await evaluate(`${helpSelector}.querySelector('h3').textContent.trim()`);
+          assert.equal(rendered, expected, type);
+        }
+        if (type === "lamp") {
+          // A message from the current iframe with a previous document token must not replace its help.
+          await evaluate(`${iframe}.contentWindow.eval("parent.postMessage({type:'crab-widget-help',frameDocument:'stale-document',widgetType:'gauge'}, '*')")`);
+          await wait(60);
+          assert.equal(await evaluate(`${helpSelector}.dataset.widgetHelp`), "lamp");
+        }
+        const sideBySide = await evaluate(`${helpSelector}.getBoundingClientRect().left >= ${iframe}.getBoundingClientRect().right - 2`);
+        assert.ok(sideBySide, "properties and help must stay side by side");
+        if (type === "lamp" && process.env.CRAB_WIDGET_HELP_SCREENSHOT) {
+          const shot = await send("Page.captureScreenshot", { format: "png" });
+          fs.writeFileSync(process.env.CRAB_WIDGET_HELP_SCREENSHOT, Buffer.from(shot.data, "base64"));
+        }
+        await evaluate(`${doc}.getElementById('propsDone').click()`);
+        await until("help clears when properties close: " + type, () => evaluate(`!${helpSelector}`));
+      }
+      await evaluate(`${doc}.querySelector('.cl-item[data-id="probe-lamp"]').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
+      await until("reopen lamp before leaving", () => evaluate(`Boolean(${helpSelector})`));
+      await goto("Логика");
+      await until("switch clears help with the Web frame", () => evaluate(`!${helpSelector} && !${iframe}`));
+      console.log("Web Help: real properties/context, " + (process.argv.includes("--layout-only") ? "18 side-panel bindings" : "18 individual Markdown pages") + ", close and route switch passed.");
+      return;
+    }
     await set(tags, true, "Logic, left");
     await set(inputs, true, "Logic, nested inputs");
     await set(blocks, true, "Logic, right builtin");
