@@ -69,6 +69,8 @@ pub struct Live {
     /// Reason of the last restart of the master from the `reset=` line of `info`
     /// (`panic`, `int_wdt`, `poweron`, ...); `None` until told.
     pub master_reset: Option<String>,
+    /// Watchdog trip info from `trip=<tag>` on the `reset=` line (e.g. `scan:200`).
+    pub master_trip: Option<String>,
     /// Advanced on every transport connection; dialog edits cannot cross a reconnect.
     pub tune_epoch: u64,
     /// Disabled as soon as the owner closes this debugging session.
@@ -185,6 +187,8 @@ struct Aux {
     prev_at: Option<Instant>,
     /// Inside the `info` answer (between its `master=` line and `end`).
     in_info: bool,
+    /// `safe=` line was seen in the current `list` answer.
+    saw_safe: bool,
 }
 
 /// Debugging session with the master firmware: same shape as [`crate::Session`].
@@ -478,7 +482,8 @@ fn serve(
         if !asked.is_empty() && last_poll.elapsed() > Duration::from_secs(1) {
             asked.clear();
         }
-        if asked.is_empty() && last_poll.elapsed() >= POLL {
+        let poll_safe = live.lock().expect("live state").master_safe.is_some();
+        if asked.is_empty() && last_poll.elapsed() >= POLL && !poll_safe {
             for (i, m) in modules.iter().enumerate() {
                 // Events first: the answer to `out` then never comes before older changes.
                 if aux.events {
@@ -491,7 +496,7 @@ fn serve(
         }
         // Text responses carry their own module and slot. They do not depend on the FIFO
         // used to match unnamed numeric replies.
-        if aux.text_watch && last_text_poll.elapsed() >= POLL {
+        if aux.text_watch && last_text_poll.elapsed() >= POLL && !poll_safe {
             if let Some(&(i, slot)) = text_slots.get(next_text) {
                 port.write_all(format!("text {} {}\n", modules[i].name, slot).as_bytes())?;
                 next_text = (next_text + 1) % text_slots.len();
@@ -570,8 +575,13 @@ fn handle_line(
         if text == "end" {
             aux.in_info = false;
         } else if let Some(rest) = text.strip_prefix("reset=") {
-            let reason = rest.split_whitespace().next().unwrap_or_default();
+            let mut words = rest.split_whitespace();
+            let reason = words.next().unwrap_or_default();
             l.master_reset = (!reason.is_empty()).then(|| reason.to_owned());
+            l.master_trip = words
+                .find_map(|w| w.strip_prefix("trip="))
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned);
         } else if let Some(nvs) = NvsStats::parse(text) {
             let changed = l.nvs.as_ref() != Some(&nvs);
             l.nvs = Some(nvs);
@@ -633,6 +643,10 @@ fn handle_line(
     }
     if text == "end" {
         l.stats = make_stats(aux, modules);
+        let saw_safe = std::mem::take(&mut aux.saw_safe);
+        if !saw_safe {
+            l.master_safe = None;
+        }
         let missing = modules.iter().find(|m| {
             !running
                 .iter()
@@ -644,7 +658,7 @@ fn handle_line(
         if missing.is_some() {
             l.texts.fill(None);
         }
-        l.status = missing.map_or(String::new(), |m| {
+        l.status = if let Some(m) = missing {
             // The CRCs tell a stale module from a mismatch of what the editor expects.
             let board = running
                 .iter()
@@ -658,7 +672,19 @@ fn handle_line(
                 m.image_crc
                     .map_or(String::new(), |c| format!(", образ {c:08x}"))
             )
-        });
+        } else if let Some(bad) = l.master_safe {
+            let trip_hint = match l
+                .master_trip
+                .as_deref()
+                .and_then(|t| t.strip_prefix("scan:"))
+            {
+                Some(ms) => format!(" (сторож шага {ms} мс)"),
+                None => String::new(),
+            };
+            format!("Безопасный режим: после {bad} сбоев подряд модули остановлены{trip_hint}")
+        } else {
+            String::new()
+        };
         running.clear();
         return true;
     }
@@ -724,6 +750,7 @@ fn handle_line(
         let n = n.trim().parse().ok();
         let changed = l.master_safe != n;
         l.master_safe = n;
+        aux.saw_safe = n.is_some();
         return changed;
     }
     if let Some(list) = text.strip_prefix("native=") {
@@ -752,6 +779,9 @@ fn handle_line(
             .map_or(String::new(), |&m| modules[m].name.clone());
         if !asked.is_empty() {
             asked.remove(0);
+        }
+        if l.master_safe.is_some() {
+            return false;
         }
         l.status = format!("На плате нет модуля «{name}»: залейте модули (📦)");
         return true;
@@ -1852,5 +1882,82 @@ mod tests {
         }
         // Repeated polls without changes only move the end of the last segment.
         assert!(live.lock().unwrap().history[0].len() < 210);
+    }
+
+    #[test]
+    fn safe_mode_reports_reason_without_false_missing_module_error() {
+        let (table, modules, live) = (bool_table(), bool_module(), bool_live());
+        let mut aux = Aux::default();
+        for text in [
+            "master=crab-master-rs 2.5.7",
+            "reset=panic bad=3 trip=scan:200",
+            "end",
+        ] {
+            handle_line(
+                text,
+                &table,
+                &modules,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut aux,
+                Instant::now(),
+                &live,
+            );
+        }
+        let mut running = Vec::new();
+        for text in [
+            "sheet1 stop steps=0 restarts=0 out0=00000000 crc=00000005",
+            "safe=3",
+            "end",
+        ] {
+            handle_line(
+                text,
+                &table,
+                &modules,
+                &mut Vec::new(),
+                &mut running,
+                &mut aux,
+                Instant::now(),
+                &live,
+            );
+        }
+        {
+            let l = live.lock().unwrap();
+            assert_eq!(l.master_reset.as_deref(), Some("panic"));
+            assert_eq!(l.master_trip.as_deref(), Some("scan:200"));
+            assert_eq!(l.master_safe, Some(3));
+            assert!(l.status.contains("Безопасный режим"), "{}", l.status);
+            assert!(l.status.contains("сторож шага 200 мс"), "{}", l.status);
+        }
+        let mut asked = vec![0];
+        assert!(!handle_line(
+            "err no such module",
+            &table,
+            &modules,
+            &mut asked,
+            &mut running,
+            &mut aux,
+            Instant::now(),
+            &live,
+        ));
+        assert!(asked.is_empty());
+        assert!(live.lock().unwrap().status.contains("Безопасный режим"));
+
+        // A subsequent `list` without `safe=` clears safe mode.
+        for text in ["sheet1 run steps=1 crc=00000005", "end"] {
+            handle_line(
+                text,
+                &table,
+                &modules,
+                &mut Vec::new(),
+                &mut running,
+                &mut aux,
+                Instant::now(),
+                &live,
+            );
+        }
+        let l = live.lock().unwrap();
+        assert_eq!(l.master_safe, None);
+        assert!(l.status.is_empty(), "{}", l.status);
     }
 }

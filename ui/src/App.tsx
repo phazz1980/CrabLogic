@@ -57,6 +57,13 @@ function firmwareWarning(mismatch: NonNullable<DebugFrame["firmware_mismatch"]>)
   return "Версии мастер-прошивки отличаются: на плате" + " " + mismatch.board + ", " + "в CrabLogic" + " " + mismatch.bundled + ".";
 }
 
+function safeModeWarning(safe: NonNullable<DebugFrame["safe_mode"]>): string {
+  const trip = safe.trip?.startsWith("scan:")
+    ? ` (сработал сторож шага ${safe.trip.slice(5)} мс)`
+    : "";
+  return `Плата в безопасном режиме после ${safe.bad_boots} сбоев подряд${trip}: модули остановлены, значения не обновляются. Перезагрузите плату или залейте схему заново.`;
+}
+
 export interface CentreAreaProps {
   mode: Mode;
   debugFocus?: boolean;
@@ -302,6 +309,7 @@ export default function App() {
       needs_password: frame.needs_password,
       stale: frame.stale,
       firmware_mismatch: frame.firmware_mismatch,
+      safe_mode: frame.safe_mode,
       text_debug_unavailable: frame.text_debug_unavailable,
       forced: frame.forced,
       address: frame.address,
@@ -962,11 +970,12 @@ export default function App() {
         onReleaseDebug={releaseDebug}
       />
 
-      {debugInfo?.connected && (debugInfo.firmware_mismatch || debugInfo.text_debug_unavailable) && (
+      {debugInfo?.connected && (debugInfo.firmware_mismatch || debugInfo.safe_mode || debugInfo.text_debug_unavailable) && (
         <div role="status" className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm text-foreground">
           {debugInfo.firmware_mismatch && (
             <div>{firmwareWarning(debugInfo.firmware_mismatch)}</div>
           )}
+          {debugInfo.safe_mode && <div>{safeModeWarning(debugInfo.safe_mode)}</div>}
           {debugInfo.text_debug_unavailable && <div>Прошивка на плате не передаёт текстовые значения в отладку.</div>}
         </div>
       )}

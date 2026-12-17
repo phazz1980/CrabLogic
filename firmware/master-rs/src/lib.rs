@@ -16,6 +16,7 @@ pub mod cycle;
 pub mod eth_cfg;
 pub mod modbus;
 pub mod netauth;
+pub mod pbkdf2;
 pub mod protocol;
 pub mod restart;
 pub mod send_queue;

@@ -111,6 +111,7 @@ pub struct DebugFrame {
     /// Connected, but the modules on the board differ from the schema: the editor uploads them.
     pub stale: bool,
     pub firmware_mismatch: Option<FirmwareMismatch>,
+    pub safe_mode: Option<SafeModeInfo>,
     pub text_debug_unavailable: bool,
     /// The cycle and memory figures of the board (the diagnostics window); none while it has not told.
     pub diag: Option<crate::diag::DiagInfo>,
@@ -131,6 +132,13 @@ pub struct DebugFrame {
 pub struct FirmwareMismatch {
     pub board: String,
     pub bundled: String,
+}
+
+/// Safe mode reported by the master after repeated crashes/watchdog trips.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SafeModeInfo {
+    pub bad_boots: u32,
+    pub trip: Option<String>,
 }
 
 fn firmware_mismatch(master_id: Option<&str>, bundled: Option<&str>) -> Option<FirmwareMismatch> {
@@ -232,6 +240,13 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
         needs_password: live.needs_password,
         stale: live.connected && live.schema_matches == Some(false),
         firmware_mismatch: None,
+        safe_mode: live
+            .master_safe
+            .filter(|_| live.connected)
+            .map(|bad_boots| SafeModeInfo {
+                bad_boots,
+                trip: live.master_trip.clone(),
+            }),
         text_debug_unavailable: live.connected
             && live.text_watch == Some(false)
             && !live.texts.is_empty(),
@@ -289,6 +304,7 @@ fn off_frame() -> DebugFrame {
         needs_password: false,
         stale: false,
         firmware_mismatch: None,
+        safe_mode: None,
         text_debug_unavailable: false,
         diag: None,
         values: Vec::new(),

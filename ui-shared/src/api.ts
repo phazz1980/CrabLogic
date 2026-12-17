@@ -1714,6 +1714,7 @@ export interface DebugFrame {
   /** Connected, but the modules on the board differ from the schema: upload them. */
   stale: boolean;
   firmware_mismatch?: { board: string; bundled: string } | null;
+  safe_mode?: { bad_boots: number; trip?: string | null } | null;
   text_debug_unavailable?: boolean;
   /** Cycle and memory figures; null while the board has not told. */
   diag: DiagInfo | null;

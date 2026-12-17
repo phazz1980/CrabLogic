@@ -6,18 +6,18 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The chip a crash dump came from, by the machine field of its ELF header.
+/// The chip a crash dump came from, by the machine field of its ELF header (and `board.txt`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chip {
     Esp32,
     Esp32c3,
-    #[allow(dead_code)]
+    Esp32c6,
     Esp32s3,
 }
 
 impl Chip {
     /// The dump as stored in flash: a header of ESP-IDF, then the ELF (or the ELF alone).
-    /// Note: both classic ESP32 and ESP32-S3 use EM_XTENSA (94).
+    /// Note: ESP32 and ESP32-S3 share EM_XTENSA (94); ESP32-C3 and ESP32-C6 share EM_RISCV (243).
     pub fn of_elf(image: &[u8]) -> Option<Chip> {
         let head = &image[..image.len().min(64)];
         let at = head.windows(4).position(|w| w == b"\x7fELF")?;
@@ -29,10 +29,30 @@ impl Chip {
         }
     }
 
+    /// Refines the chip using `board.txt` (`modcaps=...`) when architectures share an ELF machine id.
+    pub fn of_report(image: &[u8], board_txt: Option<&str>) -> Option<Chip> {
+        let base = Self::of_elf(image)?;
+        let Some(text) = board_txt else {
+            return Some(base);
+        };
+        let has_cap = |cap: &str| {
+            text.lines()
+                .filter_map(|l| l.strip_prefix("modcaps="))
+                .flat_map(|caps| caps.split(','))
+                .any(|c| c.trim() == cap)
+        };
+        Some(match base {
+            Chip::Esp32 if has_cap("xtensa-esp32s3") || has_cap("esp32s3") => Chip::Esp32s3,
+            Chip::Esp32c3 if has_cap("esp32c6") => Chip::Esp32c6,
+            other => other,
+        })
+    }
+
     fn name(self) -> &'static str {
         match self {
             Chip::Esp32 => "esp32",
             Chip::Esp32c3 => "esp32c3",
+            Chip::Esp32c6 => "esp32c6",
             Chip::Esp32s3 => "esp32s3",
         }
     }
@@ -41,6 +61,7 @@ impl Chip {
         match self {
             Chip::Esp32 => "xtensa-esp32-espidf",
             Chip::Esp32c3 => "riscv32imc-esp-espidf",
+            Chip::Esp32c6 => "riscv32imac-esp-espidf",
             Chip::Esp32s3 => "xtensa-esp32s3-espidf",
         }
     }
@@ -48,7 +69,7 @@ impl Chip {
     fn gdb(self) -> &'static str {
         match self {
             Chip::Esp32 => "xtensa-esp32-elf-gdb",
-            Chip::Esp32c3 => "riscv32-esp-elf-gdb",
+            Chip::Esp32c3 | Chip::Esp32c6 => "riscv32-esp-elf-gdb",
             Chip::Esp32s3 => "xtensa-esp32s3-elf-gdb",
         }
     }
@@ -182,8 +203,10 @@ pub fn run(zip_path: &Path, elf: Option<&Path>) -> Result<(), String> {
     let Some(core) = entry(zip_path, "coredump.elf")? else {
         return Err("в отчёте нет дампа сбоя платы (coredump.elf)".into());
     };
-    let chip =
-        Chip::of_elf(&core).ok_or("coredump.elf — не дамп ESP32 / ESP32-C3 (неизвестный ELF)")?;
+    let board_txt =
+        entry(zip_path, "board.txt")?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let chip = Chip::of_report(&core, board_txt.as_deref())
+        .ok_or("coredump.elf — не дамп ESP32 / ESP32-C3 / ESP32-C6 (неизвестный ELF)")?;
     println!("Дамп: {} байт, чип {}", core.len(), chip.name());
     let elf = master_elf(chip, elf).ok_or_else(|| {
         format!(
@@ -258,5 +281,14 @@ mod tests {
         stored.extend_from_slice(&h);
         stored[20 + 18] = 243;
         assert_eq!(Chip::of_elf(&stored), Some(Chip::Esp32c3));
+        assert_eq!(
+            Chip::of_report(&stored, Some("modcaps=flashmod,esp32c6\n")),
+            Some(Chip::Esp32c6)
+        );
+        h[18] = 94;
+        assert_eq!(
+            Chip::of_report(&h, Some("modcaps=flashmod,xtensa-esp32s3\n")),
+            Some(Chip::Esp32s3)
+        );
     }
 }

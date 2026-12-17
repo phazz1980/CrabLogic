@@ -477,15 +477,23 @@ fn cut(s: &str, max: usize) -> &str {
 }
 
 fn configuration(r: &Radio) -> Configuration {
-    let client = (!r.ssid.is_empty()).then(|| ClientConfiguration {
-        ssid: cut(&r.ssid, 32).try_into().unwrap_or_default(),
-        password: cut(&r.password, 64).try_into().unwrap_or_default(),
-        auth_method: if r.password.is_empty() {
-            AuthMethod::None
+    let client = (!r.ssid.is_empty()).then(|| {
+        let ssid = cut(&r.ssid, 32);
+        let password = if r.password.is_empty() {
+            String::new()
         } else {
-            AuthMethod::WPA2Personal
-        },
-        ..Default::default()
+            crab_master_rs::pbkdf2::wpa2_password(ssid, cut(&r.password, 64))
+        };
+        ClientConfiguration {
+            ssid: ssid.try_into().unwrap_or_default(),
+            password: password.as_str().try_into().unwrap_or_default(),
+            auth_method: if r.password.is_empty() {
+                AuthMethod::None
+            } else {
+                AuthMethod::WPA2Personal
+            },
+            ..Default::default()
+        }
     });
     // A WPA2 password has at least 8 characters: empty means an open point (documented), 1..7 no point.
     let ap = r.ap.as_ref().filter(|(_, p)| p.is_empty() || p.len() >= 8);
@@ -494,13 +502,15 @@ fn configuration(r: &Radio) -> Configuration {
     }
     let ap = ap.map(|(ssid, password)| {
         let secured = password.len() >= 8;
+        let ap_ssid = cut(if ssid.is_empty() { "CrabLogic" } else { ssid }, 32);
+        let ap_password = if secured {
+            crab_master_rs::pbkdf2::wpa2_password(ap_ssid, cut(password, 64))
+        } else {
+            String::new()
+        };
         AccessPointConfiguration {
-            ssid: cut(if ssid.is_empty() { "CrabLogic" } else { ssid }, 32)
-                .try_into()
-                .unwrap_or_default(),
-            password: cut(if secured { password } else { "" }, 64)
-                .try_into()
-                .unwrap_or_default(),
+            ssid: ap_ssid.try_into().unwrap_or_default(),
+            password: ap_password.as_str().try_into().unwrap_or_default(),
             auth_method: if secured {
                 AuthMethod::WPA2Personal
             } else {
