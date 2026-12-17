@@ -33,6 +33,7 @@ import { isWrongPassword, needsPassword } from "@crab/shared/pullPassword";
 import { BlockDialog } from "@/logic/BlockDialog";
 import { CheckPanel } from "@/logic/CheckPanel";
 import { LogicCanvas } from "@/logic/LogicCanvas";
+import { loadLogicZoom, saveLogicZoom, type LogicZoomChoice } from "@/logic/defaultZoom";
 import type { FocusRequest, FocusTarget } from "@crab/shared/logic/tags";
 import { PanelView } from "@/panel/PanelView";
 import type { PanelGroup, PanelSelection } from "@crab/shared/panel/selection";
@@ -95,7 +96,9 @@ export interface CentreAreaProps {
   onSimSet: SimSetFn;
   /** A mark of a link to a page widget: open the «Веб» or «Экраны» view. */
   onOpenPage: (page: "web" | "screens", widget?: string) => void;
+  /** Active colour mode from the app theme state. */
   dark: boolean;
+  defaultZoom: LogicZoomChoice;
 }
 
 /** Centre area: the logic canvas with the check panel, a built-in web page, or the panel sheets. */
@@ -127,6 +130,7 @@ function CentreArea({
   onSimSet,
   onOpenPage,
   dark,
+  defaultZoom,
 }: CentreAreaProps) {
   if (mode === "logic") {
     const hasRows = report != null && report.errors.length + report.warnings.length > 0;
@@ -158,6 +162,7 @@ function CentreArea({
           onSimSet={onSimSet}
           onOpenPage={onOpenPage}
           dark={dark}
+          defaultZoom={defaultZoom}
         />
         {report && hasRows && (
           <DebugMuted active={debugFocus}>
@@ -190,6 +195,11 @@ export default function App() {
   const demoMode = api.isServer();
   const demoFileInput = useRef<HTMLInputElement>(null);
   const theme = useTheme();
+  const [logicZoom, setLogicZoom] = useState<LogicZoomChoice>(() => loadLogicZoom());
+  const changeLogicZoom = useCallback((next: LogicZoomChoice) => {
+    saveLogicZoom(next);
+    setLogicZoom(next);
+  }, []);
   /** Pinned (docked) or auto-hiding state of the two side panels. */
   const { leftPinned, rightPinned, setLeftPinned, setRightPinned } = usePanelPins();
   const [mode, setMode] = useState<Mode>("logic");
@@ -1042,6 +1052,7 @@ export default function App() {
             setMode(page);
           }}
           dark={theme.dark}
+          defaultZoom={logicZoom}
         />
         <DebugReadPanel active={debugOn}>
         <SidePanel
@@ -1126,6 +1137,8 @@ export default function App() {
       {!debugOn && settingsTab && (
         <SettingsDialog
           theme={theme}
+          logicZoom={logicZoom}
+          onLogicZoomChange={changeLogicZoom}
           hasProject={status?.name != null}
           initialTab={settingsTab}
           onClose={() => setSettingsTab(null)}

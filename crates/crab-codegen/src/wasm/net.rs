@@ -86,14 +86,14 @@ impl Emitter<'_, '_> {
                 {
                     return Err(self.unsupported(inst, "Zigbee On/Off requires the Zigbee network block"));
                 }
-                self.zigbee_block(inst);
+                self.zigbee_block(inst)?;
             }
             _ => return Ok(false),
         }
         Ok(true)
     }
 
-    fn zigbee_block(&mut self, inst: &Instance) {
+    fn zigbee_block(&mut self, inst: &Instance) -> Result<(), WasmError> {
         self.extras.insert("zigbee");
         if inst.block.kind == "zigbee_join" {
             let prev = self.state_i();
@@ -116,9 +116,22 @@ impl Emitter<'_, '_> {
             self.net_call(34, 5, A::L(value), A::C(0));
             self.op(I::Drop);
             self.op(I::End);
-            self.net_call(34, 4, A::C(0), A::C(0));
-            self.set_named(inst, "out", Ty::I);
+            let hold_offline = self.named_param(inst, "on_offline")? != 0;
+            if hold_offline {
+                let last = self.state_i();
+                self.net_call(34, 1, A::C(0), A::C(0));
+                self.op(I::If(BlockType::Empty));
+                self.net_call(34, 4, A::C(0), A::C(0));
+                self.op(I::GlobalSet(last));
+                self.op(I::End);
+                self.op(I::GlobalGet(last));
+                self.set_named(inst, "out", Ty::I);
+            } else {
+                self.net_call(34, 4, A::C(0), A::C(0));
+                self.set_named(inst, "out", Ty::I);
+            }
         }
+        Ok(())
     }
 
     /// The address on the stack (first octet in the lowest byte, 0: none) into the text output

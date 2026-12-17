@@ -202,6 +202,12 @@ pub struct StubIo {
     pub net_unix: Option<u32>,
     /// Seconds since the last sync.
     pub net_age: i32,
+    /// Zigbee stub state (`net` op 34, matching `firmware/master-rs/components/crab_zigbee/zigbee.c`).
+    pub zigbee_joined: bool,
+    pub zigbee_value: bool,
+    pub zigbee_busy: bool,
+    pub zigbee_error: i32,
+    pub zigbee_joins: u32,
     /// Milliseconds since the module started; advances with every step.
     pub now_ms: u32,
 }
@@ -676,6 +682,27 @@ impl StubIo {
                 return 0;
             }
             33 => return 0, // no broker on the PC: the node is never online
+            34 => {
+                return match a {
+                    0 => {
+                        if b != 0 {
+                            self.zigbee_joins += 1;
+                        }
+                        0
+                    }
+                    1 => i32::from(self.zigbee_joined),
+                    2 => i32::from(self.zigbee_busy),
+                    3 => self.zigbee_error,
+                    4 => i32::from(self.zigbee_joined && self.zigbee_value),
+                    5 => {
+                        if self.zigbee_joined {
+                            self.zigbee_value = b != 0;
+                        }
+                        0
+                    }
+                    _ => 0,
+                };
+            }
             _ => {}
         }
         match op {

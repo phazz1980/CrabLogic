@@ -7,6 +7,7 @@ import { PortMenuContext } from "@/logic/portMenuContext";
 import { SimSetContext } from "@/logic/simContext";
 import { formatSimLabel, normalizeSimNumber, simHzTitle } from "@crab/shared/logic/simFormat";
 import { GoToBlockContext, OpenPageContext, refLabel, SheetRefMenuContext, type SheetRef } from "@/logic/sheetRefs";
+import { decodeZigbeeError } from "@/logic/zigbeeError";
 
 export interface BlockNodeData extends Record<string, unknown> {
   block: ViewBlock;
@@ -217,7 +218,19 @@ function TagBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
  * signal colour when true; a hand-set one (`edit`) is clickable: a bool toggles, a number or text
  * opens a small input (Enter sets, Esc or blur cancels).
  */
-function SimOutputLabel({ blockId, port, sim, top }: { blockId: string; port: string; sim: SimPort; top: number }) {
+function SimOutputLabel({
+  blockId,
+  blockKind,
+  port,
+  sim,
+  top,
+}: {
+  blockId: string;
+  blockKind: string;
+  port: string;
+  sim: SimPort;
+  top: number;
+}) {
   const onSimSet = useContext(SimSetContext);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -289,7 +302,14 @@ function SimOutputLabel({ blockId, port, sim, top }: { blockId: string; port: st
   const isBool = typeof sim.value === "boolean";
   // A fast-flipping bool is shown as active: its value changes faster than the frames.
   const on = sim.value === true || sim.hz !== undefined;
-  const hint = sim.hz === undefined ? sim.hint : sim.hint ? `${sim.hint} · ${simHzTitle(sim.hz)}` : simHzTitle(sim.hz);
+  const zbError =
+    blockKind === "zigbee_join" && port === "error" && typeof sim.value === "number"
+      ? decodeZigbeeError(sim.value)
+      : null;
+  const hint =
+    [zbError?.detail, sim.hint, sim.hz === undefined ? undefined : simHzTitle(sim.hz)]
+      .filter(Boolean)
+      .join(" · ") || undefined;
   const colour: CSSProperties | undefined =
     isBool && on ? { background: "var(--signal-bool)", color: "var(--md-surface)" } : undefined;
 
@@ -302,10 +322,13 @@ function SimOutputLabel({ blockId, port, sim, top }: { blockId: string; port: st
         isBool &&
           !on &&
           "border-(--md-outline-variant) bg-(--md-surface-container-highest) text-(--md-on-surface-variant)",
-        !isBool && "border-(--md-outline-variant) bg-(--md-surface-container-highest) text-(--md-on-surface)",
+        !isBool && !zbError && "border-(--md-outline-variant) bg-(--md-surface-container-highest) text-(--md-on-surface)",
+        zbError && "border-destructive/60 bg-(--md-surface-container-highest) text-destructive",
         editable
           ? "pointer-events-auto nodrag nopan cursor-pointer outline outline-1 outline-(--md-primary)"
-          : "pointer-events-none",
+          : hint
+            ? "pointer-events-auto cursor-help"
+            : "pointer-events-none",
       )}
       style={{ ...position, ...colour }}
       title={editable ? (hint ?? "Щелчок — задать значение") : hint}
@@ -320,7 +343,11 @@ function SimOutputLabel({ blockId, port, sim, top }: { blockId: string; port: st
       }
       onDoubleClick={editable ? (e) => e.stopPropagation() : undefined}
     >
-      {typeof sim.value === "string" && sim.value === "" ? '""' : formatSimLabel(sim)}
+      {zbError
+        ? `${sim.value} · ${zbError.short}`
+        : typeof sim.value === "string" && sim.value === ""
+          ? '""'
+          : formatSimLabel(sim)}
     </span>
   );
 }
@@ -405,6 +432,7 @@ export function BlockNode({ data, selected }: NodeProps<BlockFlowNode>) {
           <SimOutputLabel
             key={`sim-${p.name}`}
             blockId={block.id}
+            blockKind={block.kind}
             port={p.name}
             sim={sim}
             top={portY(block.shape, i, count(block.outputs), block.h)}

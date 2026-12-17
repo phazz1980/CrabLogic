@@ -22,3 +22,20 @@ default = false
 name = "out"
 type = "bool"
 label = "Out"
+
+[[param]]
+name = "on_offline"
+label = "При потере связи"
+type = "int"
+default = 0
+min = 0
+max = 1
+description = "Что выдаёт выход Out, когда плата не в сети Zigbee: сбрасывать в false или оставлять последнее известное состояние"
+
+[[param.choice]]
+value = 0
+label = "Сбрасывать в Off"
+
+[[param.choice]]
+value = 1
+label = "Оставлять предыдущее"

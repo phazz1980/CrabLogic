@@ -495,6 +495,107 @@ fn zigbee_switch_preserves_blocks_but_omits_hardware_capability_when_off() {
 }
 
 #[test]
+fn zigbee_on_off_respects_on_offline_setting() {
+    let lib = library();
+    let board = "[project]\nname = \"zigbee\"\n\n[board]\nfqbn = \"esp32:esp32:esp32c6\"\n";
+    let build = |param: &str| {
+        let logic = format!(
+            r#"
+[[block]]
+id = "zb_net"
+type = "zigbee_join"
+
+[[block]]
+id = "zb_sw"
+type = "zigbee_on_off"
+{param}
+
+[[block]]
+id = "di_set"
+type = "digital_in"
+pin = 3
+
+[[block]]
+id = "di_val"
+type = "digital_in"
+pin = 4
+
+[[block]]
+id = "led"
+type = "digital_out"
+pin = 2
+
+[[link]]
+from = "di_set.out"
+to = "zb_sw.set"
+
+[[link]]
+from = "di_val.out"
+to = "zb_sw.value"
+
+[[link]]
+from = "zb_sw.out"
+to = "led.in"
+"#
+        );
+        let project = Project::from_sources("zigbee", board, &logic, "").unwrap();
+        let prepared = crab_codegen::prepare(&project, &lib);
+        let program = Program::build(&prepared, &lib).unwrap();
+        let built = program.wasm_module(1).unwrap();
+        wasmparser::Validator::new()
+            .validate_all(&built.wasm)
+            .unwrap();
+        wasmparser::Validator::new()
+            .validate_all(&built.wasm_aot)
+            .unwrap();
+        let manifest = Manifest::parse(&built.manifest).unwrap();
+        McuModule::load(&built.wasm, &manifest, 0).unwrap()
+    };
+
+    for param in ["", "on_offline = 0"] {
+        let mut module = build(param);
+        module.io_mut().zigbee_joined = false;
+        module.io_mut().zigbee_value = true;
+        module.step(20).unwrap();
+        assert_eq!(module.io().gpio_out[&2], 0, "offline before join: {param}");
+
+        module.io_mut().zigbee_joined = true;
+        module.step(20).unwrap();
+        assert_eq!(module.io().gpio_out[&2], 1, "joined: {param}");
+
+        module.io_mut().zigbee_joined = false;
+        module.step(20).unwrap();
+        assert_eq!(module.io().gpio_out[&2], 0, "dropped back to off: {param}");
+    }
+
+    let mut hold = build("on_offline = 1");
+    hold.io_mut().zigbee_joined = false;
+    hold.io_mut().zigbee_value = true;
+    hold.step(20).unwrap();
+    assert_eq!(hold.io().gpio_out[&2], 0, "never joined yet starts false");
+
+    // Local rising edge while online writes cluster value `true`.
+    hold.io_mut().zigbee_joined = true;
+    hold.io_mut().zigbee_value = false;
+    hold.io_mut().gpio_in.insert(3, 1);
+    hold.io_mut().gpio_in.insert(4, 1);
+    hold.step(20).unwrap();
+    assert!(hold.io().zigbee_value);
+    assert_eq!(hold.io().gpio_out[&2], 1, "online reflects set value");
+
+    // Network loss (including leave clearing cluster_value) holds the last online state.
+    hold.io_mut().zigbee_joined = false;
+    hold.io_mut().zigbee_value = false;
+    hold.step(20).unwrap();
+    assert_eq!(hold.io().gpio_out[&2], 1, "holds previous state offline");
+
+    // Reconnecting syncs back to the live cluster state.
+    hold.io_mut().zigbee_joined = true;
+    hold.step(20).unwrap();
+    assert_eq!(hold.io().gpio_out[&2], 0, "resumes live state on reconnect");
+}
+
+#[test]
 fn uart_readers_on_two_ports_consume_separate_buffers() {
     let lib = library();
     let mut project = Project::load(repo_path("examples/uart_bytes")).unwrap();

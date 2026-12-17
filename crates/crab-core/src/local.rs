@@ -257,14 +257,15 @@ impl LocalValues {
         changed
     }
 
-    /// Puts the stored values of `local` parameters into the block.
-    /// A value missing from the store keeps the default.
+    /// Puts the stored values of `local` parameters into the block when not already set.
+    /// An explicit value in `block.params` (e.g. an unsaved edit) wins; missing from both keeps the default.
     pub fn fill_block(&self, def: &BlockDef, block: &mut Block) {
         for (param, key) in locals(def, block) {
             if let Some(value) = self.get(&block.kind, &param, &key) {
                 block
                     .params
-                    .insert(param, ParamValue::Text(value.to_owned()));
+                    .entry(param)
+                    .or_insert_with(|| ParamValue::Text(value.to_owned()));
             }
         }
     }
@@ -382,6 +383,23 @@ local = "ssid"
         store.remember("wifi", "password", "Гости");
         let keys: Vec<&str> = store.keys("wifi", "password").collect();
         assert_eq!(keys, ["Гости", "Дача"]);
+    }
+
+    #[test]
+    fn fill_block_keeps_unsaved_override() {
+        let lib = library();
+        let mut store = LocalValues::default();
+        store.set("wifi", "password", "Дача", "old-secret");
+        let mut p = project();
+        p.logic.blocks[0]
+            .params
+            .insert("password".into(), ParamValue::Text("new-secret".into()));
+
+        let filled = p.with_local(&lib, &store);
+        assert_eq!(
+            filled.logic.blocks[0].params.get("password"),
+            Some(&ParamValue::Text("new-secret".into()))
+        );
     }
 
     #[test]

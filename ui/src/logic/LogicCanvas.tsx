@@ -12,6 +12,7 @@ import {
 } from "react";
 import {
   Background,
+  ControlButton,
   Controls,
   ReactFlow,
   ReactFlowProvider,
@@ -56,6 +57,13 @@ import { groupSimPorts, sameSimPorts } from "@crab/shared/logic/simFormat";
 import { linkedTextInputs } from "@/logic/liveText";
 import { simFrame, useSimFrame } from "@/logic/simStore";
 import { findFocusBlock, STRUCT_DRAG_TYPE, TAG_DRAG_TYPE, UART_DRAG_TYPE, VAR_DRAG_TYPE, type FocusRequest } from "@crab/shared/logic/tags";
+import {
+  DEFAULT_LOGIC_ZOOM,
+  logicZoomFactor,
+  logicZoomLabel,
+  sheetBlocksCenter,
+  type LogicZoomChoice,
+} from "@/logic/defaultZoom";
 
 const nodeTypes = { block: BlockNode };
 /** Links are smooth steps whose width follows the simulation value of their source (SimEdge). */
@@ -96,6 +104,8 @@ export interface LogicCanvasProps {
   onOpenPage?: (page: "web" | "screens", widget?: string) => void;
   /** Active colour mode from the app theme state. */
   dark: boolean;
+  /** Default zoom applied on startup, sheet switch, and the Fit View control. */
+  defaultZoom?: LogicZoomChoice;
 }
 
 /** Index of a block by id, for the view of the current sheet. */
@@ -218,6 +228,7 @@ function CanvasInner({
   onSimSet,
   onOpenPage,
   dark,
+  defaultZoom = DEFAULT_LOGIC_ZOOM,
 }: LogicCanvasProps) {
   const flow = useReactFlow();
   const openPageRef = useRef<(page: "web" | "screens", widget?: string) => void>(() => {});
@@ -253,6 +264,10 @@ function CanvasInner({
   const numbers = useMemo(() => sheetNumbers(view?.sheets ?? [], view?.blocks ?? [], extra), [view, extra]);
   const sheet = numbers.includes(sheetProp) ? sheetProp : (numbers[0] ?? 1);
   const byId = useMemo(() => (view ? blocksById(view) : new Map<string, ViewBlock>()), [view]);
+  const sheetRef = useRef(sheet);
+  sheetRef.current = sheet;
+  const defaultZoomRef = useRef(defaultZoom);
+  defaultZoomRef.current = defaultZoom;
 
   // Loads the logic of the project on start and after every edit.
   useEffect(() => {
@@ -299,7 +314,23 @@ function CanvasInner({
   // Simulation values go onto the nodes' data and the links' look; positions and selection stay.
   // Declared after the rebuild above, so it runs on the rebuilt nodes and links too.
 
-  // Fit the view when the project or the sheet is shown; after a focus request, centre instead.
+  const applyDefaultView = useCallback(
+    (choice?: LogicZoomChoice) => {
+      const picked = choice ?? defaultZoomRef.current;
+      const zoom = logicZoomFactor(picked);
+      const center = sheetBlocksCenter(viewRef.current?.blocks ?? [], sheetRef.current);
+      if (zoom === null) {
+        if (center !== null) void flow.fitView({ padding: 0.15 });
+        else void flow.setViewport({ x: 0, y: 0, zoom: 1 });
+        return;
+      }
+      if (center !== null) void flow.setCenter(center.x, center.y, { zoom });
+      else void flow.setViewport({ x: 0, y: 0, zoom });
+    },
+    [flow],
+  );
+
+  // Apply the default view when the project or sheet is shown; after a focus request, centre instead.
   const fitKey = view ? sheet : null;
   useEffect(() => {
     if (fitKey === null) return;
@@ -308,10 +339,17 @@ function CanvasInner({
       pendingCenter.current = null;
       const target = id ? viewRef.current?.blocks.find((b) => b.id === id) : undefined;
       if (target) centerOn(target);
-      else void flow.fitView({ padding: 0.15 });
+      else applyDefaultView();
     }, 0);
     return () => clearTimeout(t);
-  }, [fitKey, flow, centerOn]);
+  }, [fitKey, centerOn, applyDefaultView]);
+
+  const prevZoomRef = useRef(defaultZoom);
+  useEffect(() => {
+    if (prevZoomRef.current === defaultZoom) return;
+    prevZoomRef.current = defaultZoom;
+    if (viewRef.current) applyDefaultView(defaultZoom);
+  }, [defaultZoom, applyDefaultView]);
 
   // A focus request from the tree: select the block, switch to its sheet and centre on it.
   // Runs once per request; the view and the sheet are read as they are at that moment.
@@ -474,8 +512,6 @@ function CanvasInner({
 
   // A link dragged from a port and held over another sheet's tab opens that sheet, so the link
   // can end on a block there (like a file held over a browser tab).
-  const sheetRef = useRef(sheet);
-  sheetRef.current = sheet;
   const linkDrag = useRef<{ tab: number | null; timer: number | undefined; move: (e: PointerEvent) => void } | null>(
     null,
   );
@@ -850,11 +886,23 @@ function CanvasInner({
                       selectionMode={SelectionMode.Partial}
                       deleteKeyCode="Delete"
                       minZoom={0.2}
+                      defaultViewport={{ x: 0, y: 0, zoom: logicZoomFactor(defaultZoom) ?? 1 }}
                       forceColorMode={dark ? "dark" : "light"}
                       style={{ backgroundColor: "var(--md-surface)" }}
                     >
                       <Background gap={10} size={1} bgColor="var(--md-surface)" color={dark ? "#3f4450" : "#cfd3db"} />
-                      <Controls showInteractive={false} />
+                      <Controls showInteractive={false} showFitView={false}>
+                        <ControlButton
+                          className="react-flow__controls-fitview"
+                          onClick={() => applyDefaultView()}
+                          title={`Сбросить масштаб (${logicZoomLabel(defaultZoom)})`}
+                          aria-label={`Сбросить масштаб (${logicZoomLabel(defaultZoom)})`}
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 30">
+                            <path d="M3.692 4.63c0-.53.4-.938.939-.938h5.215V0H4.708C2.13 0 0 2.054 0 4.63v5.216h3.692V4.631zM27.354 0h-5.2v3.692h5.17c.53 0 .984.4.984.939v5.215H32V4.631A4.624 4.624 0 0027.354 0zm.954 24.83c0 .532-.4.94-.939.94h-5.215v3.768h5.215c2.577 0 4.631-2.13 4.631-4.707v-5.139h-3.692v5.139zm-23.677.94c-.531 0-.939-.4-.939-.94v-5.138H0v5.139c0 2.577 2.13 4.707 4.708 4.707h5.138V25.77H4.631z" />
+                          </svg>
+                        </ControlButton>
+                      </Controls>
                     </ReactFlow>
                     </WireBendContext.Provider>
                   )}

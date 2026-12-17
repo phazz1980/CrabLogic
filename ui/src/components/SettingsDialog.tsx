@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
+import { LOGIC_ZOOM_OPTIONS, parseLogicZoom, type LogicZoomChoice } from "@/logic/defaultZoom";
 import type { ThemeControls } from "@/theme/useTheme";
 
 function errorText(e: unknown): string {
@@ -32,6 +33,8 @@ export type SettingsTab = "editor" | "board" | "project";
 
 export interface SettingsDialogProps {
   theme: ThemeControls;
+  logicZoom: LogicZoomChoice;
+  onLogicZoomChange: (zoom: LogicZoomChoice) => void;
   hasProject: boolean;
   initialTab?: SettingsTab;
   onClose: () => void;
@@ -43,6 +46,8 @@ export interface SettingsDialogProps {
 /** Editor, board, and project settings dialog (egui settings ported to Tauri). */
 export function SettingsDialog({
   theme,
+  logicZoom,
+  onLogicZoomChange,
   hasProject,
   initialTab = "editor",
   onClose,
@@ -275,6 +280,24 @@ export function SettingsDialog({
                     );
                   })}
                 </div>
+
+                <label
+                  className="mt-1 flex flex-col gap-1 text-sm"
+                  title="Масштаб холста схемы при запуске, переключении листа и по кнопке Fit View"
+                >
+                  <span className="text-muted-foreground">Масштаб поля логики по умолчанию</span>
+                  <select
+                    value={String(logicZoom)}
+                    onChange={(e) => onLogicZoomChange(parseLogicZoom(e.target.value))}
+                    className={FIELD_CLASS}
+                  >
+                    {LOGIC_ZOOM_OPTIONS.map((opt) => (
+                      <option key={String(opt.value)} value={String(opt.value)}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
 
               <Separator />

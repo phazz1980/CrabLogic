@@ -411,6 +411,29 @@ pub fn block_info(p: &Project, lib: &Library, id: &str) -> Result<BlockInfo, Str
     let lb = lib
         .resolve(&p.logic, block)
         .ok_or_else(|| format!("нет описания типа «{}»", block.kind))?;
+    let local = lb
+        .def
+        .params
+        .iter()
+        .any(|param| param.local.is_some())
+        .then(|| crab_core::LocalValues::open_default().ok())
+        .flatten();
+    block_info_with_local(p, lib, id, local.as_ref())
+}
+
+fn block_info_with_local(
+    p: &Project,
+    lib: &Library,
+    id: &str,
+    local: Option<&crab_core::LocalValues>,
+) -> Result<BlockInfo, String> {
+    let block = p
+        .logic
+        .block(id)
+        .ok_or_else(|| format!("нет блока «{id}»"))?;
+    let lb = lib
+        .resolve(&p.logic, block)
+        .ok_or_else(|| format!("нет описания типа «{}»", block.kind))?;
     let def = &lb.def;
     let layout = BoardLayout::of_board(&p.config.board, lib.boards());
     let others: Vec<PinUse> = if layout.is_some() {
@@ -428,19 +451,35 @@ pub fn block_info(p: &Project, lib: &Library, id: &str) -> Result<BlockInfo, Str
     let params = def
         .active_params(&block.params)
         .filter(|param| !on_sheet || param.name == "can_write")
-        .map(|param| ParamInfo {
-            pins: layout
-                .as_ref()
-                .filter(|_| param.kind == ParamKind::Pin && block.expander.is_none())
-                .map(|layout| pin_choices(p, block, def, param, layout, &others)),
-            name: param.name.clone(),
-            label: param.title().to_owned(),
-            kind: param.kind,
-            value: block
+        .map(|param| {
+            let value = block
                 .params
                 .get(&param.name)
-                .or(param.default.as_ref())
-                .map(to_json),
+                .map(to_json)
+                .or_else(|| {
+                    let (key_param, store) = (param.local.as_deref()?, local?);
+                    let key = match block
+                        .params
+                        .get(key_param)
+                        .or_else(|| def.param(key_param).and_then(|k| k.default.as_ref()))
+                    {
+                        Some(ParamValue::Text(s)) => s.as_str(),
+                        _ => "",
+                    };
+                    store
+                        .get(&block.kind, &param.name, key)
+                        .map(|v| Value::String(v.to_owned()))
+                })
+                .or_else(|| param.default.as_ref().map(to_json));
+            ParamInfo {
+                pins: layout
+                    .as_ref()
+                    .filter(|_| param.kind == ParamKind::Pin && block.expander.is_none())
+                    .map(|layout| pin_choices(p, block, def, param, layout, &others)),
+                name: param.name.clone(),
+                label: param.title().to_owned(),
+                kind: param.kind,
+                value,
             default: param.default.as_ref().map(to_json),
             min: param.min,
             max: param.max,
@@ -452,7 +491,7 @@ pub fn block_info(p: &Project, lib: &Library, id: &str) -> Result<BlockInfo, Str
                 .iter()
                 .find(|p| p.local.as_deref() == Some(param.name.as_str()))
                 .map(|p| p.name.clone()),
-        })
+        }})
         .collect();
     Ok(BlockInfo {
         id: block.id.clone(),
@@ -993,6 +1032,74 @@ mod tests {
         assert!(!time.as_input);
         let docs = info.docs.expect("the on-delay timer has docs.md");
         assert!(!docs.trim().is_empty());
+    }
+
+    #[test]
+    fn block_info_reads_local_wifi_password_when_stripped_from_project() {
+        let lib = Library::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library"))
+            .unwrap()
+            .0;
+        let mut project = pump_project();
+        let mut block = crab_core::Block {
+            id: "wifi1".into(),
+            kind: "wifi".into(),
+            ..Default::default()
+        };
+        block
+            .params
+            .insert("ssid".into(), ParamValue::Text("Home".into()));
+        block
+            .params
+            .insert("password".into(), ParamValue::Text("secret123".into()));
+        project.logic.blocks.push(block);
+
+        let mut store = crab_core::LocalValues::default();
+        assert!(project.take_local(&lib, &mut store));
+        assert!(
+            !project
+                .logic
+                .block("wifi1")
+                .unwrap()
+                .params
+                .contains_key("password")
+        );
+
+        let pass_value = |p: &Project| {
+            block_info_with_local(p, &lib, "wifi1", Some(&store))
+                .unwrap()
+                .params
+                .into_iter()
+                .find(|param| param.name == "password")
+                .unwrap()
+                .value
+        };
+
+        assert_eq!(
+            pass_value(&project),
+            Some(Value::String("secret123".to_owned()))
+        );
+
+        let wifi_idx = project
+            .logic
+            .blocks
+            .iter()
+            .position(|b| b.id == "wifi1")
+            .unwrap();
+        project.logic.blocks[wifi_idx]
+            .params
+            .insert("ssid".into(), ParamValue::Text("Unknown".into()));
+        assert_eq!(pass_value(&project), Some(Value::String(String::new())));
+
+        project.logic.blocks[wifi_idx]
+            .params
+            .insert("ssid".into(), ParamValue::Text("Home".into()));
+        project.logic.blocks[wifi_idx]
+            .params
+            .insert("password".into(), ParamValue::Text("newpass".into()));
+        assert_eq!(
+            pass_value(&project),
+            Some(Value::String("newpass".to_owned()))
+        );
     }
 
     #[test]

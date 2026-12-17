@@ -707,7 +707,6 @@ export function AppBar({
           </Button>
         </Tooltip>
       )}
-      <DebugMuted active={debugOn}>
       {debugOn && (
         <Tooltip content="Значения: входы и переменные, смотреть, записывать и форсировать">
           <Button
@@ -744,6 +743,7 @@ export function AppBar({
         </Tooltip>
       )}
 
+      <DebugMuted active={debugOn}>
       <div className="ml-3 flex min-w-0 flex-1 items-center justify-end gap-2">
         <span className="truncate text-sm font-medium text-muted-foreground" title={name}>
           {name}
