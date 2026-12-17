@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ModbusFolder, UartFolder, ZigbeeFolder } from "./BusesTree";
-import { CollapseGroupsContext } from "./collapseGroups";
+import { createSidebarSections, SidebarSectionScope } from "./collapseGroups";
 import { SubGroup } from "./treeParts";
 
 describe("project groups", () => {
@@ -32,9 +32,38 @@ describe("project groups", () => {
   it("starts groups closed in the project panel even if they usually open by default", () => {
     const group = <SubGroup title="Network" defaultOpen><span>Network contents</span></SubGroup>;
     expect(renderToStaticMarkup(group)).toContain("Network contents");
-    const rendered = renderToStaticMarkup(<CollapseGroupsContext.Provider value={0}>{group}</CollapseGroupsContext.Provider>);
+    const rendered = renderToStaticMarkup(<SidebarSectionScope store={createSidebarSections()} side="left" mode="logic">{group}</SidebarSectionScope>);
     expect(rendered).toContain('aria-expanded="false"');
     expect(rendered).not.toContain("Network contents");
+  });
+
+  it("keeps defaults, separates modes and clears only the left sidebar", () => {
+    const sections = createSidebarSections();
+    const changed = vi.fn();
+    const unsubscribe = sections.subscribe(changed);
+
+    sections.toggle("left/logic/tags/", false);
+    sections.toggle("left/logic/tags/outputs/", false);
+    sections.toggle("left/screens/displays/", false);
+    sections.toggle("right/web/widgets/", true);
+    const group = <SubGroup title="widgets"><span>Contents</span></SubGroup>;
+    const render = (store = sections) => renderToStaticMarkup(
+      <SidebarSectionScope store={store} side="right" mode="web">{group}</SidebarSectionScope>,
+    );
+    expect(render()).toContain('aria-expanded="false"');
+    expect(render(createSidebarSections())).toContain('aria-expanded="true"');
+    expect(sections.read("right/screens/widgets/")).toBeUndefined();
+
+    sections.collapseLeft();
+    expect(sections.read("left/logic/tags/")).toBeUndefined();
+    expect(sections.read("left/logic/tags/outputs/")).toBeUndefined();
+    expect(sections.read("left/screens/displays/")).toBeUndefined();
+    expect(sections.read("right/web/widgets/")).toBe(false);
+    expect(changed).toHaveBeenCalledTimes(5);
+    unsubscribe();
+    sections.toggle("right/web/widgets/", true);
+    expect(sections.read("right/web/widgets/")).toBeUndefined();
+    expect(changed).toHaveBeenCalledTimes(5);
   });
 
   it("shows the managed Zigbee connection directly below the switch on C6", () => {

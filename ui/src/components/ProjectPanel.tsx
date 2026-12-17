@@ -25,7 +25,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Empty, SubGroup, TreeRow, typeClass } from "@/components/treeParts";
 import { NetworkTree } from "@/components/NetworkTree";
-import { CollapseGroupsContext, useFoldedGroup } from "./collapseGroups";
+import { SidebarSectionScope, useFoldedGroup, type SidebarSections } from "./collapseGroups";
 import {
   DisplaysFolder,
   I2cFolder,
@@ -84,7 +84,7 @@ function Group({
   onAdd: (x: number, y: number) => void;
   children: ReactNode;
 }) {
-  const { open, toggle } = useFoldedGroup(true);
+  const { open, toggle } = useFoldedGroup(true, title);
   return (
     <Card className="shadow-none">
       <CardHeader className="flex-row items-center gap-1 px-2.5 py-1">
@@ -197,6 +197,7 @@ interface MenuState {
 }
 
 export interface ProjectPanelProps {
+  sections: SidebarSections;
   tree: Tree | null;
   mode: Mode;
   error: string | null;
@@ -227,6 +228,7 @@ export interface ProjectPanelProps {
 
 /** Left panel: in the panel view the palette and the device list, in the logic view the tree. */
 export function ProjectPanel({
+  sections,
   tree,
   mode,
   error,
@@ -244,7 +246,6 @@ export function ProjectPanel({
   pinned,
   onPinnedChange,
 }: ProjectPanelProps) {
-  const [collapseEpoch, setCollapseEpoch] = useState(0);
   const [library, setLibrary] = useState<LibraryItem[]>([]);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [dialog, setDialog] = useState<{
@@ -774,7 +775,7 @@ export function ProjectPanel({
             data-debug-panel-nav
             aria-label="Свернуть всё меню"
             title="Свернуть всё меню"
-            onClick={() => setCollapseEpoch((epoch) => epoch + 1)}
+            onClick={sections.collapseLeft}
             className="inline-flex size-6 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ListCollapse className="size-3.5" />
@@ -819,7 +820,7 @@ export function ProjectPanel({
         </>
       )}
 
-      <CollapseGroupsContext.Provider value={collapseEpoch}>
+      <SidebarSectionScope store={sections} side="left" mode={mode}>
         <ScrollArea className="min-h-0 flex-1 space-y-1.5 p-2">
           {error && (
             <div role="alert" className="mb-1.5 text-xs text-destructive">
@@ -918,7 +919,7 @@ export function ProjectPanel({
             </>
           )}
         </ScrollArea>
-      </CollapseGroupsContext.Provider>
+      </SidebarSectionScope>
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
 

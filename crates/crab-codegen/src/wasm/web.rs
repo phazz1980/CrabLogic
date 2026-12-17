@@ -136,7 +136,7 @@ impl Emitter<'_, '_> {
                 w.unit = unit;
                 w.lo = self.web_num(inst, "min");
                 w.hi = self.web_num(inst, "max");
-                w.dec = 1;
+                w.dec = self.web_num(inst, "decimals").clamp(0.0, 9.0) as u8;
             }
             "web_tank" => {
                 w.kind = "tank";
@@ -176,7 +176,7 @@ impl Emitter<'_, '_> {
                 w.dec = if self.web_num(inst, "integer") != 0.0 {
                     0
                 } else {
-                    3
+                    self.web_num(inst, "decimals").clamp(0.0, 9.0) as u8
                 };
             }
             "web_net" => {

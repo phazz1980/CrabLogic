@@ -250,11 +250,13 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
         text_debug_unavailable: live.connected
             && live.text_watch == Some(false)
             && !live.texts.is_empty(),
-        diag: live
-            .stats
-            .as_ref()
-            .filter(|_| live.connected && live.schema_matches == Some(true))
-            .map(crate::diag::diag_of),
+        diag: crate::diag::report(
+            live.stats
+                .as_ref()
+                .filter(|_| live.connected && live.schema_matches == Some(true)),
+            live.uptime_ms
+                .filter(|_| live.connected && !live.needs_password),
+        ),
         values: Vec::new(),
         texts: Vec::new(),
         forced: live.forced.iter().flatten().count() as u32,

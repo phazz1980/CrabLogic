@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const COLOR_PARAMS = ["color", "back", "bg"];
 let types = {}, schema = null, selected = null;
 let dragging = false;   // a pointer or HTML drag is in progress: the background refresh must not redraw
-let epoch = 0, lastSchema = "", pointerDown = false;
+let epoch = 0, schemaRead = 0, explicitReads = 0, lastSchema = "", pointerDown = false;
 document.addEventListener("pointerdown", () => { pointerDown = true; }, true);
 document.addEventListener("pointerup", () => { pointerDown = false; }, true);
 document.addEventListener("pointercancel", () => { pointerDown = false; }, true);
@@ -52,14 +52,24 @@ async function act(fn) {
   await reload();
 }
 async function reload() {
-  await freshSchema();
+  if (!await freshSchema()) return false;
   render();
+  return true;
 }
-// the schema as the server has it now (ids and orders are chosen from it, not from a stale copy)
+// The latest schema issued by this document wins, not the last asynchronous response.
 async function freshSchema() {
   epoch++;
-  schema = await api("get_schema");
-  lastSchema = JSON.stringify(schema);
+  const reading = ++schemaRead;
+  explicitReads++;
+  try {
+    const next = await api("get_schema");
+    if (reading !== schemaRead) return false;
+    schema = next;
+    lastSchema = JSON.stringify(schema);
+    return true;
+  } finally {
+    explicitReads--;
+  }
 }
 
 const blocksOf = () => (schema && schema.logic.block) || [];
@@ -350,16 +360,20 @@ function set(b, name, value) {
 
 // The editor may change blocks too: pick up its changes. Never while the user drags or edits a field.
 function startPolling() {
+  let polling = false;
   setInterval(async () => {
     // not while a field of the side panel or of a properties window is being edited
-    if (document.hidden || dragging || pointerDown || document.activeElement?.closest?.("#side, .dlg")) return;
+    if (polling || explicitReads || document.hidden || dragging || pointerDown || document.activeElement?.closest?.("#side, .dlg")) return;
+    polling = true;
     try {
       const seen = epoch;
+      const reading = ++schemaRead;
       const next = await api("get_schema");
-      if (seen !== epoch || dragging || pointerDown) return;   // an edit happened meanwhile: this copy is stale
+      if (reading !== schemaRead || seen !== epoch || dragging || pointerDown) return;
       const text = JSON.stringify(next);
       if (text !== lastSchema) { lastSchema = text; schema = next; render(); }
     } catch (e) { /* the server may be busy; try again */ }
+    finally { polling = false; }
   }, 2000);
   // keeps the server alive while the page is open
   const ping = () => fetch("/ping").then(() => setLink(true), () => setLink(false));

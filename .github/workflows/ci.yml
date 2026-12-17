@@ -33,6 +33,12 @@ jobs:
       - name: Device page WebSocket lifecycle
         run: node scripts/test-device-page-ws.cjs
 
+      - name: Embedded dashboard widget and readiness regressions
+        run: |
+          node scripts/test-web-widget-roundtrip.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/test-web-frame-readiness.cjs
+
       - name: Master host tests
         run: cargo test --manifest-path firmware/master-rs/Cargo.toml
 

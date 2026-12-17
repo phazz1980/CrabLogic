@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "rea
 import { SettingsIcon } from "@/components/SettingsIcon";
 import * as api from "@crab/shared/api";
 import type { BlockInfo, I2cTree, ParamInfo, VariableInfo } from "@crab/shared/api";
-import { VARIABLE_TYPES } from "@crab/shared/logic/tags";
+import { isSelectableVariableType, variableTypeChoices } from "@crab/shared/logic/tags";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { I2cDialog } from "@/components/I2cDialog";
@@ -573,8 +573,8 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
                 value={variable.ty}
                 onChange={(e) => void setVarType(e.target.value)}
               >
-                {VARIABLE_TYPES.map((v) => (
-                  <option key={v} value={v}>
+                {variableTypeChoices(variable.ty).map((v) => (
+                  <option key={v} value={v} disabled={!isSelectableVariableType(v)}>
                     {v}
                   </option>
                 ))}

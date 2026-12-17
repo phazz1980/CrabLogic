@@ -109,6 +109,7 @@ function Roles({ groups, actions }: { groups: RoleGroup[]; actions: BusActions }
       {groups.map((g) => (
         <SubGroup
           key={g.kind}
+          sectionId={g.kind}
           title={g.caption.replace(/^\+ /, "")}
           count={g.blocks.length}
           addTitle={g.can_add ? `${g.caption}${g.hint ? ` — ${g.hint}` : ""}` : undefined}
@@ -123,6 +124,7 @@ function Roles({ groups, actions }: { groups: RoleGroup[]; actions: BusActions }
                 <div className="pl-3">
                   {b.devices !== null ? (
                     <SubGroup
+                      sectionId={"slaves:" + b.row.id}
                       title="Slave"
                       count={b.devices.length}
                       addTitle={
@@ -177,6 +179,7 @@ function TagGroup({ owner, tags, actions }: { owner: string; tags: TagItem[]; ac
   return (
     <SubGroup
       title="Теги"
+      sectionId={"tags:" + owner}
       count={tags.length}
       addTitle="Добавить тег: регистр или бит. Адрес — следующий свободный в таблице Holding"
       onAdd={() => bus({ action: "add_tag", owner })}
@@ -359,6 +362,7 @@ export function DisplaysFolder({
       {groups.map((g) => (
         <SubGroup
           key={g.kind}
+          sectionId={g.kind}
           title={g.caption.replace(/^\+ /, "")}
           count={g.displays.length}
           addTitle={`Добавить дисплей ${g.caption.replace(/^\+ /, "")}`}

@@ -159,7 +159,7 @@ textarea {
 }
 
 /* Keep the panels readable and their scroll areas usable in debug mode. */
-[data-debug-read-panel] > * {
+[data-debug-read-panel]:not([data-debug-read-panel="undimmed"]) > * {
   opacity: 0.78;
 }
 [data-debug-read-panel] [data-debug-disabled] {

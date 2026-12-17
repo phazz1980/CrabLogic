@@ -4,7 +4,7 @@ import type { VariableInfo } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { isVariableName, VARIABLE_TYPES } from "@crab/shared/logic/tags";
+import { DEFAULT_VARIABLE_TYPE, isSelectableVariableType, isVariableName, VARIABLE_TYPES, variableTypeChoices } from "@crab/shared/logic/tags";
 
 function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
@@ -49,7 +49,7 @@ export interface VariableDialogProps {
 /** Dialog to create or edit a variable: name, type, initial value, description, retain. */
 export function VariableDialog({ variable, onClose, onSaved }: VariableDialogProps) {
   const [name, setName] = useState(variable?.name ?? "");
-  const [ty, setTy] = useState(variable?.ty ?? "int");
+  const [ty, setTy] = useState(variable?.ty ?? DEFAULT_VARIABLE_TYPE);
   const [init, setInit] = useState(
     variable?.init === null || variable?.init === undefined ? "" : String(variable.init),
   );
@@ -131,8 +131,8 @@ export function VariableDialog({ variable, onClose, onSaved }: VariableDialogPro
                 onChange={(e) => setTy(e.target.value)}
                 className={FIELD_CLASS}
               >
-                {VARIABLE_TYPES.map((t) => (
-                  <option key={t} value={t}>
+                {variableTypeChoices(variable?.ty).map((t) => (
+                  <option key={t} value={t} disabled={!isSelectableVariableType(t)}>
                     {t}
                   </option>
                 ))}

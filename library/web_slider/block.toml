@@ -78,6 +78,13 @@ default = ""
 description = "Единица измерения рядом со значением"
 
 [[param]]
+name = "decimals"
+type = "int"
+label = "Точность"
+default = 3
+description = "Цифры после запятой"
+
+[[param]]
 name = "col"
 show = "hidden"
 type = "int"

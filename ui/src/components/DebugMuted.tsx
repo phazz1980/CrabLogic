@@ -3,7 +3,7 @@ import { useEffect, useRef, type ReactNode, type SyntheticEvent } from "react";
 const PANEL_CONTROL = 'button, a[href], input, select, textarea, [role="button"], [role="checkbox"], [contenteditable="true"]';
 const PANEL_NAV = '[data-debug-panel-nav], [role="tab"], summary';
 
-export function DebugReadPanel({ active, children }: { active: boolean; children: ReactNode }) {
+export function DebugReadPanel({ active, dim = true, children }: { active: boolean; dim?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = ref.current;
@@ -50,7 +50,7 @@ export function DebugReadPanel({ active, children }: { active: boolean; children
     <div
       ref={ref}
       className="contents"
-      data-debug-read-panel={active ? "" : undefined}
+      data-debug-read-panel={active ? (dim ? "" : "undimmed") : undefined}
       onClickCapture={suppress}
       onDoubleClickCapture={suppress}
       onContextMenuCapture={suppress}

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import * as api from "@crab/shared/api";
 import type { LibItem, LibraryView, UserBlock, UserFolder, UserLibEdit } from "@crab/shared/api";
+import { useFoldedGroup } from "@/components/collapseGroups";
 import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -37,8 +38,6 @@ function errorText(e: unknown): string {
   return String(e);
 }
 
-/** Groups opened during this run; every group starts folded, as in egui. */
-let openGroups = new Set<string>();
 type LibraryTab = "builtin" | "user";
 let shownTab: LibraryTab = "builtin";
 
@@ -138,16 +137,16 @@ function ToolButton({
 function GroupCard({
   title,
   count,
-  open,
-  onToggle,
+  searching,
   children,
 }: {
   title: string;
   count: number;
-  open: boolean;
-  onToggle: () => void;
+  searching: boolean;
   children: ReactNode;
 }) {
+  const { open: stored, toggle } = useFoldedGroup(false, "builtin:" + title);
+  const open = stored || searching;
   return (
     <Card className="shadow-none">
       <CardHeader className="p-0">
@@ -155,7 +154,7 @@ function GroupCard({
           type="button"
           data-debug-panel-nav
           aria-expanded={open}
-          onClick={onToggle}
+          onClick={toggle}
           className="flex w-full items-center gap-1 rounded-md px-2.5 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {open ? (
@@ -250,14 +249,8 @@ function FolderNode({
   onBlockMenu: (block: UserBlock, x: number, y: number) => void;
   top: boolean;
 }) {
-  const [open, setOpen] = useState(openGroups.has(`user:${folder.path}`));
+  const { open, toggle } = useFoldedGroup(false, "user:" + folder.path);
   const isSel = selected?.kind === "folder" && selected.path === folder.path;
-  const toggle = () => {
-    const key = `user:${folder.path}`;
-    if (open) openGroups.delete(key);
-    else openGroups.add(key);
-    setOpen(!open);
-  };
   const header = (
     <button
       type="button"
@@ -338,7 +331,6 @@ export function LibraryPanel({ onAdd }: { onAdd?: (type: string) => void }) {
   const [view, setView] = useState<LibraryView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [opened, setOpened] = useState<Set<string>>(openGroups);
   const [tab, setTab] = useState<LibraryTab>(shownTab);
   const [selected, setSelected] = useState<Selected>(null);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
@@ -363,16 +355,6 @@ export function LibraryPanel({ onAdd }: { onAdd?: (type: string) => void }) {
     const next: LibraryTab = value === "user" ? "user" : "builtin";
     shownTab = next;
     setTab(next);
-  };
-
-  const toggle = (name: string) => {
-    setOpened((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      openGroups = next;
-      return next;
-    });
   };
 
   const edit = async (change: UserLibEdit) => {
@@ -526,8 +508,7 @@ export function LibraryPanel({ onAdd }: { onAdd?: (type: string) => void }) {
                 title={group.group}
                 count={group.items.length}
                 // A search shows every match, so folded groups open while it is typed.
-                open={searching || opened.has(group.group)}
-                onToggle={() => toggle(group.group)}
+                searching={searching}
               >
                 {group.items.map((item: LibItem) => (
                   <BlockRow

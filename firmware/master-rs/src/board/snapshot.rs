@@ -181,7 +181,12 @@ pub fn answer_list() {
             sys::esp_get_minimum_free_heap_size(),
         )
     };
-    println!("free={} largest={largest} min={min}", free_heap());
+    // Board clock, independent of project load and of the 32-bit module clock.
+    println!(
+        "free={} largest={largest} min={min} uptime_ms={}",
+        free_heap(),
+        devices::uptime_ms(),
+    );
     for (name, caps) in [
         ("internal", sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT),
         ("default", sys::MALLOC_CAP_DEFAULT),

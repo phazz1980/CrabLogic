@@ -1,0 +1,17 @@
+## Windows Tauri release from a clean checkout
+
+1. Check out the release commit and run `git submodule update --init --recursive`. Do not edit the dashboard submodule. The desktop editor owns two tracked files in `crates/crab-web/src/dashboard_overlay`.
+2. Install Rust stable, the ESP Rust toolchain and ESP-IDF 5.3.3, and the pinned WAMR/wamrc as documented in `firmware/master-rs/README.md`. Install Node 22+ and run `npm ci`, then `npm run build -w ui`.
+3. In PowerShell, set `$env:CRAB_RELEASE='1'`. Build `cargo build --locked --release --workspace`, then `cargo build --locked --release -p crab-tauri --bin crablogic-tauri --features custom-protocol`. Pass the release output folder as `BinRoot`.
+4. From `firmware/master-rs`, build each target with `cargo +esp build --locked --release --target <target>`. Use the same source commit for all targets. Copy each resulting app ELF, without running a flash command, to `<MasterRoot>/<chip>/crab-master-rs.elf`.
+
+| chip | target |
+| --- | --- |
+| esp32 | xtensa-esp32-espidf |
+| esp32s3 | xtensa-esp32s3-espidf |
+| esp32c3 | riscv32imc-esp-espidf |
+| esp32c6 | riscv32imac-esp-espidf |
+
+5. Run `scripts/package-tauri-release.ps1 -BinRoot <release binaries> -MasterRoot <fresh ELFs> -ToolsRoot <pinned tools> -OutputDirectory <new output>`. ToolsRoot must contain `wamrc-2.4.5/wamrc.exe` and `wamrc-esp-2.4.5/wamrc.exe`. The script creates the flat Tauri ZIP and verifies each archived file against the staging directory. It does not publish or flash anything.
+
+Before publishing, confirm the release stamp is only the version, the freshly built master version and partition table match each chip, and the generated checksums match the upload.

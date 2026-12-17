@@ -161,6 +161,103 @@ mod tests {
     }
 
     #[test]
+    fn web_widget_batch_roundtrips_into_logic_and_designer() {
+        use crab_core::SignalType::{Bool, Float, Int, String as Text};
+        use crab_core::widget_blocks::WEB_WIDGETS;
+        use crab_core::SignalType;
+
+        type Ports = &'static [(&'static str, SignalType)];
+        let types: [(&str, Ports, Ports); 18] = [
+            ("web_value", &[("in", Float)], &[]),
+            ("web_label", &[], &[]),
+            ("web_led", &[("in", Bool)], &[]),
+            ("web_gauge", &[("in", Float)], &[]),
+            ("web_tank", &[("in", Float)], &[]),
+            ("web_chart", &[("in", Float)], &[]),
+            ("web_button", &[("in", Bool)], &[("out", Bool)]),
+            ("web_switch", &[("in", Bool)], &[("out", Bool)]),
+            ("web_slider", &[("in", Float)], &[("out", Float)]),
+            ("web_input", &[("in", Float)], &[("out", Float)]),
+            ("web_text_input", &[("write", Bool), ("in", Text)], &[("out", Text)]),
+            ("web_text", &[("in", Text)], &[]),
+            ("web_logger", &[("in", Text)], &[]),
+            ("web_icon", &[("in", Bool)], &[]),
+            ("web_image", &[], &[]),
+            ("web_shape", &[], &[]),
+            ("web_clock", &[], &[]),
+            (
+                "web_net",
+                &[],
+                &[
+                    ("ssid", Text), ("password", Text), ("dhcp", Bool), ("ip", Text),
+                    ("gateway", Text), ("subnet", Text), ("mode", Int), ("changed", Bool),
+                ],
+            ),
+        ];
+        assert_eq!(types.map(|(kind, _, _)| kind), WEB_WIDGETS);
+
+        let state = pump_state();
+        let post = |url: &str, args: &Value| {
+            let reply = route(&state, "POST", url, "application/json", args.to_string().as_bytes());
+            let answer = json_of(&reply);
+            assert_eq!(answer["ok"], true, "{url}: {answer}");
+            (reply.changed, answer["result"].clone())
+        };
+
+        let mut dashboard_widgets = Vec::new();
+        let mut commands = Vec::new();
+        for (i, (kind, _, _)) in types.iter().enumerate() {
+            let id = format!("test_web_{i}");
+            let params = if matches!(*kind, "web_slider" | "web_input" | "web_gauge") {
+                json!({"row": 1, "decimals": 2})
+            } else {
+                json!({"row": 1})
+            };
+            commands.push(json!({"name":"add_block","args":{"type":kind,"id":id,"params":params}}));
+            dashboard_widgets.push(json!({"id":id, "type":kind, "placed":true}));
+        }
+        commands.push(json!({"name":"set_dashboard","args":{"dashboard":{"widgets":dashboard_widgets}}}));
+        assert!(post("/api/batch", &json!({"commands":commands})).0);
+
+        for (i, (kind, expected_in, expected_out)) in types.iter().enumerate() {
+            let id = format!("test_web_{i}");
+            {
+                let app = state.lock().unwrap();
+                let choices = app.widget_choices(false).unwrap();
+                assert!(choices.iter().any(|w| w.id == id && !w.placed), "{kind}");
+                assert!(!app.logic_view().unwrap().blocks.iter().any(|b| b.id == id), "{kind}");
+            }
+            // Decorations remain available in the web designer but need no logic input/output.
+            if expected_in.is_empty() && expected_out.is_empty() {
+                let app = state.lock().unwrap();
+                let def = &app.library_data().get(kind).unwrap().def;
+                assert!(def.inputs.is_empty() && def.outputs.is_empty(), "{kind}");
+                continue;
+            }
+            let (_, result) = post("/api/place_on_sheet", &json!({"id":id,"sheet":1,"x":20,"y":20}));
+            let view = state.lock().unwrap().logic_view().unwrap();
+            let block = view.blocks.iter().find(|b| result["id"] == b.id).unwrap();
+            let inputs: Vec<_> = block.inputs.iter().map(|p| (p.name.as_str(), p.ty)).collect();
+            let outputs: Vec<_> = block.outputs.iter().map(|p| (p.name.as_str(), p.ty)).collect();
+            assert_eq!(inputs.as_slice(), *expected_in, "{kind} inputs");
+            assert_eq!(outputs.as_slice(), *expected_out, "{kind} outputs");
+        }
+
+        let (changed, designer) = post("/api/get_schema", &json!({}));
+        assert!(!changed);
+        assert_eq!(designer["dashboard"]["widgets"], json!(dashboard_widgets));
+        let blocks = designer["logic"]["block"].as_array().unwrap();
+        for (i, (kind, _, _)) in types.iter().enumerate() {
+            let id = format!("test_web_{i}");
+            let b = blocks.iter().find(|b| b["id"] == id).unwrap();
+            assert_eq!(b["type"], *kind);
+            if matches!(*kind, "web_slider" | "web_input" | "web_gauge") {
+                assert_eq!(b["decimals"], 2);
+            }
+        }
+    }
+
+    #[test]
     fn unknown_paths_and_methods_are_404() {
         let state = pump_state();
         assert_eq!(route(&state, "GET", "/nope", "", b"").status, 404);

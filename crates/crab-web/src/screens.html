@@ -908,10 +908,17 @@ window.addEventListener("message", (ev) => {
   try {
     await loadTypes(["disp_", "menu"], (t) => DISP_KINDS.includes(t.type) || t.type === "menu_item" || t.type === "menu");
     await reload();
+    const frameDocument = new URLSearchParams(location.search).get("frameDocument");
+    if (frameDocument) toEditor({ type: "crab-view-ready", frameDocument });
     say("Готово. Изменения сохраняются в проект сразу; прошивку соберите в редакторе схемы или командой crablogic build.");
-  } catch (e) { say(e.message, true); }
+  } catch (e) {
+    say(e.message, true);
+    const frameDocument = new URLSearchParams(location.search).get("frameDocument");
+    if (frameDocument) toEditor({ type: "crab-view-error", frameDocument, error: e.message });
+  } finally {
+    startPolling();
+  }
 })();
-startPolling();
 </script>
 </body>
 </html>

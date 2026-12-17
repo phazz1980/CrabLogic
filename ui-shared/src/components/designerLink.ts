@@ -121,6 +121,34 @@ export function sendToDesigner(message: Record<string, unknown>): void {
   target?.()?.postMessage({ type: "crab-designer", ...message }, "*");
 }
 
+let saveId = 0;
+
+/** Flush web edits and wait for the project backend before unmounting its frame. */
+export function flushWebDesigner(): Promise<void> {
+  const frame = target?.();
+  if (!frame) return Promise.resolve();
+  const id = ++saveId;
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener("message", receive);
+    };
+    const receive = (event: MessageEvent) => {
+      const msg = event.data;
+      if (event.source !== frame || msg?.type !== "crab-web-saved" || msg.id !== id) return;
+      cleanup();
+      if (msg.ok === true) resolve();
+      else reject(new Error(typeof msg.error === "string" ? msg.error : "Веб-виджеты не сохранены."));
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("Конструктор не подтвердил сохранение веб-виджетов."));
+    }, 8000);
+    window.addEventListener("message", receive);
+    frame.postMessage({ type: "crab-designer", flushSave: id }, "*");
+  });
+}
+
 /** Sends a universal `cl` protocol message to the embedded constructor, if it is shown. */
 export function sendClMessage(message: Record<string, unknown>): void {
   target?.()?.postMessage(message, "*");

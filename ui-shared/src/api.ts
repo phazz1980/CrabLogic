@@ -1679,6 +1679,8 @@ export interface DiagRow {
 
 /** The cycle and memory figures of the board, ready to draw (`crab-tauri/src/diag.rs`). */
 export interface DiagInfo {
+  /** Time since board boot, already formatted by the host; absent on older firmware. */
+  uptime?: string | null;
   rows: DiagRow[];
   sheets: { sheet: number; last: string; max: string }[];
   modules: { name: string; mem: string; code: string; wasm: string; mode: string | null }[];

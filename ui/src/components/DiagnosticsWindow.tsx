@@ -24,15 +24,27 @@ export function DiagnosticsWindow({ diag, onClose, onError }: DiagnosticsWindowP
     >
       <div className="flex items-center justify-between border-b px-3 py-1.5">
         <span className="text-xs font-medium">Диагностика</span>
-        <Button variant="ghost" size="icon" className="size-5" aria-label="Закрыть" onClick={onClose}>
+        <Button variant="ghost" size="icon" className="size-5" data-debug-panel-nav aria-label="Закрыть" onClick={onClose}>
           <X className="size-3.5" />
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto p-2">
+        <table className="w-full">
+          <tbody>
+            <tr title={diag?.uptime
+              ? "Время с последнего запуска микроконтроллера, не с подключения отладки"
+              : "Плата ещё не сообщила время работы. Старые мастер-прошивки не передают его по кабелю."}>
+              <td className={TD}>Время работы платы</td>
+              <td className={cn(TD, "text-right font-mono")}>{diag?.uptime ?? "—"}</td>
+            </tr>
+          </tbody>
+        </table>
         {!diag ? (
           <p className="px-2 py-0.5 text-xs text-muted-foreground">
             Нет данных: плата не на связи или прошивка без диагностики
           </p>
+        ) : diag.rows.length === 0 && diag.sheets.length === 0 && diag.modules.length === 0 && diag.stacks.length === 0 ? (
+          <p className="px-2 py-0.5 text-xs text-muted-foreground">Пока нет данных о цикле и памяти.</p>
         ) : (
           <>
             <table className="w-full">

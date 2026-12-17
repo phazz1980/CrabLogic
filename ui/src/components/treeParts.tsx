@@ -1,7 +1,7 @@
 import { type DragEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useFoldedGroup } from "./collapseGroups";
+import { NestedSidebarSections, useFoldedGroup } from "./collapseGroups";
 
 // Rows and groups of the left panel tree, by the rules of CLAUDE.md («Оформление левой панели»,
 // «Размеры боковых панелей»): a flat row coloured by its type (orange when not used), a folding group
@@ -101,6 +101,7 @@ export function SubGroup({
   addTitle,
   onAdd,
   expandOnAdd = false,
+  sectionId = title,
   defaultOpen = true,
   card = false,
   action,
@@ -111,13 +112,15 @@ export function SubGroup({
   addTitle?: string;
   onAdd?: (x: number, y: number) => void;
   expandOnAdd?: boolean;
+  /** Separate identically named siblings with a stable model identifier. */
+  sectionId?: string;
   defaultOpen?: boolean;
   card?: boolean;
   /** A small button after the title (settings of the group). */
   action?: ReactNode;
   children: ReactNode;
 }) {
-  const { open, toggle } = useFoldedGroup(defaultOpen);
+  const { open, toggle } = useFoldedGroup(defaultOpen, sectionId);
   return (
     <div
       className={
@@ -162,7 +165,7 @@ export function SubGroup({
       {/* the rows of a nested group hang on a guide line under its arrow */}
       {open && (
         <div className={card ? "px-1.5 pb-1.5 pt-0" : "mb-1 ml-[11px] border-l border-border/70 pl-1.5"}>
-          {children}
+          <NestedSidebarSections id={sectionId}>{children}</NestedSidebarSections>
         </div>
       )}
     </div>

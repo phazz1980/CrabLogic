@@ -45,6 +45,8 @@ pub struct Live {
     pub clock: Option<std::time::Instant>,
     /// Latest cycle time report of the board.
     pub stats: Option<Stats>,
+    /// Board time since boot from the last complete list, independent of module statistics.
+    pub uptime_ms: Option<u64>,
     /// The firmware is locked with a password and has not let this session in.
     pub needs_password: bool,
     /// `Project::content_hash` of the project the firmware was built from; `None`
@@ -179,6 +181,8 @@ struct Aux {
     /// `largest=` and `min=` of the `free=` line, `stack=` line; zero / empty for an older master.
     largest: u32,
     min_free: u32,
+    /// Optional 64-bit `uptime_ms=` field on the `free=` line.
+    uptime_ms: Option<u64>,
     stacks: Vec<(String, u32)>,
     /// `cycle` line of the running `list` answer.
     cycle: Option<crate::protocol::CycleStats>,
@@ -612,15 +616,18 @@ fn handle_line(
         l.modcaps = caps;
         return changed;
     }
-    // `list` answer: `free=<bytes> largest=<bytes> min=<bytes>`.
+    // `list` answer: `free=<bytes> largest=<bytes> min=<bytes> [uptime_ms=<ms>]`.
     if let Some(rest) = text.strip_prefix("free=") {
         let mut words = rest.split_whitespace();
         aux.free_heap = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+        aux.uptime_ms = None;
         for word in words {
             if let Some(v) = word.strip_prefix("largest=") {
                 aux.largest = v.parse().unwrap_or(0);
             } else if let Some(v) = word.strip_prefix("min=") {
                 aux.min_free = v.parse().unwrap_or(0);
+            } else if let Some(v) = word.strip_prefix("uptime_ms=") {
+                aux.uptime_ms = v.parse().ok();
             }
         }
         return false;
@@ -643,6 +650,7 @@ fn handle_line(
     }
     if text == "end" {
         l.stats = make_stats(aux, modules);
+        l.uptime_ms = aux.uptime_ms.take();
         let saw_safe = std::mem::take(&mut aux.saw_safe);
         if !saw_safe {
             l.master_safe = None;
@@ -1106,6 +1114,7 @@ fn set_status(live: &Arc<Mutex<Live>>, connected: bool, status: String) {
         l.master_id = None;
         l.text_watch = None;
         l.stats = None;
+        l.uptime_ms = None;
         l.nvs = None;
     }
 }
@@ -1755,6 +1764,44 @@ mod tests {
         // 50 steps took 10000 us: 200 us each.
         assert_eq!(second.avg_us, 200);
         assert!(second.cycles > 0);
+    }
+
+    #[test]
+    fn board_uptime_is_optional_64_bit_and_independent_of_module_rows() {
+        let (table, live) = (bool_table(), bool_live());
+        let mut aux = Aux::default();
+        let mut feed = |lines: &[&str]| {
+            for text in lines {
+                handle_line(
+                    text,
+                    &table,
+                    &[],
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut aux,
+                    Instant::now(),
+                    &live,
+                );
+            }
+            let l = live.lock().unwrap();
+            assert!(l.stats.is_none(), "no modules were reported");
+            assert!(l.console.is_empty(), "uptime is telemetry, not console text");
+            l.uptime_ms
+        };
+        // Incomplete replies and nested info do not publish a new uptime.
+        assert_eq!(feed(&["free=50000 largest=31000 min=42000 uptime_ms=8640012345"]), None);
+        assert_eq!(feed(&["master=crab-master-rs 2.5.7", "end"]), None);
+        assert_eq!(feed(&["end"]), Some(8_640_012_345));
+        // Real zero after a reset is not an absent field.
+        assert_eq!(feed(&["free=100 uptime_ms=0", "end"]), Some(0));
+        assert_eq!(feed(&["free=100 uptime_ms=bad", "end"]), None);
+        assert_eq!(feed(&["free=100 uptime_ms=-1", "end"]), None);
+        assert_eq!(feed(&["free=100 uptime_ms=18446744073709551616", "end"]), None);
+        assert_eq!(feed(&["free=100 uptime_ms=25", "end"]), Some(25));
+        assert_eq!(feed(&["free=100 largest=50 min=75", "end"]), None);
+        assert_eq!(feed(&["free=100 uptime_ms=42", "end"]), Some(42));
+        set_status(&live, false, "link disconnected".into());
+        assert_eq!(live.lock().unwrap().uptime_ms, None);
     }
 
     #[test]

@@ -1,11 +1,13 @@
-import { wantWidget } from "@crab/shared/components/designerLink";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { flushWebDesigner, wantWidget } from "@crab/shared/components/designerLink";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import * as api from "@crab/shared/api";
 import type { DebugFrame, DebugText, DebugValue, DiagInfo, JobEvent, Status, Tree } from "@crab/shared/api";
 import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@crab/shared/checkreport";
 import { AppBar } from "@/components/AppBar";
+import { createSidebarSections, SidebarSectionScope } from "@/components/collapseGroups";
 import { BoardEditorDialog } from "@/components/BoardEditorDialog";
 import { BottomPanel, type LogEntry } from "@/components/BottomPanel";
 import { DiagnosticsWindow } from "@/components/DiagnosticsWindow";
@@ -67,6 +69,8 @@ function safeModeWarning(safe: NonNullable<DebugFrame["safe_mode"]>): string {
 
 export interface CentreAreaProps {
   mode: Mode;
+  projectGeneration: number;
+  replacingProject: boolean;
   debugFocus?: boolean;
   onOpenDebugParams?: (id: string) => void;
   revision: number;
@@ -104,6 +108,8 @@ export interface CentreAreaProps {
 /** Centre area: the logic canvas with the check panel, a built-in web page, or the panel sheets. */
 function CentreArea({
   mode,
+  projectGeneration,
+  replacingProject,
   debugFocus = false,
   onOpenDebugParams,
   revision,
@@ -172,8 +178,13 @@ function CentreArea({
       </main>
     );
   }
-  if (mode === "screens") return <WebFrame path="/screens" designer revision={revision} onSet={onSimSet} />;
-  if (mode === "web") return <WebFrame path="/designer" designer revision={revision} onSet={onSimSet} />;
+  if (mode === "screens" || mode === "web") {
+    if (replacingProject) {
+      return <main role="status" className="flex min-w-0 flex-1 items-center justify-center text-sm text-muted-foreground">Открываю проект…</main>;
+    }
+    const path = mode === "screens" ? "/screens" : "/designer";
+    return <WebFrame key={mode + ":" + projectGeneration} path={path} designer revision={revision} onSet={onSimSet} />;
+  }
   return (
     <PanelView
       data={panel}
@@ -203,6 +214,20 @@ export default function App() {
   /** Pinned (docked) or auto-hiding state of the two side panels. */
   const { leftPinned, rightPinned, setLeftPinned, setRightPinned } = usePanelPins();
   const [mode, setMode] = useState<Mode>("logic");
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const modeChange = useRef(0);
+  const projectSwitch = useRef(false);
+  // The embedded documents and sidebar memory share the same project lifetime.
+  const [{ projectGeneration, sidebarSections }, nextProjectGeneration] = useReducer(
+    (current: { projectGeneration: number; sidebarSections: ReturnType<typeof createSidebarSections> }) => ({
+      projectGeneration: current.projectGeneration + 1,
+      sidebarSections: createSidebarSections(),
+    }),
+    undefined,
+    () => ({ projectGeneration: 0, sidebarSections: createSidebarSections() }),
+  );
+  const [replacingProject, setReplacingProject] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [tree, setTree] = useState<Tree | null>(null);
   const [treeError, setTreeError] = useState<string | null>(null);
@@ -275,6 +300,20 @@ export default function App() {
     },
     [appendLog],
   );
+
+  const changeMode = useCallback((next: Mode) => {
+    if (projectSwitch.current) return;
+    const id = ++modeChange.current;
+    if (mode !== "web" || next === mode) {
+      setMode(next);
+      return;
+    }
+    void flushWebDesigner().then(() => {
+      if (modeChange.current === id && !projectSwitch.current) setMode(next);
+    }, (err) => {
+      if (modeChange.current === id) showError(err);
+    });
+  }, [mode, showError]);
 
   /** The debug link: its summary (null when never connected); its ports go to simStore like the simulation. */
   const [debugInfo, setDebugInfo] = useState<DebugInfo | null>(null);
@@ -614,18 +653,47 @@ export default function App() {
     [refreshTree, showError, showInfo],
   );
 
-  const openProject = useCallback(
-    async (path: string, confirmed = false) => {
-      if (!confirmed && status?.dirty && !window.confirm("Есть несохранённые изменения. Открыть другой проект?")) {
-        return;
+  /** After saving the old web view, retire its document before touching the backend project.
+   * Ordinary edits change revision, not projectGeneration, and never remount the constructor. */
+  const replaceProject = useCallback(
+    async (label: string, action: () => Promise<Status>, dirtyQuestion?: string) => {
+      if (projectSwitch.current) return false;
+      projectSwitch.current = true;
+      let covered = false;
+      try {
+        if (modeRef.current === "web") await flushWebDesigner();
+        // A previously pending iframe edit can have made the project dirty just now.
+        if (dirtyQuestion && (await api.status()).dirty && !window.confirm(dirtyQuestion)) return false;
+        ++modeChange.current;
+        setOpenDialogVisible(false);
+        setPropertiesBlock(null);
+        setReport(null);
+        covered = true;
+        flushSync(() => setReplacingProject(true));
+        if (simUnsub.current) await stopSim();
+        await runAction(label, async () => {
+          const next = await action();
+          nextProjectGeneration();
+          return next;
+        }, true, true);
+        return true;
+      } catch (e) {
+        showError(e);
+        return false;
+      } finally {
+        if (covered) setReplacingProject(false);
+        projectSwitch.current = false;
       }
-      setOpenDialogVisible(false);
-      setPropertiesBlock(null);
-      setReport(null);
-      if (simUnsub.current) await stopSim();
-      await runAction("Проект открыт", () => api.openProject(path), true);
     },
-    [runAction, status?.dirty, stopSim],
+    [runAction, showError, stopSim],
+  );
+
+  const openProject = useCallback(
+    async (path: string, confirmed = false, label = "Проект открыт") => {
+      await replaceProject(label, () => api.openProject(path), confirmed
+        ? undefined : "Есть несохранённые изменения. Открыть другой проект?");
+    },
+    [replaceProject],
   );
 
   /** Asks for the project password; resolves with the typed password, or null when cancelled. */
@@ -723,16 +791,10 @@ export default function App() {
   /** Loads a built-in example into the current browser demo session. */
   const openDemoExample = useCallback(
     async (id: string) => {
-      if (status?.dirty && !window.confirm("Есть несохранённые изменения. Открыть выбранный пример?")) {
-        return;
-      }
-      setPropertiesBlock(null);
-      setReport(null);
-      if (simUnsub.current) await stopSim();
-      await runAction(`Пример «${id}» открыт`, () => api.openDemoExample(id), true);
-      setSheet(1);
+      if (await replaceProject(`Пример «${id}» открыт`, () => api.openDemoExample(id),
+        "Есть несохранённые изменения. Открыть выбранный пример?")) setSheet(1);
     },
-    [runAction, status?.dirty, stopSim],
+    [replaceProject],
   );
 
   /** Uploads a local `.crab` file into the current browser demo session. */
@@ -741,16 +803,10 @@ export default function App() {
       const file = e.target.files?.[0];
       e.target.value = "";
       if (!file) return;
-      if (status?.dirty && !window.confirm("Есть несохранённые изменения. Загрузить выбранный файл?")) {
-        return;
-      }
-      setPropertiesBlock(null);
-      setReport(null);
-      if (simUnsub.current) await stopSim();
-      await runAction(`Файл «${file.name}» загружен`, () => api.uploadDemoProject(file), true);
-      setSheet(1);
+      if (await replaceProject(`Файл «${file.name}» загружен`, () => api.uploadDemoProject(file),
+        "Есть несохранённые изменения. Загрузить выбранный файл?")) setSheet(1);
     },
-    [runAction, status?.dirty, stopSim],
+    [replaceProject],
   );
 
   /** Opens the «Новый проект» dialog; unsaved changes are asked about first, as for opening. */
@@ -786,6 +842,7 @@ export default function App() {
       setPropertiesBlock(null);
       setReport(null);
       if (simUnsub.current) void stopSim();
+      nextProjectGeneration();
       showInfo(`Проект «${next.name ?? ""}» открыт`);
       void reload();
     },
@@ -806,10 +863,10 @@ export default function App() {
       if (window.confirm("Файл проекта изменён другой программой (например, ИИ через MCP).\nПерезаписать его вашей версией?\n(«Отмена» — предложит перечитать с диска.)")) {
         await runAction("Сохранено", () => api.saveProject(true), false);
       } else if (status?.path && window.confirm("Перечитать с диска? Ваши несохранённые правки пропадут.")) {
-        await runAction("Проект перечитан", () => api.openProject(status.path!), true);
+        await openProject(status.path, true, "Проект перечитан");
       }
     }
-  }, [demoMode, runAction, showError, showInfo, status?.path]);
+  }, [demoMode, openProject, runAction, showError, showInfo, status?.path]);
   /** «Сохранить как…»: the file the user picks becomes the project file; an existing file is asked about first. */
   const saveAs = useCallback(async () => {
     if (demoMode || !api.isTauri() || !status?.name) return;
@@ -961,7 +1018,7 @@ export default function App() {
         onOpenSettings={(tab) => setSettingsTab(tab)}
         onNewBoard={() => setBoardEditorId(null)}
         onToggleFullscreen={() => void api.toggleFullscreen()}
-        onOpenWeb={() => setMode("web")}
+        onOpenWeb={() => changeMode("web")}
         onReload={() => void reload()}
         onOpenHelp={setHelpPage}
         busy={busy}
@@ -992,10 +1049,11 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         <DebugReadPanel active={debugOn}>
         <ProjectPanel
+          sections={sidebarSections}
           rail={
             <NavRail
               mode={mode}
-              onModeChange={setMode}
+              onModeChange={changeMode}
               webEnabled={Boolean(tree?.network.services.some((s) => s.kind === "web_ui" && s.on))}
             />
           }
@@ -1018,6 +1076,8 @@ export default function App() {
         </DebugReadPanel>
         <CentreArea
           mode={debugOn ? "logic" : mode}
+          projectGeneration={projectGeneration}
+          replacingProject={replacingProject}
           debugFocus={debugOn}
           onOpenDebugParams={debugParamsOnline ? setDebugParamsBlock : undefined}
           revision={revision}
@@ -1049,23 +1109,25 @@ export default function App() {
           onOpenPage={(page, widget) => {
             if (debugOn) return;
             wantWidget(widget ?? null);
-            setMode(page);
+            changeMode(page);
           }}
           dark={theme.dark}
           defaultZoom={logicZoom}
         />
         <DebugReadPanel active={debugOn}>
-        <SidePanel
-          mode={mode}
-          revision={revision}
-          panelInfo={panel.info}
-          panelSelection={panelSelected}
-          onPanelEdited={onPanelEdited}
-          onError={showError}
-          onAddBlock={addBlock}
-          pinned={rightPinned}
-          onPinnedChange={setRightPinned}
-        />
+          <SidebarSectionScope store={sidebarSections} side="right" mode={mode}>
+            <SidePanel
+              mode={mode}
+              revision={revision}
+              panelInfo={panel.info}
+              panelSelection={panelSelected}
+              onPanelEdited={onPanelEdited}
+              onError={showError}
+              onAddBlock={addBlock}
+              pinned={rightPinned}
+              onPinnedChange={setRightPinned}
+            />
+          </SidebarSectionScope>
         </DebugReadPanel>
       </div>
 
@@ -1077,7 +1139,7 @@ export default function App() {
         debugOn={debugOn}
       />
 
-      <DebugMuted active={debugOn}>
+      <DebugReadPanel active={debugOn} dim={false}>
       {debugOn && valuesOpen && (
         <ValuesWindow
           values={debugValues.values}
@@ -1092,7 +1154,7 @@ export default function App() {
         <DiagnosticsWindow diag={debugDiag} onClose={() => setDiagOpen(false)} onError={showError} />
       )}
 
-      </DebugMuted>
+      </DebugReadPanel>
       <StatusBar status={status} message={message} job={job} boardAddress={debugInfo?.address ?? null} onBoardAddress={(ip) => api.openBoardPage(ip).catch(showError)} />
 
       {toast && <Toast text={toast.text} onClose={closeToast} />}

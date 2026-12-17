@@ -7,7 +7,7 @@ use crate::edit::EditError;
 use crate::{Library, Project};
 
 /// Widgets of the web page, in the order of the list of kinds.
-pub const WEB_WIDGETS: [&str; 17] = [
+pub const WEB_WIDGETS: [&str; 18] = [
     "web_value",
     "web_label",
     "web_led",
@@ -25,6 +25,7 @@ pub const WEB_WIDGETS: [&str; 17] = [
     "web_image",
     "web_shape",
     "web_clock",
+    "web_net",
 ];
 
 /// Widgets of the screens.
@@ -44,7 +45,7 @@ pub const SCREEN_BLOCK_NAME: &str = "Виджет экран";
 
 /// The kinds a widget of kind `kind` can be switched to (itself included); empty for other blocks.
 pub fn family(kind: &str) -> &'static [&'static str] {
-    if WEB_WIDGETS.contains(&kind) || kind == "web_net" {
+    if WEB_WIDGETS.contains(&kind) {
         &WEB_WIDGETS
     } else if SCREEN_WIDGETS.contains(&kind) {
         &SCREEN_WIDGETS

@@ -1,4 +1,5 @@
 import { createElement, useEffect, useState } from "react";
+import { useFoldedGroup } from "@/components/collapseGroups";
 import { ChevronDown, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
 import * as api from "@crab/shared/api";
 import type { PaletteGroup, PaletteItem } from "@crab/shared/api";
@@ -116,7 +117,7 @@ function PaletteGroupView({
   onEditElement?: (id: string) => void;
   onDeleteElement?: (id: string, name: string) => void;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const { open, toggle } = useFoldedGroup(defaultOpen, "panel-palette:" + group.group);
   const isModules = group.group === "Модули";
   return (
     <Card className="shadow-none">
@@ -124,7 +125,7 @@ function PaletteGroupView({
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen((o) => !o)}
+          onClick={toggle}
           className="flex w-full items-center gap-1 rounded-md px-2 py-0.5 text-left outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring"
         >
           {open ? (
@@ -179,7 +180,7 @@ function PaletteGroupView({
 export function PanelPalette({ revision = 0, onEdited, onError }: PanelPaletteProps) {
   const [groups, setGroups] = useState<PaletteGroup[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
+  const { open, toggle } = useFoldedGroup(false, "panel-palette");
   const [paletteRev, setPaletteRev] = useState(0);
   const [editorState, setEditorState] = useState<{ open: boolean; initial: ElementInfo | null }>({
     open: false,
@@ -245,7 +246,7 @@ export function PanelPalette({ revision = 0, onEdited, onError }: PanelPalettePr
           <button
             type="button"
             aria-expanded={open}
-            onClick={() => setOpen((o) => !o)}
+            onClick={toggle}
             className="flex w-full items-center gap-1 rounded-md px-2 py-0.5 text-left outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring"
           >
             {open ? (

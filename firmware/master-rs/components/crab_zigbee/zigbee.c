@@ -3,11 +3,36 @@
 #include <stdatomic.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_zigbee_attribute.h"
+#include "esp_zigbee_cluster.h"
 #include "esp_zigbee_core.h"
+#include "esp_zigbee_endpoint.h"
 #include "ha/esp_zigbee_ha_standard.h"
 
 enum { ENDPOINT = 10, BOARD_TICK_MS = 100 };
 enum state { OFFLINE, STARTING, READY, JOINING, JOINED, JOIN_FAILED, START_FAILED, RETRY_TASK };
+/* ZCL character strings start with the payload length. This product identity is
+ * stable across firmware versions so a coordinator may use it during discovery. */
+static char manufacturer[] = "\x09" "CrabLogic";
+static char model_id[] = "\x12" "CrabLogic-C6-OnOff";
+_Static_assert(sizeof(manufacturer) - 2 == 9, "ManufacturerName ZCL length");
+_Static_assert(sizeof(model_id) - 2 == 18, "ModelIdentifier ZCL length");
+
+static esp_err_t add_basic_identity(esp_zb_ep_list_t *ep) {
+    esp_zb_cluster_list_t *clusters = esp_zb_ep_list_get_ep(ep, ENDPOINT);
+    if (!clusters) return ESP_ERR_NOT_FOUND;
+    esp_zb_attribute_list_t *basic = esp_zb_cluster_list_get_cluster(
+        clusters, ESP_ZB_ZCL_CLUSTER_ID_BASIC, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
+    if (!basic) return ESP_ERR_NOT_FOUND;
+    esp_err_t err = esp_zb_basic_cluster_add_attr(
+        basic, ESP_ZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, manufacturer);
+    if (err == ESP_OK) {
+        err = esp_zb_basic_cluster_add_attr(
+            basic, ESP_ZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model_id);
+    }
+    return err;
+}
+
 static atomic_int state = ATOMIC_VAR_INIT(OFFLINE);
 static atomic_int failure = ATOMIC_VAR_INIT(0);
 static atomic_bool stack_active = ATOMIC_VAR_INIT(false);
@@ -60,6 +85,35 @@ static void tick(uint8_t unused) {
     esp_zb_scheduler_alarm(tick, 0, BOARD_TICK_MS);
 }
 
+/* Diagnostic events are bounded, non-blocking and carry no PAN, MAC or key.
+ * Keep numeric tags in sync with board/zigbee_event.rs. */
+extern void crab_zigbee_note(int32_t kind, int32_t status, int32_t detail);
+
+static void note_signal(esp_zb_app_signal_t *signal) {
+    const esp_err_t status = signal->esp_err_status;
+    switch (*signal->p_app_signal) {
+        case ESP_ZB_BDB_SIGNAL_DEVICE_FIRST_START:
+        case ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT:
+            crab_zigbee_note(1, status, status == ESP_OK ? !esp_zb_bdb_is_factory_new() : -1);
+            break;
+        case ESP_ZB_BDB_SIGNAL_STEERING:
+            crab_zigbee_note(2, status, esp_zb_bdb_dev_joined());
+            break;
+        case ESP_ZB_BDB_SIGNAL_STEERING_CANCELLED:
+            crab_zigbee_note(4, status, esp_zb_bdb_dev_joined());
+            break;
+        case ESP_ZB_ZDO_SIGNAL_LEAVE: {
+            /* On failure the SDK does not promise there is a valid leave reason. */
+            const esp_zb_zdo_signal_leave_params_t *params = status == ESP_OK
+                ? esp_zb_app_signal_get_params(signal->p_app_signal) : NULL;
+            crab_zigbee_note(3, status, params ? params->leave_type : -1);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
     const esp_err_t result = signal->esp_err_status;
     switch (*signal->p_app_signal) {
@@ -89,6 +143,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
         default:
             break;
     }
+    note_signal(signal);
 }
 
 static void zigbee_task(void *unused) {
@@ -108,7 +163,8 @@ static void zigbee_task(void *unused) {
         esp_zb_ep_list_t *ep = esp_zb_on_off_light_ep_create(ENDPOINT, &light);
         if (!ep) err = ESP_ERR_NO_MEM;
         else {
-            err = esp_zb_device_register(ep);
+            err = add_basic_identity(ep);
+            if (err == ESP_OK) err = esp_zb_device_register(ep);
             if (err == ESP_OK) {
                 esp_zb_core_action_handler_register(on_action);
                 err = esp_zb_set_primary_network_channel_set(ESP_ZB_TRANSCEIVER_ALL_CHANNELS_MASK);

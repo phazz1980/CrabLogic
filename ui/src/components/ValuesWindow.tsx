@@ -134,7 +134,7 @@ export function ValuesWindow({ values, texts, online, onClose, onError }: Values
     >
       <div className="flex items-center justify-between border-b px-3 py-1.5">
         <span className="text-xs font-medium">Входы и переменные</span>
-        <Button variant="ghost" size="icon" className="size-5" aria-label="Закрыть" onClick={onClose}>
+        <Button variant="ghost" size="icon" className="size-5" data-debug-panel-nav aria-label="Закрыть" onClick={onClose}>
           <X className="size-3.5" />
         </Button>
       </div>

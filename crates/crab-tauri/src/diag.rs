@@ -46,8 +46,10 @@ pub struct DiagStack {
 }
 
 /// Everything the diagnostics window shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct DiagInfo {
+    /// Time since boot as a display string; no session clock or JS numeric conversion.
+    pub uptime: Option<String>,
     pub rows: Vec<DiagRow>,
     pub sheets: Vec<DiagSheet>,
     pub modules: Vec<DiagModule>,
@@ -143,6 +145,7 @@ pub fn diag_of(s: &Stats) -> DiagInfo {
         None => (Vec::new(), Vec::new()),
     };
     DiagInfo {
+        uptime: None,
         rows,
         sheets: s
             .sheets
@@ -155,6 +158,29 @@ pub fn diag_of(s: &Stats) -> DiagInfo {
             .collect(),
         modules,
         stacks,
+    }
+}
+
+/// A board-level clock is still useful when no project or module timings are available.
+pub fn report(stats: Option<&Stats>, uptime_ms: Option<u64>) -> Option<DiagInfo> {
+    if stats.is_none() && uptime_ms.is_none() {
+        return None;
+    }
+    let mut info = stats.map(diag_of).unwrap_or_default();
+    info.uptime = uptime_ms.map(format_uptime);
+    Some(info)
+}
+
+fn format_uptime(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let days = seconds / 86_400;
+    let hours = (seconds / 3_600) % 24;
+    let minutes = (seconds / 60) % 60;
+    let seconds = seconds % 60;
+    if days == 0 {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{days} д {hours:02}:{minutes:02}:{seconds:02}")
     }
 }
 
@@ -207,6 +233,24 @@ mod tests {
 
     fn find<'a>(info: &'a DiagInfo, label: &str) -> Option<&'a DiagRow> {
         info.rows.iter().find(|r| r.label == label)
+    }
+
+    #[test]
+    fn reports_boot_time_without_cycle_stats_and_handles_long_runs() {
+        assert!(report(None, None).is_none());
+        assert_eq!(report(Some(&stats()), None).unwrap().uptime, None);
+        for (ms, expected) in [
+            (0, "00:00:00"),
+            (999, "00:00:00"),
+            (3_602_999, "01:00:02"),
+            (86_400_000, "1 д 00:00:00"),
+            (u64::from(u32::MAX) + 1, "49 д 17:02:47"),
+            (8_640_012_345, "100 д 00:00:12"),
+        ] {
+            let report = report(None, Some(ms)).unwrap();
+            assert_eq!(report.uptime.as_deref(), Some(expected));
+            assert!(report.rows.is_empty());
+        }
     }
 
     #[test]
