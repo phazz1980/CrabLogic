@@ -504,6 +504,8 @@ pub async fn execute(
         | "debug_connect"
         | "debug_set"
         | "debug_set_value"
+        | "debug_params"
+        | "debug_set_param"
         | "debug_reset_stats"
         | "debug_release"
         | "monitor_start"

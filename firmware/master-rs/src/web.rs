@@ -8,6 +8,7 @@
 use alloc::borrow::ToOwned;
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use crab_kernel::host::Mem;
@@ -136,7 +137,9 @@ fn json_string(text: &str, out: &mut Vec<u8>) {
             '\n' => out.extend_from_slice(b"\\n"),
             '\r' => out.extend_from_slice(b"\\r"),
             '\t' => out.extend_from_slice(b"\\t"),
-            c if (c as u32) < 0x20 => out.extend_from_slice(format!("\\u{:04x}", c as u32).as_bytes()),
+            c if (c as u32) < 0x20 => {
+                out.extend_from_slice(format!("\\u{:04x}", c as u32).as_bytes())
+            }
             c => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
         }
     }
@@ -172,7 +175,25 @@ pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
     pub content_encoding: Option<&'static str>,
-    pub body: Vec<u8>,
+    pub body: Body,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    Static(&'static [u8]),
+    Layout(Arc<Vec<u8>>),
+    Owned(Vec<u8>),
+}
+
+impl core::ops::Deref for Body {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Static(b) => b,
+            Self::Layout(b) => b,
+            Self::Owned(b) => b,
+        }
+    }
 }
 
 impl Response {
@@ -181,7 +202,7 @@ impl Response {
             status,
             content_type,
             content_encoding: None,
-            body: body.into(),
+            body: Body::Owned(body.into()),
         }
     }
 
@@ -284,25 +305,34 @@ fn to_float(s: &str) -> f32 {
 /// Cuts a text at its first NUL and at `MAX_TEXT` bytes.
 fn clip_text(bytes: &[u8]) -> Vec<u8> {
     let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    bytes[..n.min(MAX_TEXT)].to_vec()
+    let bounded = &bytes[..n.min(MAX_TEXT)];
+    let len = core::str::from_utf8(bounded)
+        .err()
+        .map_or(bounded.len(), |e| e.valid_up_to());
+    bounded[..len].to_vec()
 }
 
 #[derive(Default)]
 struct EventSlot {
+    revision: u64,
     last: Option<(u8, u8, u32, Vec<u8>)>,
     json: Vec<u8>,
 }
 
 /// Last values sent to one browser. Secret widget text is never copied into this cache.
 #[derive(Default)]
-pub struct EventCache(Vec<EventSlot>);
+pub struct EventCache(Vec<u64>, Option<u64>);
 
 /// The whole state of the page.
 pub struct WebState {
     page: &'static [u8],
     page_gzip: bool,
     widgets: Vec<Widget>,
-    layout: Vec<u8>,
+    events: Vec<EventSlot>,
+    layout: Arc<Vec<u8>>,
+    layout_hash: u32,
+    table_hash: Option<u32>,
+    saved_hash: Option<u32>,
     password: String,
     mask: i32,
     system: bool,
@@ -343,7 +373,11 @@ impl WebState {
             page,
             page_gzip,
             widgets: Vec::new(),
-            layout: Vec::new(),
+            events: Vec::new(),
+            layout: Arc::default(),
+            layout_hash: 0,
+            table_hash: None,
+            saved_hash: None,
             password: String::new(),
             mask: 1,
             system: false,
@@ -390,7 +424,20 @@ impl WebState {
 
     /// The layout and its hash, to store in flash; `None` when there is no layout.
     pub fn layout_for_save(&self) -> Option<(&[u8], u32)> {
-        (!self.layout.is_empty()).then(|| (self.layout.as_slice(), fnv1a(&self.layout)))
+        (!self.layout.is_empty()).then(|| (self.layout.as_slice(), self.layout_hash))
+    }
+
+    pub fn model(&self) -> u64 {
+        (u64::from(self.layout_hash) << 32) | u64::from(self.table_hash.unwrap_or_default())
+    }
+
+    pub fn pending_layout(&self) -> Option<(Arc<Vec<u8>>, u32)> {
+        (self.complete && !self.layout.is_empty() && self.saved_hash != Some(self.layout_hash))
+            .then(|| (self.layout.clone(), self.layout_hash))
+    }
+
+    pub fn mark_saved(&mut self, hash: Option<u32>) {
+        self.saved_hash = hash;
     }
 
     /// Restores the layout kept in flash at start. Refused when the length or the hash do not
@@ -403,7 +450,9 @@ impl WebState {
         {
             return false;
         }
-        self.layout = bytes.to_vec();
+        self.layout = Arc::new(bytes.to_vec());
+        self.layout_hash = hash;
+        self.mark_saved(Some(hash));
         true
     }
 
@@ -523,12 +572,20 @@ impl WebState {
         match a {
             1 if c > 0 && (c as usize) < MAX_LAYOUT => {
                 if let Some(t) = mem.read(b, c, MAX_LAYOUT).filter(|t| t.len() == c as usize) {
-                    self.layout = t;
+                    self.complete = false;
+                    if self.layout.as_slice() != t {
+                        self.widgets.clear();
+                    }
+                    self.layout_hash = fnv1a(&t);
+                    self.layout = Arc::new(t);
+                    self.table_hash = None;
                 }
             }
             2 if c > 0 && c as usize <= MAX_WIDGETS => {
                 let want = c as usize * 16;
                 if let Some(t) = mem.read(b, want as i32, want).filter(|t| t.len() == want) {
+                    self.complete = false;
+                    self.table_hash = Some(fnv1a(&t));
                     self.load_table(&t);
                 }
             }
@@ -561,7 +618,12 @@ impl WebState {
                         .collect();
                 }
             }
-            63 => self.complete = true,
+            63 => {
+                if self.table_hash.is_none() {
+                    self.widgets.clear();
+                }
+                self.complete = true;
+            }
             _ => {}
         }
     }
@@ -816,7 +878,12 @@ impl WebState {
                 if self.layout.is_empty() {
                     Response::new(200, JSON, "{\"i\":[]}")
                 } else {
-                    Response::new(200, JSON, self.layout.clone())
+                    Response {
+                        status: 200,
+                        content_type: JSON,
+                        content_encoding: None,
+                        body: Body::Layout(self.layout.clone()),
+                    }
                 }
             }
             "/ui/state" => self.state_json(),
@@ -868,7 +935,7 @@ impl WebState {
                 let cfg = if self.layout.is_empty() {
                     b"{\"i\":[]}".to_vec()
                 } else {
-                    self.layout.clone()
+                    self.layout.as_ref().clone()
                 };
                 out.push((alloc::format!("{}/config", self.mqtt_base), cfg, true));
                 let st = self.state_obj_json();
@@ -991,7 +1058,8 @@ impl WebState {
                 "<!DOCTYPE html><meta charset=\"utf-8\"><title>CRAB</title><p>Страница не загружена",
             );
         }
-        let mut resp = Response::new(200, HTML, self.page);
+        let mut resp = Response::new(200, HTML, Vec::new());
+        resp.body = Body::Static(self.page);
         if self.page_gzip {
             resp.content_encoding = Some("gzip");
         }
@@ -1026,7 +1094,8 @@ impl WebState {
                 req.query.push(("k".into(), k.to_owned()));
             }
         }
-        let r = if !req.path.starts_with("/ui/") || req.path == "/ui/events" || req.path == "/ui/ws" {
+        let r = if !req.path.starts_with("/ui/") || req.path == "/ui/events" || req.path == "/ui/ws"
+        {
             Response::new(404, PLAIN, "not found")
         } else {
             self.handle(&req, sys)
@@ -1038,10 +1107,13 @@ impl WebState {
     }
 
     /// Per-connection sequence and monotonic send time in microseconds since boot.
-    pub fn ws_event(delta: &[u8], seq: u32, tx_us: i64) -> Vec<u8> {
-        let mut out = Vec::with_capacity(delta.len() + 64);
-        out.extend_from_slice(br#"{"ev":"#);
-        out.extend_from_slice(delta);
+    pub fn ws_event(mut out: Vec<u8>, seq: u32, tx_us: i64) -> Vec<u8> {
+        let prefix = br#"{"ev":"#;
+        let n = out.len();
+        out.reserve(64);
+        out.resize(n + prefix.len(), 0);
+        out.copy_within(..n, prefix.len());
+        out[..prefix.len()].copy_from_slice(prefix);
         let tail = format!(r#","seq":{seq},"tx_us":{tx_us}}}"#);
         out.extend_from_slice(tail.as_bytes());
         out
@@ -1050,32 +1122,63 @@ impl WebState {
     /// Stop an existing stream if the password changes. Unlike a login attempt this
     /// does not reset the rate limiter or count against other clients.
     pub fn events_still_allowed(&self, req: &Request) -> bool {
-        crate::netauth::same(req.arg("k").unwrap_or_default().as_bytes(), self.password.as_bytes())
-            || self.password.is_empty()
+        crate::netauth::same(
+            req.arg("k").unwrap_or_default().as_bytes(),
+            self.password.as_bytes(),
+        ) || self.password.is_empty()
     }
 
     /// Encodes only changed widget values. An empty cache gives the initial snapshot.
-    pub fn events_delta(&self, previous: &mut EventCache) -> Option<Vec<u8>> {
+    pub fn events_delta(&mut self, previous: &mut EventCache) -> Option<Vec<u8>> {
+        if !self.complete {
+            return None;
+        }
+        let changed = previous.1 != Some(self.model());
+        if changed {
+            previous.0.clear();
+            previous.1 = Some(self.model());
+        }
         if previous.0.len() != self.widgets.len() {
             previous.0.clear();
-            previous.0.resize_with(self.widgets.len(), EventSlot::default);
+            previous.0.resize(self.widgets.len(), 0);
         }
         let mut json = Vec::new();
-        for (i, (w, last)) in self.widgets.iter().zip(&mut previous.0).enumerate() {
+        self.events
+            .resize_with(self.widgets.len(), EventSlot::default);
+        for (i, (w, last)) in self.widgets.iter().zip(&mut self.events).enumerate() {
             let numeric = matches!(w.kind, KIND_NUMBER | KIND_CHART);
             let bits = if numeric { w.value.to_bits() } else { 0 };
-            let txt = if numeric || w.kind == KIND_SECRET { &[][..] } else { w.text.as_slice() };
-            if last.last.as_ref().is_some_and(|(k, d, b, t)| *k == w.kind && *d == w.dec && *b == bits && t == txt) { continue; }
-            last.last = Some((w.kind, w.dec, bits, txt.to_vec()));
-            let mut value = Vec::new();
-            Self::encode_widget(w, &mut value);
-            if value == last.json { continue; }
-            last.json = value;
+            let txt = if numeric || w.kind == KIND_SECRET {
+                &[][..]
+            } else {
+                w.text.as_slice()
+            };
+            if !last
+                .last
+                .as_ref()
+                .is_some_and(|(k, d, b, t)| *k == w.kind && *d == w.dec && *b == bits && t == txt)
+            {
+                last.last = Some((w.kind, w.dec, bits, txt.to_vec()));
+                let mut value = Vec::new();
+                Self::encode_widget(w, &mut value);
+                if value != last.json {
+                    last.json = value;
+                    last.revision = last.revision.wrapping_add(1).max(1);
+                }
+            }
+            if previous.0[i] == last.revision {
+                continue;
+            }
+            previous.0[i] = last.revision;
             json.push(if json.is_empty() { b'{' } else { b',' });
             json.extend_from_slice(alloc::format!("\"{i}\":").as_bytes());
             json.extend_from_slice(&last.json);
         }
-        if json.is_empty() { return None; }
+        if json.is_empty() && !changed {
+            return None;
+        }
+        json.push(if json.is_empty() { b'{' } else { b',' });
+        json.extend_from_slice(format!(r#""_model":"{}""#, self.model()).as_bytes());
         json.push(b'}');
         Some(json)
     }
@@ -1085,7 +1188,9 @@ impl WebState {
             out.extend_from_slice(fmt_num(w.value, usize::from(w.dec)).as_bytes());
         } else {
             out.push(b'"');
-            if w.kind != KIND_SECRET { json_esc(out, &w.text); }
+            if w.kind != KIND_SECRET {
+                json_esc(out, &w.text);
+            }
             out.push(b'"');
         }
     }
@@ -1103,14 +1208,22 @@ impl WebState {
     }
 
     fn set(&mut self, req: &Request) -> Response {
+        if !self.complete || req.arg("model").and_then(|v| v.parse().ok()) != Some(self.model()) {
+            return Response::new(409, PLAIN, "stale model");
+        }
         if let (Some(i), Some(v)) = (req.arg("i"), req.arg("v")) {
-            let i = to_int(i);
+            let Ok(i) = i.parse::<i32>() else {
+                return Response::new(400, PLAIN, "index");
+            };
             if let Some(w) = usize::try_from(i)
                 .ok()
                 .and_then(|i| self.widgets.get_mut(i))
                 .filter(|w| w.rw && !w.locked)
             {
                 if w.kind >= KIND_TEXT_INPUT && w.kind != KIND_CHART {
+                    if v.len() > MAX_TEXT || v.contains('\0') {
+                        return Response::new(400, PLAIN, "invalid text");
+                    }
                     let t: Vec<u8> = v
                         .bytes()
                         .map(|b| if b == b'\n' || b == b'\r' { b' ' } else { b })
@@ -1208,8 +1321,18 @@ mod tests {
     #[test]
     fn ws_interval_bounds() {
         assert_eq!(Request::from_uri("GET", "/ui/ws").ws_interval_ms(), 20);
-        for (value, expected) in [("10", 10), ("33", 33), ("1000", 1000), ("9", 20), ("1001", 20), ("bad", 20)] {
-            assert_eq!(Request::get("/ui/ws", &[("wsMs", value)]).ws_interval_ms(), expected);
+        for (value, expected) in [
+            ("10", 10),
+            ("33", 33),
+            ("1000", 1000),
+            ("9", 20),
+            ("1001", 20),
+            ("bad", 20),
+        ] {
+            assert_eq!(
+                Request::get("/ui/ws", &[("wsMs", value)]).ws_interval_ms(),
+                expected
+            );
         }
     }
 
@@ -1241,8 +1364,8 @@ mod tests {
         ram[400..400 + defaults.len()].copy_from_slice(defaults);
         let mut w = WebState::new("<html>PAGE</html>");
         let mut mem = Mem::new(Some(&mut ram));
-        w.net_op(17, 2, 0, 6, 0, &mut mem, 0);
         w.net_op(17, 1, 200, layout.len() as i32, 0, &mut mem, 0);
+        w.net_op(17, 2, 0, 6, 0, &mut mem, 0);
         w.net_op(17, 3, 7, 0, 0, &mut mem, 0);
         w.net_op(17, 4, 300, password.len() as i32, 0, &mut mem, 0);
         if net {
@@ -1255,10 +1378,46 @@ mod tests {
     /// A request of the page; a board with the password "tw" gets it added.
     fn get(w: &mut WebState, path: &str, q: &[(&str, &str)]) -> Response {
         let mut q = q.to_vec();
+        let model = w.model().to_string();
+        if path == "/ui/set" {
+            q.push(("model", &model));
+        }
         if w.password == "tw" && !q.iter().any(|(k, _)| *k == "k") {
             q.push(("k", "tw"));
         }
         w.handle(&Request::get(path, &q), &SystemInfo::default())
+    }
+
+    #[test]
+    fn stale_model_and_persistence() {
+        let mut w = board("", false);
+        let old = w.model();
+        let (_, hash) = w.pending_layout().unwrap();
+        assert!(w.pending_layout().is_some());
+        w.mark_saved(Some(hash));
+        assert!(w.pending_layout().is_none());
+        w.mark_saved(None);
+        assert!(w.pending_layout().is_some());
+        let mut cache = EventCache::default();
+        w.events_delta(&mut cache).unwrap();
+        let mut table = [0u8; 16];
+        table[1] = 1;
+        w.net_op(17, 2, 0, 1, 0, &mut Mem::new(Some(&mut table)), 0);
+        assert!(w.events_delta(&mut cache).is_none());
+        w.net_op(17, 63, 0, 0, 0, &mut Mem::new(None), 0);
+        assert!(w.events_delta(&mut cache).is_some());
+        for suffix in [String::new(), format!("&model={old}")] {
+            let mut req = Request::from_uri("GET", &format!("/ui/set?i=0&v=1{suffix}"));
+            req.own_page = true;
+            req.host = "board.local".into();
+            assert_eq!(w.handle(&req, &SystemInfo::default()).status, 409);
+            assert_eq!(w.widgets[0].value, 0.0);
+        }
+        assert_eq!(
+            clip_text(format!("{}я", "a".repeat(127)).as_bytes()).len(),
+            127
+        );
+        assert!(matches!(w.page_response().body, Body::Static(_)));
     }
 
     #[test]
@@ -1291,9 +1450,16 @@ mod tests {
         assert!(w.events_delta(&mut state).is_some());
         assert_eq!(w.events_delta(&mut state), None);
         w.widgets[0].value = 5.5;
-        let secret = w.widgets.iter_mut().find(|x| x.kind == KIND_SECRET).unwrap();
+        let secret = w
+            .widgets
+            .iter_mut()
+            .find(|x| x.kind == KIND_SECRET)
+            .unwrap();
         secret.text = b"not published".to_vec();
-        assert_eq!(w.events_delta(&mut state).unwrap(), br#"{"0":5.5}"#);
+        assert_eq!(
+            w.events_delta(&mut state).unwrap(),
+            format!(r#"{{"0":5.5,"_model":"{}"}}"#, w.model()).as_bytes()
+        );
         assert_eq!(w.events_delta(&mut state), None);
         w.password = "new".into();
         assert!(!w.events_still_allowed(&valid));
@@ -1306,12 +1472,24 @@ mod tests {
         assert!(w.open_ws(&open, "http://192.168.0.5", 0));
         assert!(!w.open_ws(&open, "http://example.org", 0));
         assert!(!w.open_ws(&open, "", 0));
-        assert!(!w.open_ws(&Request::get("/ui/ws", &[("k", "bad")]), "http://192.168.0.5", 0));
+        assert!(!w.open_ws(
+            &Request::get("/ui/ws", &[("k", "bad")]),
+            "http://192.168.0.5",
+            0
+        ));
         let sys = SystemInfo::default();
-        let a = String::from_utf8(w.ws_message(&open, "7 /ui/set?i=0&v=1", &sys)).unwrap();
+        let a = String::from_utf8(w.ws_message(
+            &open,
+            &format!("7 /ui/set?i=0&v=1&model={}", w.model()),
+            &sys,
+        ))
+        .unwrap();
         assert!(a.starts_with(r#"{"id":7,"s":200,"b":"#), "{a}");
         let a = String::from_utf8(w.ws_message(&open, "8 /ui/state", &sys)).unwrap();
-        assert!(a.starts_with(r#"{"id":8,"s":200,"b":"["#) && a.contains(r#"\"\""#), "{a}");
+        assert!(
+            a.starts_with(r#"{"id":8,"s":200,"b":"["#) && a.contains(r#"\"\""#),
+            "{a}"
+        );
         // only the page calls, never the external client API or the stream itself
         for bad in ["9 /state", "9 /ui/events", "9 /ui/ws", "9 "] {
             let a = String::from_utf8(w.ws_message(&open, bad, &sys)).unwrap();
@@ -1323,12 +1501,20 @@ mod tests {
         assert!(a.contains(r#""s":403"#), "{a}");
         let mut cache = EventCache::default();
         let delta = w.events_delta(&mut cache).unwrap();
-        let first = String::from_utf8(WebState::ws_event(&delta, 7, 5_000_000_001)).unwrap();
-        assert!(first.starts_with(r#"{"ev":{"#) && first.ends_with(r#"},"seq":7,"tx_us":5000000001}"#), "{first}");
+        let mut second = EventCache::default();
+        assert_eq!(w.events_delta(&mut second).unwrap(), delta);
+        let first = String::from_utf8(WebState::ws_event(delta, 7, 5_000_000_001)).unwrap();
+        assert!(
+            first.starts_with(r#"{"ev":{"#) && first.ends_with(r#"},"seq":7,"tx_us":5000000001}"#),
+            "{first}"
+        );
         assert!(w.events_delta(&mut cache).is_none());
         let mut out = Vec::new();
         json_string("a\"b\\c\n\u{1}я", &mut out);
-        assert_eq!(String::from_utf8(out).unwrap(), "\"a\\\"b\\\\c\\n\\u0001я\"");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\"a\\\"b\\\\c\\n\\u0001я\""
+        );
     }
 
     #[test]
@@ -1491,8 +1677,8 @@ mod tests {
         assert!(!fresh.restore_layout(&bytes, hash ^ 1));
         assert!(fresh.restore_layout(&bytes, hash));
         assert!(!fresh.restore_layout(&bytes, hash));
-        assert_eq!(get(&mut fresh, "/ui/layout", &[]).body, bytes);
-        assert_eq!(get(&mut w, "/ui/layout", &[]).body, bytes);
+        assert_eq!(get(&mut fresh, "/ui/layout", &[]).body.as_ref(), bytes);
+        assert_eq!(get(&mut w, "/ui/layout", &[]).body.as_ref(), bytes);
     }
 
     #[test]

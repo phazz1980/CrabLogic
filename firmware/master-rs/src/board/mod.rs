@@ -57,7 +57,7 @@ use crab_master_rs::boot_guard::{self, Counter, Reset};
 use crab_master_rs::cycle::{self, Cycle};
 use crab_master_rs::protocol::{
     format_bus_module, format_pin, format_topic, parse_command, Command, Event, ParseError,
-    MAX_SLOTS,
+    TuneAction, TuneArgs, MAX_SLOTS,
 };
 use crab_master_rs::restart::Restart;
 use crab_master_rs::storage::{
@@ -90,17 +90,17 @@ const MAX_TICKS: u32 = 100_000;
 /// `math`, `tag_text` and `on_fault` are done by `crab-kernel` itself (its host and the pin leases).
 /// `retain` and `retain_text` keep values in NVS (`retain.rs`); UART blocks: `uart.rs`; PCF8574 expanders: `pcf.rs`.
 #[cfg(chip = "esp32c3")]
-const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,rv32imc";
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,rv32imc";
 // Run portable WASM on C6 until AOT is verified on that chip.
 #[cfg(chip = "esp32c6")]
-const MODCAPS: &str = "flashmod,abi5,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,esp32c6";
+const MODCAPS: &str = "flashmod,abi5,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,tune1,esp32c6";
 /// Classic ESP32: AOT images from a wamrc built with Espressif's LLVM, pre-linked by the editor
 /// (`crab-build/src/aot_xtensa.rs`) and run from flash through the instruction bus (`shim.c`).
 #[cfg(chip = "esp32")]
-const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,dac,restart,xtensa-esp32";
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,dac,restart,tune1,xtensa-esp32";
 /// ESP32-S3: AOT images from wamrc-esp (`--cpu=esp32s3`), pre-linked by the editor; no DAC.
 #[cfg(chip = "esp32s3")]
-const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,xtensa-esp32s3";
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,xtensa-esp32s3";
 
 type Module = WamrInstance<ModuleHost<BoardDevices>>;
 
@@ -325,29 +325,47 @@ impl Master {
     /// [`HEAP_RESERVE`] is refused before it starts, and one that did is undone
     /// (`specs/safety-audit`, item 9).
     fn load(&self, area: &Area) -> Result<(Module, u32), String> {
-        let before = free_heap();
+        if cfg!(chip = "esp32c6") && area.meta.mode == ExecutionMode::AotXip {
+            return Err("ESP32-C6 поддерживает только WASM".to_owned());
+        }
+        let caps = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
+        let before = unsafe { sys::heap_caps_get_free_size(caps) } as u32;
         let copy = match area.meta.mode {
             ExecutionMode::Interpreter => area.meta.len as u32,
             ExecutionMode::AotXip => 0,
         };
-        let need = area
-            .meta
-            .memory
-            .saturating_add(copy)
-            .saturating_add(MODULE_OVERHEAD);
-        if before < need.saturating_add(HEAP_RESERVE) {
-            return Err(low_memory(need, before));
-        }
         // SAFETY: an area is reused only after the module that runs from it is gone
         // (`put` and `del` drop the instance first).
         let bytes = unsafe { self.storage.flash().mapped(area.data_at(), area.meta.len) }
             .ok_or_else(|| "образ модуля выходит за раздел crabmod".to_owned())?;
         let mut memory = area.meta.memory;
+        if memory == 0 && area.meta.mode == ExecutionMode::Interpreter {
+            memory = crab_mem(bytes).unwrap_or(0);
+        }
+        let linear = if memory == 0 && area.meta.mode == ExecutionMode::Interpreter {
+            crab_master_rs::wamr::declared_memory(bytes)
+                .ok_or_else(|| "не удалось определить память WASM".to_owned())?
+        } else {
+            memory
+        };
+        if linear as usize > MAX_MEMORY {
+            return Err(format!(
+                "память модуля {linear} Б превышает лимит {MAX_MEMORY} Б"
+            ));
+        }
+        let need = linear.saturating_add(copy).saturating_add(MODULE_OVERHEAD);
+        if before < need.saturating_add(HEAP_RESERVE) {
+            return Err(low_memory(need, before));
+        }
+        let largest = unsafe { sys::heap_caps_get_largest_free_block(caps) } as u32;
+        let block = linear.max(copy);
+        if largest < block {
+            return Err(format!(
+                "нет непрерывного блока {block} Б, крупнейший {largest} Б, свободно {before} Б"
+            ));
+        }
         let image = match area.meta.mode {
             ExecutionMode::Interpreter => {
-                if memory == 0 {
-                    memory = crab_mem(bytes).unwrap_or(0);
-                }
                 // A failed Rust allocation aborts the firmware: the copy is reserved first, so
                 // a module that does not fit is an error, not a restart (`specs/safety-audit`).
                 let mut copy = Vec::new();
@@ -371,7 +389,7 @@ impl Master {
         let module = self
             .wamr
             .load_image(image, memory, &area.allow_list(), limits, host)?;
-        let after = free_heap();
+        let after = unsafe { sys::heap_caps_get_free_size(caps) } as u32;
         if after < HEAP_RESERVE {
             drop(module);
             return Err(low_memory(before.saturating_sub(after), before));
@@ -677,7 +695,7 @@ impl Master {
         } else if u.received == 0 {
             u.meta.mode = match data.get(..4) {
                 Some(b"\0asm") => ExecutionMode::Interpreter,
-                Some(b"\0aot") => ExecutionMode::AotXip,
+                Some(b"\0aot") if !cfg!(chip = "esp32c6") => ExecutionMode::AotXip,
                 _ => {
                     println!("err not a module");
                     io::with_input(|i| i.cancel_body());
@@ -834,6 +852,54 @@ impl Master {
         }
         words[index] = Word(word);
         println!("ok");
+    }
+
+    fn tune(&mut self, args: TuneArgs) -> Result<(bool, u32), &'static str> {
+        let index = self.slot(&args.name).ok_or("no such module")?;
+        let slot = &self.slots[index];
+        let area = self.storage.area(slot.at).ok_or("no stored module")?;
+        if area.meta.crc != args.crc {
+            return Err("module crc mismatch");
+        }
+        if slot.paused || slot.restart.waiting() {
+            return Err("module is not running");
+        }
+        let handle = slot.handle.ok_or("module is not running")?;
+        let module = self.kernel.get_mut(handle).ok_or("module is not running")?;
+        let ty = module.tune_type(args.slot)?;
+        let words = &mut module.host_mut().params;
+        let presence = MAX_SLOTS + 2 * args.slot;
+        let value = presence + 1;
+        match args.action {
+            TuneAction::Get => {
+                if let Some(pair) = words.get(presence..=value) {
+                    if pair[0].0 == 1 {
+                        return Ok((true, pair[1].0));
+                    }
+                }
+                Ok((false, 0))
+            }
+            TuneAction::Reset => {
+                if let Some(pair) = words.get_mut(presence..=value) {
+                    pair.fill(Word::default());
+                }
+                Ok((false, 0))
+            }
+            TuneAction::Set { ty: supplied, word } => {
+                if supplied != ty {
+                    return Err("parameter type mismatch");
+                }
+                if words.len() <= value {
+                    words
+                        .try_reserve_exact(value + 1 - words.len())
+                        .map_err(|_| "out of memory")?;
+                    words.resize(value + 1, Word::default());
+                }
+                words[value] = Word(word);
+                words[presence] = Word(1);
+                Ok((true, word))
+            }
+        }
     }
 
     fn force(&mut self, name: &str, index: usize, word: u32) {
@@ -1015,6 +1081,10 @@ impl Master {
             #[cfg(feature = "selftest")]
             Ok(Command::SetInput { name, index, word }) => self.set_word(&name, index, word, false),
             Ok(Command::SetParam { name, index, word }) => self.set_word(&name, index, word, true),
+            Ok(Command::Tune { request, args }) => match args.and_then(|args| self.tune(args)) {
+                Ok((on, word)) => println!("tune {request} ok {} {word:08x}", u8::from(on)),
+                Err(reason) => println!("tune {request} err {reason}"),
+            },
             Ok(Command::Outputs { name, count }) => snapshot::answer_outputs(&name, count),
             Ok(Command::DebugText { name, slot }) => snapshot::answer_debug_text(&name, slot),
             Ok(Command::Events { name }) => snapshot::answer_events(&name),
@@ -1067,11 +1137,7 @@ impl Master {
             }
             #[cfg(not(feature = "selftest"))]
             Ok(
-                Command::SelfTestHang
-                | Command::SelfTestPwm { .. }
-                | Command::SelfTestDac { .. }
-                | Command::PulseTest { .. }
-                | Command::PulseBench { .. },
+                Command::SelfTestHang | Command::SelfTestPwm { .. } | Command::SelfTestDac { .. },
             ) => {
                 println!("err selftest is not in this build")
             }

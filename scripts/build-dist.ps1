@@ -1,12 +1,16 @@
 ﻿# Release build of CrabLogic and assembly of the distribution folder and archive.
 # Usage: build.cmd (double-click) or `powershell -File scripts\build-dist.ps1 [-NoZip] [-Release]`. `-Release` (for a published release) leaves out the build-time mark.
-# `-BuildMaster` builds the Rust master for ESP32 and ESP32-C3 first (needs the esp toolchain);
+# -Release includes -BuildMaster and uses a fresh staging directory for all four chips;
 # without it the last built master images are copied into firmware\<chip>\.
 param([switch]$NoZip, [switch]$Release, [switch]$BuildMaster)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist\CrabLogic'
+if ($Release) {
+    $BuildMaster = $true
+    $dist = Join-Path $root ("dist\stage-" + [guid]::NewGuid().ToString("N") + "\CrabLogic")
+}
 $zip = Join-Path $root 'dist\CrabLogic.zip'
 $bins = 'crablogic-editor.exe', 'crablogic-mcp.exe', 'crablogic-web.exe', 'crablogic.exe', 'crablogic-pdf.exe'
 
@@ -131,6 +135,9 @@ Copy-Item (Join-Path $PSScriptRoot 'run-console.cmd') (Join-Path $dist 'run-cons
 
 # Rust master images (crab-build/src/flash.rs): firmware\<chip>\ with the ELF, the partition table
 # and info.toml (version, MODCAPS).
+$masterTarget = if ($env:CRAB_MASTER_TARGET_DIR) {
+    [IO.Path]::GetFullPath($env:CRAB_MASTER_TARGET_DIR)
+} else { Join-Path $root '.m' }
 $masterDir = Join-Path $root 'firmware\master-rs'
 $masters = @(
     @{ chip = 'esp32'; target = 'xtensa-esp32-espidf'; arch = 'xtensa-esp32' },
@@ -140,34 +147,54 @@ $masters = @(
 )
 if ($BuildMaster) {
     Write-Host '== Сборка Rust-мастера ==' -ForegroundColor Cyan
+    $previousLibclang = $env:LIBCLANG_PATH
+    $previousPythonUtf8 = $env:PYTHONUTF8
+    $previousTools = $env:ESP_IDF_TOOLS_INSTALL_DIR
+    if ($masterDir -match '[^\x00-\x7f]' -and $env:CRAB_MASTER_TARGET_DIR) {
+        # Keep component paths free of spaces and characters outside the Windows code page.
+        $stageRoot = Join-Path $masterTarget ("src-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+        $stageMaster = Join-Path $stageRoot 'firmware\master-rs'
+        New-Item -ItemType Directory -Path $stageMaster -ErrorAction Stop | Out-Null
+        Copy-Item -LiteralPath (Join-Path $root 'Cargo.toml') -Destination $stageRoot
+        New-Item -ItemType Junction -Path (Join-Path $stageRoot 'crates') -Target (Join-Path $root 'crates') | Out-Null
+        & robocopy $masterDir $stageMaster /E /XD target .git managed_components /R:1 /W:1 /NFL /NDL /NJH /NJS
+        if ($LASTEXITCODE -ge 8) { Fail 'Не удалось подготовить исходники мастера.' }
+        $masterDir = $stageMaster
+        if (-not $previousTools) { $env:ESP_IDF_TOOLS_INSTALL_DIR = "custom:$masterTarget\tools" }
+    }
+    $env:PYTHONUTF8 = '1'
     Push-Location $masterDir
     try {
-        & cargo build --release
+        & cargo build --release --target-dir $masterTarget
         if ($LASTEXITCODE -ne 0) { Fail 'мастер для ESP32-C3 не собран' }
-        $env:LIBCLANG_PATH = Join-Path $env:USERPROFILE '.rustup\toolchains\esp\xtensa-esp32-elf-clang\esp-clang\bin\libclang.dll'
-        & cargo +esp build --release --target xtensa-esp32-espidf
+        $rustupHome = (& rustup show home).Trim()
+        $env:LIBCLANG_PATH = Join-Path $rustupHome 'toolchains\esp\xtensa-esp32-elf-clang\esp-clang\bin\libclang.dll'
+        & cargo +esp build --release --target-dir $masterTarget --target xtensa-esp32-espidf
         if ($LASTEXITCODE -ne 0) { Fail 'мастер для ESP32 не собран' }
-        & cargo +esp build --release --target xtensa-esp32s3-espidf
+        & cargo +esp build --release --target-dir $masterTarget --target xtensa-esp32s3-espidf
         if ($LASTEXITCODE -ne 0) { Fail 'мастер для ESP32-S3 не собран' }
         $previousMcu = $env:MCU
         try {
             $env:MCU = 'esp32c6'
-            & cargo +esp build --release --target riscv32imac-esp-espidf
+            & cargo +esp build --release --target-dir $masterTarget --target riscv32imac-esp-espidf
             if ($LASTEXITCODE -ne 0) { Fail 'ESP32-C6 master build failed' }
         } finally {
             $env:MCU = $previousMcu
         }
     } finally {
         Pop-Location
-        $env:LIBCLANG_PATH = $null
+        $env:LIBCLANG_PATH = $previousLibclang
+        $env:PYTHONUTF8 = $previousPythonUtf8
+        $env:ESP_IDF_TOOLS_INSTALL_DIR = $previousTools
     }
 }
 $version = (Select-String -Path (Join-Path $masterDir 'Cargo.toml') -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
 $boardSrc = Get-Content (Join-Path $masterDir 'src\board\mod.rs') -Raw
 foreach ($m in $masters) {
-    $elf = Join-Path $root ".m\$($m.target)\release\crab-master-rs"
+    $elf = Join-Path $masterTarget "$($m.target)\release\crab-master-rs"
     $out = Join-Path $dist "firmware\$($m.chip)"
     if (-not (Test-Path $elf)) {
+        if ($BuildMaster) { Fail "Отсутствует обязательная прошивка $elf" }
         Write-Host "Пропуск: мастер для $($m.chip) не собран ($elf) — запустите с -BuildMaster." -ForegroundColor Yellow
         continue
     }
@@ -177,6 +204,10 @@ foreach ($m in $masters) {
     Copy-Item (Join-Path $masterDir $partitionName) (Join-Path $out 'partitions.csv') -Force
     $caps = [regex]::Match($boardSrc, 'const MODCAPS: &str = "([^"]*' + [regex]::Escape($m.arch) + ')"').Groups[1].Value
     "version = `"$version`"`nmodcaps = `"$caps`"`n" | Set-Content -Encoding utf8 (Join-Path $out 'info.toml')
+    if ($BuildMaster) {
+        & node (Join-Path $PSScriptRoot 'check-master.cjs') (Join-Path $out 'crab-master-rs.elf') $m.chip $version $caps
+        if ($LASTEXITCODE -ne 0) { Fail "ELF не соответствует исходникам для $($m.chip)" }
+    }
     Write-Host "Мастер $($m.chip): $([math]::Round((Get-Item $elf).Length / 1MB, 1)) МБ (ELF)"
 }
 
@@ -206,6 +237,9 @@ if (-not $NoZip) {
     try {
         [System.IO.Compression.ZipFile]::CreateFromDirectory(
             $dist, $stagedZip, [System.IO.Compression.CompressionLevel]::Fastest, $true)
+        if ($BuildMaster) {
+            & (Join-Path $PSScriptRoot 'check-master-zip.ps1') -Archive $stagedZip -Stage $dist
+        }
         if (Test-Path -LiteralPath $zip) {
             $previous = Get-Item -LiteralPath $zip -Force
             if ($previous.PSIsContainer -or ($previous.Attributes -band [IO.FileAttributes]::ReparsePoint)) {

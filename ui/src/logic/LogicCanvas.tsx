@@ -89,6 +89,7 @@ export interface LogicCanvasProps {
   /** The simulation mode is on; its frames come from simStore. */
   simOn: boolean;
   debugOn: boolean;
+  onOpenDebugParams?: (blockId: string) => void;
   /** Sets a hand-set output of the simulation (errors are shown by the App). */
   onSimSet: SimSetFn;
   /** A mark of a link to a page widget was clicked: open that view. */
@@ -213,6 +214,7 @@ function CanvasInner({
   onFocusMissed,
   simOn,
   debugOn,
+  onOpenDebugParams,
   onSimSet,
   onOpenPage,
   dark,
@@ -680,6 +682,13 @@ function CanvasInner({
       setMenu({ x, y, items: [{
         label: "Добавить на график",
         onSelect: () => void invoke("open_plot", { port }).catch((e) => setToast(errorText(e))),
+      }] });
+      return;
+    }
+    if (debugOn && !target.port) {
+      if (onOpenDebugParams) setMenu({ x, y, items: [{
+        label: "Параметры отладки…",
+        onSelect: () => onOpenDebugParams(target.block),
       }] });
       return;
     }

@@ -942,6 +942,36 @@ fn debug_set_value(
     debug::set_value(&app, index, &mode, value.as_ref())
 }
 
+/// Read the effective, live settings of a block from the module the board is running.
+#[tauri::command]
+async fn debug_params(app: AppHandle, block: String) -> Result<debug::params::Params, String> {
+    tauri::async_runtime::spawn_blocking(move || debug::params::read(&app, &block))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Set or clear a temporary scalar override; resolve only after the board confirms it.
+#[tauri::command]
+async fn debug_set_param(
+    app: AppHandle,
+    session_id: String,
+    block: String,
+    param: String,
+    value: Value,
+) -> Result<debug::params::ParamState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        debug::params::write(
+            &app,
+            &session_id,
+            &block,
+            &param,
+            (!value.is_null()).then_some(&value),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Forces the output `port` (`"block.port"`) to `value`.
 #[tauri::command]
 fn debug_set(app: AppHandle, port: String, value: Value) -> Result<(), String> {
@@ -1116,6 +1146,8 @@ pub fn run() {
             monitor_start,
             debug_reset_stats,
             debug_set_value,
+            debug_params,
+            debug_set_param,
             debug::plots::open_plot,
             debug::plots::plot_frame,
             debug::plots::remove_plot,

@@ -59,7 +59,7 @@
     var widgets = [];
     (d.i || []).forEach(function (it, idx) {
       var t = CL.resolveType(it.k || 'number');
-      var id = 'w' + idx;
+      var id = it.id ? 'w:' + it.id : 'w' + idx;
       var props = CL.defaultProps(t);
       if (t === 'label') props.text = it.l || '';
       else if ('label' in props) props.label = it.l || '';
@@ -98,7 +98,18 @@
     });
   }
 
+  var modelVersion;
   function start(raw) {
+    var stale = false;
+    function checkModel(version) {
+      if (!stale && modelVersion && version !== modelVersion) {
+        stale = true;
+        root.inert = true;
+        stopEvents();
+        location.reload();
+      }
+      return !stale;
+    }
     var isDash = raw && raw.version >= 1 && Array.isArray(raw.widgets);
     var model = isDash ? CL.migrate(raw) : legacyToModel(raw || {});
     var rawWidgets = isDash ? (raw.widgets || []) : [];
@@ -135,13 +146,57 @@
     }
 
     var panel = new CL.Panel(root, model, { showHeader: true, edit: false, writeHoldMs: 0 });
+    // This page has a fixed model. Coalesce only rendering, never button writes,
+    // state changes, trend samples or log lines.
+    var widgetById = Object.create(null), historyTags = Object.create(null);
+    (model.widgets || []).forEach(function (w) {
+      widgetById[w.id] = w;
+      if (w.type === 'trend') {
+        Object.keys(w.bind || {}).forEach(function (name) { historyTags[w.bind[name]] = true; });
+      }
+    });
+    if (panel._record && panel._viewFor && panel._refresh && window.requestAnimationFrame) {
+      var record = panel._record, dirty = new Set(), scheduled = false;
+      panel._record = function (tag, ts, value, quality) {
+        if (historyTags[tag]) record.call(panel, tag, ts, value, quality);
+      };
+      function renderWidget(id) {
+        var inst = panel.instances[id], widget = widgetById[id];
+        if (inst && widget) inst.update(panel._viewFor(widget));
+      }
+      panel._refresh = function (id) {
+        var widget = widgetById[id];
+        if (!widget || widget.type === 'logger' || widget.type === 'trend' || BOOL_TYPES[widget.type]) {
+          renderWidget(id);
+          return;
+        }
+        dirty.add(id);
+        if (!scheduled) {
+          scheduled = true;
+          window.requestAnimationFrame(function () {
+            scheduled = false;
+            dirty.forEach(renderWidget);
+            dirty.clear();
+          });
+        }
+      };
+    }
     var writes = Object.create(null), revisions = Object.create(null), revision = 0;
     if (panel.setConnStatus) panel.setConnStatus({ state: 'connected', message: '' });
 
     panel.onWrite(function (ev) {
+      if (stale) return;
       var idx = ev.widget in idxByWidget ? idxByWidget[ev.widget] : idxByTag[ev.tag];
       if (typeof idx !== 'number') return;
       var val = typeof ev.value === 'boolean' ? (ev.value ? 1 : 0) : ev.value;
+      try {
+        if (String(val).indexOf('\0') >= 0 ||
+            encodeURIComponent(String(val)).replace(/%../g, 'x').length > 128) throw Error();
+      } catch (_) {
+        window.alert('Некорректный текст. Допускается до 128 байт UTF-8 без нулевого символа.');
+        refreshState();
+        return;
+      }
       revisions[idx] = ++revision;
       var entry = writes[idx];
       if (entry) {
@@ -158,11 +213,13 @@
       var entry = writes[idx];
       entry.value = val;
       entry.confirmed = false;
-      var uri = '/ui/set?i=' + idx + '&v=' + encodeURIComponent(String(val));
+      var uri = '/ui/set?i=' + idx + '&v=' + encodeURIComponent(String(val)) + (modelVersion ? '&model=' + modelVersion : '');
       var controller = new AbortController();
       var timeout = setTimeout(function () { controller.abort(); }, 3000);
-      function finish() {
+      function finish(reply) {
         clearTimeout(timeout);
+        if (reply && (reply.status === 409 || reply.s === 409)) checkModel(null);
+        if (stale) return;
         if (entry.queue.length) return sendWrite(idx, entry.queue.shift());
         delete writes[idx];
         revisions[idx] = ++revision;
@@ -171,7 +228,7 @@
       }
       if (wsOpen) {
         // over the open socket; no answer within its timeout counts as a failed write
-        wsCall(uri, function () { finish(); });
+        wsCall(uri, function (_, reply) { finish(reply); });
         return;
       }
       F(uri, controller.signal)
@@ -197,20 +254,28 @@
       try { ws.send(id + ' ' + uri); }
       catch (e) { clearTimeout(timer); delete wsWait[id]; done(false); }
     }
-    var tags = Object.keys(idxByTag);
+    var tags = Object.keys(idxByTag), byIndex = Object.create(null);
+    tags.forEach(function (tag) {
+      var i = idxByTag[tag];
+      (byIndex[i] || (byIndex[i] = [])).push(tag);
+    });
     function scheduleState(delay) {
       clearTimeout(stateTimer);
       stateTimer = setTimeout(pollState, delay);
     }
     function refreshState() {
-      if (!tags.length || document.hidden) return;
+      if (stale || (!tags.length && !modelVersion) || document.hidden) return;
       if (stateBusy) stateAgain = true;
       else scheduleState(0);
     }
     function applyState(values, pollRevision) {
       if (!values || typeof values !== 'object') return;
+      if (stale || (pollRevision === undefined && !checkModel(values._model))) return;
       var batch = {};
-      tags.forEach(function (tag) {
+      Object.keys(values).forEach(function (key) {
+        (byIndex[key] || []).forEach(updateTag);
+      });
+      function updateTag(tag) {
         var idx = idxByTag[tag];
         if (pollRevision !== undefined && revisions[idx] > pollRevision) return;
         if (Object.prototype.hasOwnProperty.call(values, idx)) {
@@ -224,13 +289,14 @@
             entry.confirmed = true;
           }
           if (pollRevision === undefined) revisions[idx] = ++revision;
+          if (pollRevision !== undefined && !revisions[idx]) revisions[idx] = ++revision;
           batch[tag] = boolTags[tag] ? (v !== 0 && v !== false && v !== '0') : v;
         }
-      });
+      }
       panel.update(batch);
     }
     function pollState() {
-      if (stateBusy) return;
+      if (stale || stateBusy) return;
       stateBusy = true;
       var started = performance.now();
       var pollRevision = revision;
@@ -239,7 +305,7 @@
       var timeout = setTimeout(function () { controller.abort(); }, 3000);
       F('/ui/state', controller.signal)
         .then(function (r) {
-          if (!r.ok) throw new Error('state request failed');
+          if (!r.ok || !checkModel(r.headers && r.headers.get('X-Crab-Model'))) throw new Error('state request failed');
           return r.json();
         })
         .then(function (values) { applyState(values, pollRevision); })
@@ -256,8 +322,14 @@
             Math.max(75, 200 - (performance.now() - started)));
         });
     }
+    function endSocket() {
+      ws = null; wsOpen = false; streamLive = false;
+      Object.keys(wsWait).forEach(function (id) {
+        var f = wsWait[id]; delete wsWait[id]; f({ s: 0 });
+      });
+    }
     function startEvents() {
-      if (ws || stream || document.hidden) return;
+      if (stale || ws || stream || document.hidden) return;
       if (wsFailed || typeof WebSocket === 'undefined') return startSse();
       var s, gotMessage = false;
       try {
@@ -281,10 +353,9 @@
       };
       s.onclose = function () {
         if (ws !== s) return;
-        ws = null; wsOpen = false; streamLive = false;
+        endSocket();
         // a socket that never spoke (old firmware, refused, blocked) is given up for this page
         if (!gotMessage) wsFailed = true;
-        Object.keys(wsWait).forEach(function (id) { var f = wsWait[id]; delete wsWait[id]; f({ s: 0 }); });
         if (document.hidden) return;
         refreshState();
         clearTimeout(retryTimer);
@@ -292,7 +363,7 @@
       };
     }
     function startSse() {
-      if (stream || document.hidden || typeof TextDecoder === 'undefined') return;
+      if (stale || stream || document.hidden || typeof TextDecoder === 'undefined') return;
       var conn = { controller: new AbortController(), watchdog: null };
       stream = conn;
       function armWatchdog() {
@@ -343,7 +414,7 @@
       clearTimeout(retryTimer);
       if (ws) {
         var s = ws;
-        ws = null; wsOpen = false; streamLive = false;
+        endSocket();
         s.close();
       }
       if (stream) {
@@ -354,7 +425,7 @@
         conn.controller.abort();
       }
     }
-    if (tags.length) {
+    if (tags.length || modelVersion) {
       document.addEventListener('visibilitychange', function () {
         if (document.hidden) {
           stopEvents();
@@ -365,6 +436,7 @@
       startEvents();
     }
 
+    var histories = [];
     (model.widgets || []).forEach(function (w, wi) {
       if (w.type !== 'trend') return;
       var rawW = rawWidgets[wi];
@@ -372,22 +444,48 @@
       if (idx === null) return;
       var tag = (w.bind && w.bind.value) || w.id;
       function loadHist() {
+        if (stale) return;
+        var requested = Date.now();
         F('/ui/hist?i=' + idx)
-          .then(function (r) { return r.json(); })
+          .then(function (r) {
+            if (!r.ok || !checkModel(r.headers && r.headers.get('X-Crab-Model'))) return;
+            return r.json();
+          })
           .then(function (pts) {
-            if (!Array.isArray(pts) || !pts.length) return;
-            var batch = {};
-            batch[tag] = pts[pts.length - 1];
-            panel.update(batch);
+            if (stale || !Array.isArray(pts) || !pts.length || !panel.history) return;
+            var live = panel.history[tag] || [];
+            var step = Math.max(1, Math.floor((raw.i && raw.i[idx] && raw.i[idx].s) || 1)) * 1000;
+            var end = live.length ? Math.min(requested, live[0][0] - step) : requested;
+            panel.history[tag] = pts.map(function (value, i) {
+              return [end - (pts.length - 1 - i) * step, value];
+            }).concat(live);
+            if (panel._refresh) panel._refresh(w.id);
           })
           .catch(function () {});
       }
-      // The first state response takes priority over chart history.
-      setTimeout(function () {
-        loadHist();
-        setInterval(loadHist, 5000);
-      }, 600 + 100 * (wi % 10));
+      histories.push({ page: w.page || 0, delay: 600 + 100 * (wi % 10), load: loadHist });
     });
+    if (histories.length) {
+      function loadVisibleHistory() {
+        histories.forEach(function (h) {
+          if (h.page !== (panel.page || 0) || h.queued || h.loaded) return;
+          h.queued = true;
+          setTimeout(function () {
+            h.queued = false;
+            if (h.page !== (panel.page || 0)) return;
+            h.loaded = true;
+            h.load();
+          }, h.delay);
+        });
+      }
+      var renderPage = panel.render;
+      panel.render = function () {
+        var result = renderPage.apply(this, arguments);
+        loadVisibleHistory();
+        return result;
+      };
+      loadVisibleHistory();
+    }
 
     if (model.system !== false) {
       // The device owns the system card. Never render the designer's model summary.
@@ -473,6 +571,7 @@
   F('/ui/layout')
     .then(function (r) {
       if (r.status === 403) { showLogin(K !== ''); throw 0; }
+      modelVersion = r.headers && r.headers.get('X-Crab-Model');
       return r.json();
     })
     .then(start)

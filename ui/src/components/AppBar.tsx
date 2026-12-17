@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SettingsIcon } from "@/components/SettingsIcon";
 import { DebugMuted } from "@/components/DebugMuted";
 import {
-  Bug,
   Check,
   ChevronRight,
   Download,
@@ -38,7 +37,6 @@ interface BurgerMenuProps {
   status: Status | null;
   busy: boolean;
   simOn: boolean;
-  debugMode: boolean;
   selectedPort: string | null;
   theme: ThemeControls;
   onNew: (example?: string) => void;
@@ -51,7 +49,7 @@ interface BurgerMenuProps {
   onRedo: () => void;
   onCheck: () => void;
   onBuild: () => void;
-  onUpload: (port: string | null, debug: boolean) => void;
+  onUpload: (port: string | null) => void;
   onFlash: (port: string | null) => void;
   onPull: (port: string | null) => void;
   onToggleSim: () => void;
@@ -91,7 +89,6 @@ function BurgerMenu({
   status,
   busy,
   simOn,
-  debugMode,
   selectedPort,
   theme,
   onNew,
@@ -273,7 +270,7 @@ function BurgerMenu({
                   label="Залить модули"
                   shortcut="F5"
                   disabled={!hasProject || !idle}
-                  onClick={() => pick(() => onUpload(selectedPort, debugMode))}
+                  onClick={() => pick(() => onUpload(selectedPort))}
                 />
                 <MenuAction
                   label="Залить мастер-прошивку"
@@ -441,7 +438,7 @@ export interface AppBarProps {
   busy: boolean;
   onCheck: () => void;
   onBuild: () => void;
-  onUpload: (port: string | null, debug: boolean) => void;
+  onUpload: (port: string | null) => void;
   onFlash: (port: string | null) => void;
   /** Reads the project copy stored on the board into a new project. */
   onPull: (port: string | null) => void;
@@ -456,8 +453,8 @@ export interface AppBarProps {
   debugStatus: string;
   /** How many ports are forced by hand. */
   debugForced: number;
-  /** Connects on the selected port (null for the default), or disconnects when connected. */
-  onToggleDebug: (port: string | null) => void;
+  /** Connect/disconnect on the selected link; the Shift modifier requests a fresh debug upload. */
+  onToggleDebug: (port: string | null, force: boolean) => void;
   onReleaseDebug: () => void;
   /** The diagnostics window of the debug link is open. */
   diagOpen: boolean;
@@ -509,7 +506,6 @@ export function AppBar({
 }: AppBarProps) {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [scanningPorts, setScanningPorts] = useState(false);
-  const [debugMode, setDebugMode] = useState(false);
 
   const scanPorts = useCallback(async () => {
     setScanningPorts(true);
@@ -535,6 +531,7 @@ export function AppBar({
   const selectedPort = linkOf(port);
   /** The master firmware goes over USB only. */
   const netLink = selectedPort?.startsWith("tcp:") ?? false;
+  const flashDisabled = actionsOff || netLink;
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-2 text-card-foreground">
@@ -544,7 +541,6 @@ export function AppBar({
         status={status}
         busy={busy}
         simOn={simOn}
-        debugMode={debugMode}
         selectedPort={selectedPort}
         theme={theme}
         onNew={onNew}
@@ -626,26 +622,32 @@ export function AppBar({
         </Tooltip>
       ) : (
         <>
-          <Tooltip content={netLink ? "Мастер-прошивка заливается только по USB" : "Залить мастер-прошивку на плату"}>
+          <Tooltip
+            content={netLink ? "Мастер-прошивка заливается только по USB" : "Залить мастер-прошивку на плату"}
+            className={flashDisabled ? "cursor-not-allowed" : undefined}
+          >
             <Button
               variant="ghost"
               size="icon"
               aria-label="Залить мастер-прошивку"
               onClick={() => onFlash(selectedPort)}
-              disabled={actionsOff || netLink}
+              disabled={flashDisabled}
             >
-              <Upload />
+              <Package />
             </Button>
           </Tooltip>
-          <Tooltip content="Залить модули (F5): листы схемы на плату без перепрошивки">
+          <Tooltip
+            content="Залить модули (F5): листы схемы на плату без перепрошивки"
+            className={actionsOff ? "cursor-not-allowed" : undefined}
+          >
             <Button
               variant="ghost"
               size="icon"
               aria-label="Залить модули"
-              onClick={() => onUpload(selectedPort, debugMode)}
+              onClick={() => onUpload(selectedPort)}
               disabled={actionsOff}
             >
-              <Package />
+              <Upload />
             </Button>
           </Tooltip>
           <Tooltip content="Выгрузить проект из контроллера: копия, которую заливка кладёт на плату">
@@ -657,18 +659,6 @@ export function AppBar({
               disabled={busy}
             >
               <Download />
-            </Button>
-          </Tooltip>
-          <Tooltip content="С отладкой: после заливки модулей подключиться к плате">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="С отладкой"
-              aria-pressed={debugMode}
-              onClick={() => setDebugMode((v) => !v)}
-              className={cn(debugMode && "bg-accent text-accent-foreground")}
-            >
-              <Bug />
             </Button>
           </Tooltip>
         </>
@@ -694,10 +684,8 @@ export function AppBar({
         <Tooltip
           content={
             debugConnecting
-              ? "Подключение к отладке…"
-              : debugOn
-                ? `Отключиться от отладки · ${debugStatus}`
-                : "Подключиться к отладке"
+              ? "Выполняю действие с отладкой…"
+              : `${debugOn ? `Отключиться от отладки · ${debugStatus}` : "Подключиться к отладке"}. Shift+щелчок или Shift+Enter: перезалить схему с отладкой`
           }
         >
           <Button
@@ -705,8 +693,14 @@ export function AppBar({
             size="icon"
             aria-label={debugOn ? "Отключиться от отладки" : "Подключиться к отладке"}
             aria-pressed={debugOn}
-            onClick={() => onToggleDebug(selectedPort)}
-            disabled={debugConnecting || (!debugOn && actionsOff)}
+            aria-keyshortcuts="Shift+Enter"
+            onClick={(event) => onToggleDebug(selectedPort, event.shiftKey)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || !event.shiftKey) return;
+              event.preventDefault();
+              if (!event.repeat) onToggleDebug(selectedPort, true);
+            }}
+            disabled={debugConnecting || actionsOff}
             className={debugOn ? "bg-accent text-accent-foreground" : undefined}
           >
             {debugConnecting ? <LoaderCircle className="animate-spin" /> : debugOn ? <Unlink /> : <Link2 />}

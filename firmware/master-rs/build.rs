@@ -43,7 +43,8 @@ fn main() {
     let wamrc = env::var("CRAB_WAMRC")
         .map(PathBuf::from)
         .unwrap_or_else(|_| root.join(".deps/wamrc/wamrc.exe"));
-    if !wamrc.exists() {
+    let build_aot = target != "riscv32imac-esp-espidf";
+    if build_aot && !wamrc.exists() {
         panic!(
             "не найден wamrc ({}): положите его в .deps/wamrc или задайте CRAB_WAMRC (см. README)",
             wamrc.display()
@@ -61,7 +62,9 @@ fn main() {
         let wasm = wat::parse_file(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let wasm_path = out.join(format!("{name}.wasm"));
         fs::write(&wasm_path, wasm).unwrap();
-        aot(&wamrc, &wasm_path, &out.join(format!("{name}.aot")));
+        if build_aot {
+            aot(&wamrc, &wasm_path, &out.join(format!("{name}.aot")));
+        }
     }
 }
 

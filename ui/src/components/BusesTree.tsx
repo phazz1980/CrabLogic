@@ -192,9 +192,7 @@ export function ModbusFolder({ groups, actions, enabled, tcpAvailable = false }:
     try {
       await api.serviceEdit({ action: "toggle", kind: "modbus", on });
       await actions.onReload();
-      if (groups.some((g) => g.blocks.length > 0)) {
-        actions.onNotice("Настройка Modbus применится после загрузки проекта и перезапуска контроллера.");
-      }
+      actions.onNotice("Настройка Modbus применится после загрузки проекта и перезапуска контроллера.");
     } catch (error) {
       actions.onError(error);
     }
@@ -224,9 +222,7 @@ export function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions
     try {
       await api.serviceEdit({ action: "toggle", kind: "zigbee", on });
       await actions.onReload();
-      if (zigbee.join.length + zigbee.on_off.length > 0) {
-        actions.onNotice("Настройки Zigbee применятся после загрузки проекта и перезапуска контроллера.");
-      }
+      actions.onNotice("Настройки Zigbee применятся после загрузки проекта и перезапуска контроллера.");
     } catch (error) {
       actions.onError(error);
     }
@@ -305,8 +301,7 @@ export function UartFolder({ uart, actions }: { uart: UartTree; actions: BusActi
       defaultOpen={used}
     >
       <p className="px-2 text-[11px] leading-snug text-muted-foreground">
-        USB — заливка, отладка и монитор порта, без настроек. UART0 у ESP32 занят USB-мостом, у ESP32-C3/S3 — свободный
-        порт.
+        USB — заливка, отладка и монитор порта, без настроек. UART0 — консоль мастера. Для смены настроек UART загрузите проект и перезапустите контроллер.
       </p>
       {uart.ports.map(portRow)}
       <SubGroup

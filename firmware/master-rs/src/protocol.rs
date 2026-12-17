@@ -71,6 +71,11 @@ pub enum Command {
         index: usize,
         word: u32,
     },
+    /// A parsed tuning request, retaining the request ID even when its arguments are invalid.
+    Tune {
+        request: u32,
+        args: Result<TuneArgs, &'static str>,
+    },
     /// Reads the first `count` outputs of a module.
     Outputs {
         name: String,
@@ -339,6 +344,82 @@ fn parse_bus<'a>(
     Ok(parsed)
 }
 
+pub const MAX_TUNE_SLOTS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TuneArgs {
+    pub name: String,
+    pub crc: u32,
+    pub slot: usize,
+    pub action: TuneAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TuneAction {
+    Get,
+    Reset,
+    Set { ty: u32, word: u32 },
+}
+
+fn tune_args<'a>(args: &mut impl Iterator<Item = &'a str>) -> Result<TuneArgs, &'static str> {
+    let name = args.next().and_then(|s| name(s).ok()).ok_or("bad module")?;
+    let crc = args
+        .next()
+        .filter(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|s| u32::from_str_radix(s, 16).ok())
+        .ok_or("bad crc")?;
+    let slot = args
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&x| x < MAX_TUNE_SLOTS)
+        .ok_or("bad slot")?;
+    let action = match args.next() {
+        Some("get") => TuneAction::Get,
+        Some("reset") => TuneAction::Reset,
+        Some(kind @ ("b" | "i" | "f" | "ms")) => {
+            let value = args.next().ok_or("missing value")?;
+            let (ty, word) = match kind {
+                "b" => (
+                    1,
+                    match value {
+                        "0" => 0,
+                        "1" => 1,
+                        _ => return Err("bad bool"),
+                    },
+                ),
+                "i" => (2, value.parse::<i32>().map_err(|_| "bad integer")? as u32),
+                "f" => {
+                    let v = value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or("bad float")?;
+                    (3, v.to_bits())
+                }
+                _ => {
+                    let v = value
+                        .parse::<i32>()
+                        .ok()
+                        .filter(|&v| v >= 0)
+                        .ok_or("bad duration")?;
+                    (4, v as u32)
+                }
+            };
+            TuneAction::Set { ty, word }
+        }
+        _ => return Err("bad action"),
+    };
+    if args.next().is_some() {
+        return Err("extra argument");
+    }
+    Ok(TuneArgs {
+        name,
+        crc,
+        slot,
+        action,
+    })
+}
+
 /// Parses one command line (without its newline). The image of a `put` is not a line: see
 /// [`Input`].
 pub fn parse_command(line: &str) -> Result<Command, ParseError> {
@@ -389,6 +470,13 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
         "swap" => Command::Swap {
             name: name(one(&mut args)?)?,
         },
+        "tune" => {
+            let request = number::<u32>(&mut args)?;
+            return Ok(Command::Tune {
+                request,
+                args: tune_args(&mut args),
+            });
+        }
         "in" | "param" | "force" => {
             let module = name(one(&mut args)?)?;
             let limit = if command == "force" {
@@ -902,6 +990,45 @@ mod core_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tune_words_and_bounds() {
+        use super::*;
+        let get = |text: &str| match parse_command(text).unwrap() {
+            Command::Tune { request: 7, args } => args.map(|a| a.action),
+            other => panic!("unexpected tuning response: {other:?}"),
+        };
+        assert_eq!(get("tune 7 logic deadBEEF 63 get"), Ok(TuneAction::Get));
+        assert_eq!(get("tune 7 logic deadbeef 0 reset"), Ok(TuneAction::Reset));
+        for (value, ty, word) in [
+            ("b 0", 1, 0),
+            ("b 1", 1, 1),
+            ("i -2147483648", 2, 0x80000000),
+            ("f 1.25e-1", 3, 0.125_f32.to_bits()),
+            ("ms 2147483647", 4, 2147483647),
+        ] {
+            assert_eq!(
+                get(&alloc::format!("tune 7 logic deadbeef 0 {value}")),
+                Ok(TuneAction::Set { ty, word })
+            );
+        }
+        for args in [
+            "logic deadbeef 64 get",
+            "logic ee 0 get",
+            "logic deadbeeg 0 get",
+            "logic deadbeef 0 get 1",
+            "logic deadbeef 0 b 2",
+            "logic deadbeef 0 i 2147483648",
+            "logic deadbeef 0 f NaN",
+            "logic deadbeef 0 f 1e40",
+            "logic deadbeef 0 ms -1",
+            "logic deadbeef 0 ms 2147483648",
+            "logic deadbeef 0 i",
+        ] {
+            assert!(get(&alloc::format!("tune 7 {args}")).is_err(), "{args}");
+        }
+        assert!(parse_command("tune 4294967296 logic deadbeef 0 get").is_err());
+        assert!(parse_command("param logic 8 i 1").is_err());
+    }
     use super::*;
 
     #[test]

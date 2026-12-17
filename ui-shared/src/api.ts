@@ -2120,3 +2120,28 @@ export function helpPage(id: string): Promise<string> {
   }
   return callBackend<string>("help_page", { id });
 }
+
+// Temporary overrides belong to a hardware debug session, not to project data.
+export interface DebugParam {
+  name: string;
+  label: string;
+  kind: "bool" | "int" | "float" | "duration";
+  min: number | null;
+  max: number | null;
+  default_value: boolean | number;
+  value: boolean | number;
+  overridden: boolean;
+}
+
+export interface DebugParams {
+  session_id: string;
+  params: DebugParam[];
+}
+
+export function debugParams(block: string): Promise<DebugParams> {
+  return callBackend<DebugParams>("debug_params", { block });
+}
+
+export function debugSetParam(sessionId: string, block: string, param: string, value: boolean | number | null) {
+  return callBackend<Pick<DebugParam, "value" | "overridden">>("debug_set_param", { sessionId, block, param, value });
+}

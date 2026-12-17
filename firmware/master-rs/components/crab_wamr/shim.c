@@ -9,7 +9,9 @@
 #include "wasm_export.h"
 #include "wasm_runtime_common.h"
 #include "wasm.h"
+#if WASM_ENABLE_AOT
 #include "aot_runtime.h"
+#endif
 #include "sdkconfig.h"
 #if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32S3
 #include "soc/soc.h"
@@ -41,11 +43,13 @@ static int set_memory(wasm_module_t m, uint32_t bytes)
         if (w->memory_count)
             mem = &w->memories[0];
     }
+#if WASM_ENABLE_AOT
     else {
         AOTModule *a = (AOTModule *)m;
         if (a->memory_count)
             mem = &a->memories[0];
     }
+#endif
     if (!mem)
         return -1;
     // A module that declares no memory keeps none (saves one page of heap).
@@ -78,6 +82,7 @@ static struct {
 
 // For an AOT module loaded in indirect (XIP) mode straight from flash: point the function
 // table at the instruction-bus alias of the text. Returns -1 if the text is not in DROM.
+#if WASM_ENABLE_AOT
 static int aot_to_ibus(AOTModule *a)
 {
 #if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32S3
@@ -138,6 +143,7 @@ static int aot_to_ibus(AOTModule *a)
 #endif
 }
 
+#endif
 // Unloads a module and, on the classic ESP32, drops its instruction-bus mapping.
 void crab_wamr_unload(wasm_module_t m)
 {
@@ -192,6 +198,7 @@ wasm_module_t crab_wamr_load(uint8_t *buf, uint32_t len, uint32_t memory, char *
     wasm_module_t m = wasm_runtime_load(buf, len, err, err_len);
     if (!m)
         return NULL;
+#if WASM_ENABLE_AOT
     if (((WASMModuleCommon *)m)->module_type == Wasm_Module_AoT) {
         AOTModule *a = (AOTModule *)m;
 #if CONFIG_IDF_TARGET_ESP32
@@ -210,13 +217,19 @@ wasm_module_t crab_wamr_load(uint8_t *buf, uint32_t len, uint32_t memory, char *
             return NULL;
         }
     }
+#endif
     set_memory(m, memory);
     return m;
 }
 
 int crab_wamr_is_aot(wasm_module_t m)
 {
+#if WASM_ENABLE_AOT
     return ((WASMModuleCommon *)m)->module_type == Wasm_Module_AoT;
+#else
+    (void)m;
+    return 0;
+#endif
 }
 
 // Import `index` of the module; returns 1 for a function import.

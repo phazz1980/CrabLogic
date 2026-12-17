@@ -58,9 +58,40 @@ pub fn crab_mem(wasm: &[u8]) -> Option<u32> {
     None
 }
 
+/// Initial memory in a module without a crab.mem override (one defined WASM32 memory).
+pub fn declared_memory(wasm: &[u8]) -> Option<u32> {
+    let mut pos = 8;
+    if !wasm.starts_with(b"\0asm\x01\0\0\0") {
+        return None;
+    }
+    while let Some(&id) = wasm.get(pos) {
+        pos += 1;
+        let size = leb(wasm, &mut pos)? as usize;
+        let section = wasm.get(pos..pos.checked_add(size)?)?;
+        pos += size;
+        if id == 5 {
+            let mut at = 0;
+            if leb(section, &mut at)? != 1 || leb(section, &mut at)? > 1 {
+                return None;
+            }
+            return Some(leb(section, &mut at)?.saturating_mul(65536));
+        }
+    }
+    Some(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_without_custom_section() {
+        assert_eq!(
+            declared_memory(b"\0asm\x01\0\0\0\x05\x03\x01\0\x02"),
+            Some(131072)
+        );
+        assert_eq!(declared_memory(b"\0asm\x01\0\0\0\x05\x03\x01\0"), None);
+    }
 
     #[test]
     fn crab_mem_is_read_from_the_custom_section() {

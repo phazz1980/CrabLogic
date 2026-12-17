@@ -14,12 +14,30 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Device page SSE and polling
+        run: node scripts/test-device-page-poll.cjs
+
+      - name: Device page WebSocket lifecycle
+        run: node scripts/test-device-page-ws.cjs
+
+      - name: Master host tests
+        run: cargo test --manifest-path firmware/master-rs/Cargo.toml
+
+      - name: Run tests
+        run: cargo test -p crab-core -p crab-schematic -p crab-editor -p crab-cli -p crab-codegen -p crab-sim -j 4
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -29,6 +47,3 @@ jobs:
 
       - name: Check workspace compilation
         run: cargo clippy --workspace --lib --bins -j 4
-
-      - name: Run tests
-        run: cargo test -p crab-core -p crab-schematic -p crab-editor -p crab-cli -j 4

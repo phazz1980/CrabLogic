@@ -75,7 +75,8 @@ pub fn plot_frame(app: AppHandle, seconds: u32) -> Result<Frame, String> {
             .iter()
             .filter_map(|p| run.outputs.iter().find(|o| o.key == *p))
             .collect();
-        Ok(run.session.read_live(|live| {
+        drop(ports);
+        let mut frame = run.session.read_live(|live| {
             let now = live
                 .clock
                 .map_or(0.0, |clock| clock.elapsed().as_secs_f64());
@@ -88,11 +89,7 @@ pub fn plot_frame(app: AppHandle, seconds: u32) -> Result<Frame, String> {
                     Trace {
                         name: o.key.clone(),
                         digital: o.ty == SignalType::Bool,
-                        points: h[first..]
-                            .iter()
-                            .copied()
-                            .filter(|(_, y)| y.is_finite())
-                            .collect(),
+                        points: h[first..].to_vec(),
                     }
                 })
                 .collect();
@@ -101,6 +98,60 @@ pub fn plot_frame(app: AppHandle, seconds: u32) -> Result<Frame, String> {
                 traces,
                 online: live.connected && live.schema_matches == Some(true),
             }
-        }))
+        });
+        for trace in &mut frame.traces {
+            trace.points.retain(|(_, y)| y.is_finite());
+            compact(
+                &mut trace.points,
+                trace.digital,
+                frame.now,
+                seconds.clamp(1, 120),
+            );
+        }
+        Ok(frame)
     })
+}
+
+// Keep both edges of each pixel column and the extrema in chronological order.
+fn compact(points: &mut Vec<(f64, f64)>, digital: bool, now: f64, seconds: u32) {
+    if digital {
+        points.dedup_by(|a, b| a.1 == b.1);
+        return;
+    }
+    if points.len() <= 4000 {
+        return;
+    }
+    let column = |t: f64| ((t - now) * 1000.0 / f64::from(seconds)).floor() as i64;
+    let mut out = Vec::with_capacity(4004);
+    for group in points.chunk_by(|a, b| column(a.0) == column(b.0)) {
+        let mut low = 0;
+        let mut high = 0;
+        for (i, &(_, y)) in group.iter().enumerate() {
+            if y < group[low].1 {
+                low = i;
+            }
+            if y > group[high].1 {
+                high = i;
+            }
+        }
+        let indices = [0, low.min(high), low.max(high), group.len() - 1];
+        for (i, &index) in indices.iter().enumerate() {
+            if i == 0 || index != indices[i - 1] {
+                out.push(group[index]);
+            }
+        }
+    }
+    *points = out;
+}
+
+#[test]
+fn compact_keeps_peaks_and_edges() {
+    let mut points = vec![(0., 0.); 5000];
+    points[50].1 = 9.;
+    points[100].1 = -5.;
+    compact(&mut points, false, 1., 1);
+    assert_eq!(points, [(0., 0.), (0., 9.), (0., -5.), (0., 0.)]);
+    let mut edges = vec![(0., 0.), (1., 0.), (2., 1.), (3., 0.)];
+    compact(&mut edges, true, 3., 3);
+    assert_eq!(edges, [(0., 0.), (2., 1.), (3., 0.)]);
 }

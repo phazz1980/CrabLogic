@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crab_codegen::Program;
 use crab_core::{BoardConfig, PortRef};
+use crab_debug::tune::TuneParam;
 use crab_debug::{DebugTable, ModuleMap};
 
 /// The link to the board picked for the work now.
@@ -83,8 +84,25 @@ pub fn debug_modules(
     table: &DebugTable,
     work_dir: &Path,
 ) -> Result<Vec<ModuleMap>, String> {
+    debug_modules_with_tuning(program, table, work_dir).map(|(modules, _)| modules)
+}
+
+/// A module's compiler-assigned parameters; index is its slot in the emitted module.
+#[derive(Debug, Clone)]
+pub struct TuneModule {
+    pub name: String,
+    pub params: Vec<TuneParam>,
+}
+
+/// Build the debug signal map and tuning metadata in the same pass and from the same image.
+pub fn debug_modules_with_tuning(
+    program: &Program,
+    table: &DebugTable,
+    work_dir: &Path,
+) -> Result<(Vec<ModuleMap>, Vec<TuneModule>), String> {
     let memo = crate::board_memo::load(work_dir).map(|(m, _)| m);
     let mut modules = Vec::new();
+    let mut tuning = Vec::new();
     for sheet in program.sheets() {
         let built = program
             .wasm_module_with(sheet, true)
@@ -117,6 +135,12 @@ pub fn debug_modules(
             .as_ref()
             .and_then(|m| m.image_crc(&built.name, crc))
             .filter(|&c| c != crc);
+        if !built.tune_params.is_empty() {
+            tuning.push(TuneModule {
+                name: built.name.clone(),
+                params: built.tune_params,
+            });
+        }
         modules.push(ModuleMap {
             crc,
             image_crc,
@@ -126,7 +150,7 @@ pub fn debug_modules(
             text_slots,
         });
     }
-    Ok(modules)
+    Ok((modules, tuning))
 }
 
 #[cfg(test)]

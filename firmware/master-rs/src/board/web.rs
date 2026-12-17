@@ -4,13 +4,13 @@
 
 use crab_kernel::host::Mem;
 use crab_master_rs::web::{EventCache, NetSaved, Request, SystemInfo, WebState, NET_FIELDS};
-use esp_idf_svc::http::server::{Configuration, EspHttpServer};
 use esp_idf_svc::handle::RawHandle;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use esp_idf_svc::http::server::{Configuration, EspHttpServer};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::io::Write;
 use esp_idf_svc::sys;
 use std::ffi::CString;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use super::spin::{Guard, Spin};
@@ -26,6 +26,7 @@ struct State {
     /// The server runs until reset once started (it is not `Send`, so it is not kept here).
     server: bool,
     last_try: Option<Instant>,
+    save_retry: Option<Instant>,
 }
 
 /// Shared by the step (widget values) and the threads `web` and the HTTP server. A "ceiling" lock
@@ -45,8 +46,12 @@ fn lock() -> Guard<'static, Option<State>> {
 
 /// Milliseconds since boot (the page only compares them).
 fn now_ms() -> u32 {
+    uptime_ms() as u32
+}
+
+fn uptime_ms() -> u64 {
     // SAFETY: no arguments, no state.
-    (unsafe { sys::esp_timer_get_time() } / 1000) as u32
+    (unsafe { sys::esp_timer_get_time() } / 1000) as u64
 }
 
 /// `net` ops 17–24 of modules.
@@ -64,6 +69,7 @@ pub fn call(op: i32, a: i32, b: i32, c: i32, d: i32, mem: &mut Mem<'_>) -> i32 {
             web,
             server: false,
             last_try: None,
+            save_retry: None,
         });
         start_task();
     }
@@ -89,10 +95,11 @@ fn tick() {
         let mut guard = lock();
         let Some(s) = guard.as_mut() else { return };
         s.web.tick(now_ms());
-        let layout = s
-            .web
-            .layout_for_save()
-            .map(|(bytes, hash)| (bytes.to_vec(), hash));
+        let layout = if s.save_retry.is_none_or(|t| t.elapsed() >= RETRY) {
+            s.web.pending_layout()
+        } else {
+            None
+        };
         let net = s.web.take_net_save();
         // Wi-Fi scan is not in the Rust master yet: the page shows an empty list.
         let _ = s.web.scan_wanted();
@@ -106,8 +113,10 @@ fn tick() {
         (layout, net, start)
     };
     if let Some((bytes, hash)) = layout {
-        if load_layout().map(|(_, h)| h) != Some(hash) {
-            save_layout(&bytes, hash);
+        let saved = save_layout(&bytes, hash);
+        if let Some(s) = lock().as_mut() {
+            s.save_retry = (!saved).then(Instant::now);
+            s.web.mark_saved(saved.then_some(hash));
         }
     }
     if let Some(saved) = net {
@@ -174,19 +183,47 @@ fn start_server() -> Option<EspHttpServer<'static>> {
             let mut request = Request::from_uri(name, &uri);
             request.own_page = req.header("X-Crab") == Some("1");
             request.host = req.header("Host").unwrap_or_default().to_owned();
-            let info = system_info();
-            let response = {
+            let info = request_info(&request.path);
+            let (response, model) = {
                 let mut guard = lock();
                 match guard.as_mut() {
-                    Some(s) => s.web.handle(&request, &info),
+                    Some(s) => (s.web.handle(&request, &info), s.web.model()),
                     None => return Ok::<(), esp_idf_svc::io::EspIOError>(()),
                 }
             };
+            // The gzip trailer is the CRC32 and length of the uncompressed page.
+            // Only the static, credential-free HTML may be revalidated.
+            let etag = if method == Method::Get && response.content_encoding == Some("gzip") {
+                let trailer = &PAGE_GZ[PAGE_GZ.len() - 8..];
+                Some(format!(
+                    "\"{:016x}\"",
+                    u64::from_le_bytes(trailer.try_into().unwrap())
+                ))
+            } else {
+                None
+            };
             let mut headers = vec![
                 ("Content-Type", response.content_type),
-                ("Cache-Control", "no-store"),
+                (
+                    "Cache-Control",
+                    if etag.is_some() {
+                        "private, no-cache"
+                    } else {
+                        "no-store"
+                    },
+                ),
                 ("Access-Control-Allow-Origin", "*"),
             ];
+            let model = model.to_string();
+            if let Some(tag) = etag.as_deref() {
+                headers.push(("ETag", tag));
+                if req.header("If-None-Match") == Some(tag) {
+                    req.into_response(304, Some("Not Modified"), &headers)?;
+                    return Ok(());
+                }
+            } else if request.path.starts_with("/ui/") {
+                headers.push(("X-Crab-Model", model.as_str()));
+            }
             if let Some(enc) = response.content_encoding {
                 headers.push(("Content-Encoding", enc));
             }
@@ -206,8 +243,12 @@ fn start_server() -> Option<EspHttpServer<'static>> {
         .spawn(move || ws_clock(hd))
         .is_err()
     {
-        super::notes::push("web", "WebSocket worker unavailable".into());
-        return None;
+        super::notes::push(
+            "web",
+            "WebSocket worker unavailable; using SSE or polling".into(),
+        );
+    } else {
+        WS_READY.store(true, Ordering::Release);
     }
     Some(server)
 }
@@ -226,10 +267,16 @@ unsafe fn event_reply(req: *mut sys::httpd_req_t, status: &core::ffi::CStr) -> s
 
 unsafe fn event_header(req: *mut sys::httpd_req_t, name: &core::ffi::CStr) -> Option<String> {
     let mut buf = [0u8; 128];
-    if sys::httpd_req_get_hdr_value_str(req, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) != sys::ESP_OK {
+    if sys::httpd_req_get_hdr_value_str(req, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+        != sys::ESP_OK
+    {
         return None;
     }
-    core::ffi::CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok().map(str::to_owned)
+    core::ffi::CStr::from_bytes_until_nul(&buf)
+        .ok()?
+        .to_str()
+        .ok()
+        .map(str::to_owned)
 }
 
 unsafe extern "C" fn events_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
@@ -238,7 +285,9 @@ unsafe extern "C" fn events_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_
     let mut request = Request::from_uri("GET", &uri);
     request.own_page = event_header(raw, c"X-Crab").as_deref() == Some("1");
     request.host = event_header(raw, c"Host").unwrap_or_default();
-    let allowed = lock().as_mut().is_some_and(|s| s.web.open_events(&request, u64::from(now_ms())));
+    let allowed = lock()
+        .as_mut()
+        .is_some_and(|s| s.web.open_events(&request, uptime_ms()));
     if !allowed {
         return event_reply(raw, c"403 Forbidden");
     }
@@ -251,8 +300,12 @@ unsafe extern "C" fn events_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_
         return event_reply(raw, c"503 Service Unavailable");
     }
     let addr = copy as usize;
-    if std::thread::Builder::new().name("crab-sse".into()).stack_size(6144)
-        .spawn(move || serve_events(addr, request)).is_err() {
+    if std::thread::Builder::new()
+        .name("crab-sse".into())
+        .stack_size(6144)
+        .spawn(move || serve_events(addr, request))
+        .is_err()
+    {
         let _ = event_reply(copy, c"503 Service Unavailable");
         sys::httpd_req_async_handler_complete(copy);
         EVENTS_BUSY.store(false, Ordering::Release);
@@ -277,9 +330,11 @@ fn serve_events(addr: usize, request: Request) {
     if send(b": connected\n\n") {
         while start.elapsed() < EVENT_LEASE {
             let delta = {
-                let guard = lock();
-                match guard.as_ref() {
-                    Some(s) if s.web.events_still_allowed(&request) => s.web.events_delta(&mut cache),
+                let mut guard = lock();
+                match guard.as_mut() {
+                    Some(s) if s.web.events_still_allowed(&request) => {
+                        s.web.events_delta(&mut cache)
+                    }
                     _ => break,
                 }
             };
@@ -287,10 +342,14 @@ fn serve_events(addr: usize, request: Request) {
                 let mut bytes = b"data: ".to_vec();
                 bytes.extend_from_slice(&delta);
                 bytes.extend_from_slice(b"\n\n");
-                if !send(&bytes) { break; }
+                if !send(&bytes) {
+                    break;
+                }
                 last = Instant::now();
             } else if last.elapsed() >= EVENT_PING {
-                if !send(b": ping\n\n") { break; }
+                if !send(b": ping\n\n") {
+                    break;
+                }
                 last = Instant::now();
             }
             std::thread::sleep(EVENT_TICK);
@@ -310,7 +369,9 @@ const HTTP_SOCKETS: usize = 8;
 const WS_LIMIT: u32 = 4;
 const WS_MAX_MESSAGE: usize = 512;
 const WS_PING: Duration = Duration::from_secs(5);
+static WS_READY: AtomicBool = AtomicBool::new(false);
 static WS_COUNT: AtomicU32 = AtomicU32::new(0);
+static WS_DUE: AtomicU32 = AtomicU32::new(0);
 static WS_QUEUED: AtomicBool = AtomicBool::new(false);
 
 struct WsSession {
@@ -340,10 +401,33 @@ fn ws_send(hd: usize, fd: i32, kind: sys::httpd_ws_type_t, bytes: &[u8]) -> bool
     }
 }
 
+// HTTPD treats even a partial positive send as success. Terminate that stream
+// instead of letting the next frame be consumed as the missing payload.
+unsafe extern "C" fn ws_send_now(
+    _hd: sys::httpd_handle_t,
+    fd: i32,
+    buf: *const core::ffi::c_char,
+    len: usize,
+    flags: i32,
+) -> i32 {
+    let n = sys::lwip_send(fd, buf.cast(), len, flags | sys::MSG_DONTWAIT as i32);
+    if n < 0 || n as usize != len {
+        -1
+    } else {
+        n as i32
+    }
+}
+
 unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
     let hd = (*raw).handle as usize;
     let fd = sys::httpd_req_to_sockfd(raw);
     if (*raw).method == sys::http_method_HTTP_GET as _ {
+        if !WS_READY.load(Ordering::Acquire) {
+            return sys::ESP_FAIL;
+        }
+        if sys::httpd_sess_set_send_override((*raw).handle, fd, Some(ws_send_now)) != sys::ESP_OK {
+            return sys::ESP_FAIL;
+        }
         // the handshake
         let uri = std::ffi::CStr::from_ptr((*raw).uri.as_ptr()).to_string_lossy();
         let mut request = Request::from_uri("GET", &uri);
@@ -351,7 +435,7 @@ unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
         let origin = event_header(raw, c"Origin").unwrap_or_default();
         let allowed = lock()
             .as_mut()
-            .is_some_and(|s| s.web.open_ws(&request, &origin, u64::from(now_ms())));
+            .is_some_and(|s| s.web.open_ws(&request, &origin, uptime_ms()));
         if !allowed {
             return sys::ESP_FAIL;
         }
@@ -364,13 +448,15 @@ unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
             sys::TCP_NODELAY as _,
             core::ptr::addr_of!(enabled).cast(),
             core::mem::size_of_val(&enabled) as _,
-        ) != 0 {
+        ) != 0
+        {
             super::notes::push("web", "TCP_NODELAY failed".into());
         }
         if WS_COUNT.load(Ordering::Relaxed) >= WS_LIMIT || !(*raw).sess_ctx.is_null() {
             return sys::ESP_FAIL;
         }
         let now = Instant::now();
+        WS_DUE.store(now_ms(), Ordering::Release);
         let session = Box::new(WsSession {
             seq: 0,
             interval: Duration::from_millis(request.ws_interval_ms()),
@@ -399,13 +485,24 @@ unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
     if frame.type_ != sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT {
         return sys::ESP_OK;
     }
-    let text = String::from_utf8_lossy(&buf).into_owned();
+    let Ok(text) = core::str::from_utf8(&buf) else {
+        return sys::ESP_FAIL;
+    };
     // SAFETY: only this handler installs the context of an upgraded connection.
     let Some(session) = (*raw).sess_ctx.cast::<WsSession>().as_ref() else {
         return sys::ESP_FAIL;
     };
-    let info = system_info();
-    let reply = lock().as_mut().map(|s| s.web.ws_message(&session.request, &text, &info));
+    let info = request_info(
+        text.split_whitespace()
+            .nth(1)
+            .unwrap_or("")
+            .split('?')
+            .next()
+            .unwrap_or(""),
+    );
+    let reply = lock()
+        .as_mut()
+        .map(|s| s.web.ws_message(&session.request, text, &info));
     match reply {
         Some(r) if !ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &r) => sys::ESP_FAIL,
         _ => sys::ESP_OK,
@@ -417,6 +514,11 @@ fn ws_clock(hd: usize) {
     loop {
         if WS_COUNT.load(Ordering::Relaxed) == 0 {
             std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        let wait = WS_DUE.load(Ordering::Acquire).wrapping_sub(now_ms()) as i32;
+        if wait > 0 {
+            std::thread::sleep(Duration::from_millis(wait.min(20) as u64));
             continue;
         }
         if !WS_QUEUED.swap(true, Ordering::AcqRel) {
@@ -431,11 +533,14 @@ fn ws_clock(hd: usize) {
 }
 
 unsafe extern "C" fn ws_tick(hd: *mut core::ffi::c_void) {
+    let mut due = Instant::now() + Duration::from_secs(1);
     let mut sockets = [0; HTTP_SOCKETS];
     let mut count = sockets.len();
     if sys::httpd_get_client_list(hd, &mut count, sockets.as_mut_ptr()) == sys::ESP_OK {
         for &fd in &sockets[..count] {
-            if sys::httpd_ws_get_fd_info(hd, fd) != sys::httpd_ws_client_info_t_HTTPD_WS_CLIENT_WEBSOCKET {
+            if sys::httpd_ws_get_fd_info(hd, fd)
+                != sys::httpd_ws_client_info_t_HTTPD_WS_CLIENT_WEBSOCKET
+            {
                 continue;
             }
             // SAFETY: /ui/ws is the only WS handler. HTTPD serializes this work
@@ -444,10 +549,16 @@ unsafe extern "C" fn ws_tick(hd: *mut core::ffi::c_void) {
             if let Some(client) = ctx.cast::<WsSession>().as_mut() {
                 if !client.push(hd as usize, fd) {
                     sys::httpd_sess_trigger_close(hd, fd);
+                } else {
+                    due = due.min(client.next);
                 }
             }
         }
     }
+    WS_DUE.store(
+        now_ms().wrapping_add(due.saturating_duration_since(Instant::now()).as_millis() as u32),
+        Ordering::Release,
+    );
     WS_QUEUED.store(false, Ordering::Release);
 }
 
@@ -462,9 +573,11 @@ impl WsSession {
             self.next = now + self.interval;
         }
         let event = {
-            let guard = lock();
-            match guard.as_ref() {
-                Some(s) if s.web.events_still_allowed(&self.request) => s.web.events_delta(&mut self.cache),
+            let mut guard = lock();
+            match guard.as_mut() {
+                Some(s) if s.web.events_still_allowed(&self.request) => {
+                    s.web.events_delta(&mut self.cache)
+                }
                 _ => return false,
             }
         };
@@ -472,7 +585,7 @@ impl WsSession {
             self.seq = self.seq.wrapping_add(1);
             // SAFETY: ESP-IDF's monotonic timer has no preconditions.
             let tx = unsafe { sys::esp_timer_get_time() };
-            let frame = WebState::ws_event(&bytes, self.seq, tx);
+            let frame = WebState::ws_event(bytes, self.seq, tx);
             ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &frame)
         } else if self.last.elapsed() >= WS_PING {
             ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING, &[])
@@ -511,7 +624,13 @@ pub(super) fn mqtt_poll() -> Option<(String, Vec<u8>)> {
     lock().as_mut().and_then(|s| s.web.mqtt_poll(now))
 }
 
-fn system_info() -> SystemInfo {
+fn request_info(path: &str) -> SystemInfo {
+    if path != "/ui/info" {
+        return SystemInfo {
+            uptime_s: (unsafe { sys::esp_timer_get_time() } / 1_000_000) as u32,
+            ..Default::default()
+        };
+    }
     let ip = super::net::wifi_ip().to_le_bytes();
     let mut mac = [0u8; 6];
     let mut ap: sys::wifi_ap_record_t = Default::default();
@@ -542,10 +661,14 @@ fn system_info() -> SystemInfo {
             if p.is_null() {
                 return (0, 0);
             }
-            let part = sys::esp_partition_pos_t { offset: (*p).address, size: (*p).size };
+            let part = sys::esp_partition_pos_t {
+                offset: (*p).address,
+                size: (*p).size,
+            };
             let mut metadata: sys::esp_image_metadata_t = std::mem::zeroed();
             if sys::esp_image_get_metadata(&part, &mut metadata) != 0
-                || metadata.image_len == 0 || metadata.image_len > part.size
+                || metadata.image_len == 0
+                || metadata.image_len > part.size
             {
                 return (0, 0);
             }
@@ -570,7 +693,11 @@ fn system_info() -> SystemInfo {
         } else {
             "ESP32".into()
         },
-        cpu_mhz: if cfg!(any(chip = "esp32c3", chip = "esp32c6")) { 160 } else { 240 },
+        cpu_mhz: if cfg!(any(chip = "esp32c3", chip = "esp32c6")) {
+            160
+        } else {
+            240
+        },
         heap_free,
         heap_total,
         flash_size,
@@ -622,14 +749,14 @@ fn get_blob(key: &str) -> Option<Vec<u8>> {
     }
 }
 
-fn set_blob(key: &str, bytes: &[u8]) {
+fn set_blob(key: &str, bytes: &[u8]) -> bool {
     let (Some(h), Ok(key)) = (nvs(), CString::new(key)) else {
-        return;
+        return false;
     };
     // SAFETY: an open handle; the bytes are copied by NVS.
     unsafe {
-        sys::nvs_set_blob(h, key.as_ptr(), bytes.as_ptr().cast(), bytes.len());
-        sys::nvs_commit(h);
+        sys::nvs_set_blob(h, key.as_ptr(), bytes.as_ptr().cast(), bytes.len()) == sys::ESP_OK
+            && sys::nvs_commit(h) == sys::ESP_OK
     }
 }
 
@@ -639,9 +766,8 @@ fn load_layout() -> Option<(Vec<u8>, u32)> {
     Some((get_blob("layout")?, hash))
 }
 
-fn save_layout(bytes: &[u8], hash: u32) {
-    set_blob("layout", bytes);
-    set_blob("lhash", &hash.to_le_bytes());
+fn save_layout(bytes: &[u8], hash: u32) -> bool {
+    set_blob("layout", bytes) && set_blob("lhash", &hash.to_le_bytes())
 }
 
 /// The form as `sig` (4 bytes) then the fields, each a length byte and its bytes.

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Pause, Pin, Play, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,9 @@ export function PlotWindow() {
   }, [seconds, paused]);
 
   const now = frame?.now ?? 0;
+  const traces = useMemo(() => frame?.traces.map(trace => ({
+    ...trace, ...plotLine(trace.points, trace.digital, now, seconds),
+  })), [frame, now, seconds]);
   const cursor = hover ?? markers.at(-1);
   const state = error || (paused ? "Пауза" : frame?.online ? "На связи" : "Нет связи");
   return (
@@ -63,8 +66,7 @@ export function PlotWindow() {
         {!frame?.traces.length && <p className="m-auto max-w-sm p-6 text-center text-sm text-muted-foreground">
           В режиме отладки нажмите правой кнопкой на выход блока и выберите «Добавить на график».
         </p>}
-        {frame?.traces.map(({name, digital, points}, i) => {
-          const {path, lo, hi} = plotLine(points, digital, now, seconds);
+        {traces?.map(({name, digital, points, path, lo, hi}, i) => {
           const color = colors[i % colors.length];
           const value = cursor == null ? points.at(-1)?.[1] : sampleAt(points, now - seconds + cursor * seconds);
           return <section key={name} className="flex min-h-28 flex-1 border-b">

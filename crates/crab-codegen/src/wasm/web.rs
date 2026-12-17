@@ -288,7 +288,9 @@ impl Emitter<'_, '_> {
             if n > 0 {
                 layout.push(',');
             }
-            layout.push_str(&format!("{{\"k\":\"{}\",\"l\":\"", w.kind));
+            layout.push_str(&format!("{{\"k\":\"{}\",\"id\":\"", w.kind));
+            json_text(&mut layout, &inst.block.id);
+            layout.push_str("\",\"l\":\"");
             json_text(&mut layout, &self.text_param(inst, "caption"));
             layout.push_str("\",\"u\":\"");
             json_text(&mut layout, &w.unit);

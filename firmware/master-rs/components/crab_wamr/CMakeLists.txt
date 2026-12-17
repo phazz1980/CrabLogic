@@ -21,6 +21,19 @@ endif()
 file(GLOB EMS "${CORE}/shared/mem-alloc/ems/*.c")
 file(GLOB UTILS "${CORE}/shared/utils/*.c")
 
+# A/B build only, in a separate target directory. Normal builds keep AOT.
+set(CRAB_AOT 1)
+if(IDF_TARGET STREQUAL "esp32c6" AND "$ENV{CRAB_C6_INTERP_ONLY}" STREQUAL "1")
+  set(CRAB_AOT 0)
+else()
+  set(AOT_SOURCES
+    "${CORE}/iwasm/aot/aot_intrinsic.c"
+    "${CORE}/iwasm/aot/aot_loader.c"
+    "${CORE}/iwasm/aot/aot_runtime.c"
+    "${ARCH_RELOC}"
+  )
+endif()
+
 idf_component_register(
   LDFRAGMENTS "linker.lf"
   SRCS
@@ -37,10 +50,7 @@ idf_component_register(
     "${CORE}/iwasm/interpreter/wasm_runtime.c"
     # The fast interpreter corrupts the heap on thermostat17 (stage 0), so classic it is.
     "${CORE}/iwasm/interpreter/wasm_interp_classic.c"
-    "${CORE}/iwasm/aot/aot_intrinsic.c"
-    "${CORE}/iwasm/aot/aot_loader.c"
-    "${CORE}/iwasm/aot/aot_runtime.c"
-    "${ARCH_RELOC}"
+    ${AOT_SOURCES}
     "${CORE}/shared/mem-alloc/mem_alloc.c"
     "${CORE}/shared/platform/esp-idf/espidf_clock.c"
     "${CORE}/shared/platform/esp-idf/espidf_malloc.c"
@@ -70,7 +80,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
   ${ARCH_TARGET}
   WASM_ENABLE_INTERP=1
   WASM_ENABLE_FAST_INTERP=0
-  WASM_ENABLE_AOT=1
+  WASM_ENABLE_AOT=${CRAB_AOT}
   WASM_ENABLE_LIBC_BUILTIN=0
   WASM_ENABLE_LIBC_WASI=0
   WASM_ENABLE_MULTI_MODULE=0

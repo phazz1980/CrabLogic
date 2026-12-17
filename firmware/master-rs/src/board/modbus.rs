@@ -39,6 +39,7 @@ struct State {
 /// The open ports of every role: only the task touches them.
 #[derive(Default)]
 struct Ports {
+    scratch: [Staged; 4],
     rtu_master: Option<Uart>,
     rtu_slave: Option<Uart>,
     tcp_master: Option<TcpClients>,
@@ -149,28 +150,32 @@ impl Transport for Staged {
 
 /// Polls one role: the port is read, the protocol runs under the lock of the tables, then the
 /// port does what the protocol asked.
-fn poll_port<T: Port>(port: &mut T, poll: impl FnOnce(&mut ModbusHost, &mut Staged)) {
+fn poll_port<T: Port>(
+    port: &mut T,
+    staged: &mut Staged,
+    poll: impl FnOnce(&mut ModbusHost, &mut Staged),
+) {
     let clients = port.clients().max(1);
     let remotes = port.remotes().max(1);
-    let mut staged = Staged {
-        connected: (0..clients).map(|c| port.client_connected(c)).collect(),
-        inboxes: (0..clients)
-            .map(|c| {
-                let mut inbox = Vec::new();
-                port.client_receive(c, &mut inbox);
-                inbox
-            })
-            .collect(),
-        map: (0..remotes).map(|r| port.client_of(r)).collect(),
-        cur: port.active().min(remotes - 1),
-        ops: Vec::new(),
-    };
+    staged.ops.clear();
+    staged.connected.clear();
+    staged
+        .connected
+        .extend((0..clients).map(|c| port.client_connected(c)));
+    staged.inboxes.resize_with(clients, Vec::new);
+    for (c, inbox) in staged.inboxes.iter_mut().enumerate() {
+        inbox.clear();
+        port.client_receive(c, inbox);
+    }
+    staged.map.clear();
+    staged.map.extend((0..remotes).map(|r| port.client_of(r)));
+    staged.cur = port.active().min(remotes - 1);
     {
         let mut guard = STATE.lock_ceiling();
         let Some(state) = guard.as_mut() else { return };
-        poll(&mut state.host, &mut staged);
+        poll(&mut state.host, staged);
     }
-    for op in staged.ops {
+    for op in staged.ops.drain(..) {
         match op {
             Op::Send(bytes) => port.send(&bytes),
             Op::Connect => port.connect(),
@@ -235,17 +240,21 @@ fn poll_all(ports: &mut Ports, now_ms: u64) {
         open(ports, role);
     }
     if let Some(t) = &mut ports.rtu_master {
-        poll_port(t, |h, s| h.poll_rtu_master(now_ms, s));
+        poll_port(t, &mut ports.scratch[0], |h, s| {
+            h.poll_rtu_master(now_ms, s)
+        });
     }
     if let Some(t) = &mut ports.rtu_slave {
-        poll_port(t, |h, s| h.poll_rtu_slave(now_ms, s));
+        poll_port(t, &mut ports.scratch[1], |h, s| h.poll_rtu_slave(now_ms, s));
     }
     if let Some(t) = &mut ports.tcp_master {
-        poll_port(t, |h, s| h.poll_tcp_master(now_ms, s));
+        poll_port(t, &mut ports.scratch[2], |h, s| {
+            h.poll_tcp_master(now_ms, s)
+        });
     }
     if let Some(t) = &mut ports.tcp_slave {
         t.accept();
-        poll_port(t, |h, s| h.poll_tcp_slave(now_ms, s));
+        poll_port(t, &mut ports.scratch[3], |h, s| h.poll_tcp_slave(now_ms, s));
     }
 }
 
@@ -306,7 +315,7 @@ impl Transport for Uart {
 
     fn receive(&mut self, buf: &mut Vec<u8>) {
         let mut chunk = [0u8; 128];
-        loop {
+        while buf.len() < 1024 {
             // SAFETY: an installed port; at most `chunk.len()` bytes, no waiting.
             let n = unsafe {
                 sys::uart_read_bytes(self.port, chunk.as_mut_ptr().cast(), chunk.len() as u32, 0)
@@ -322,7 +331,7 @@ impl Transport for Uart {
 /// Reads what a non-blocking stream has; `false` when the peer closed it or it failed.
 fn read_stream(stream: &mut TcpStream, buf: &mut Vec<u8>) -> bool {
     let mut chunk = [0u8; 260];
-    loop {
+    while buf.len() < 1040 {
         match stream.read(&mut chunk) {
             Ok(0) => return false,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
@@ -330,6 +339,7 @@ fn read_stream(stream: &mut TcpStream, buf: &mut Vec<u8>) -> bool {
             Err(_) => return false,
         }
     }
+    true
 }
 
 /// The connection of a TCP master to its server.

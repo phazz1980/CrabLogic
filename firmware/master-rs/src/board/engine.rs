@@ -157,6 +157,9 @@ impl Wamr {
             // WAMR only reads an XIP image.
             Image::AotXip(bytes) => (None, bytes.as_ptr() as *mut u8, bytes.len()),
         };
+        let mut ctx = Vec::new();
+        ctx.try_reserve_exact(1)
+            .map_err(|_| "нет памяти для контекста WAMR".to_owned())?;
         let mut err = [0 as c_char; 128];
         // SAFETY: the buffer outlives the module (`ram` moves into the instance; flash is static).
         let module =
@@ -170,17 +173,18 @@ impl Wamr {
             ExecutionMode::Interpreter
         };
         // From here on `m` frees what is already created if a later step fails.
+        ctx.push(Ctx {
+            head: Head {
+                dispatch: dispatch::<H>,
+            },
+            host,
+            budget: limits.yield_budget,
+            yields_per_call: (limits.fuel_per_call / limits.yield_budget.max(1) as u64)
+                .min(u32::MAX as u64) as u32,
+            yields_left: 0,
+        });
         let mut m = WamrInstance {
-            ctx: Box::new(Ctx {
-                head: Head {
-                    dispatch: dispatch::<H>,
-                },
-                host,
-                budget: limits.yield_budget,
-                yields_per_call: (limits.fuel_per_call / limits.yield_budget.max(1) as u64)
-                    .min(u32::MAX as u64) as u32,
-                yields_left: 0,
-            }),
+            ctx: ctx.into_boxed_slice(),
             module,
             inst: core::ptr::null_mut(),
             env: core::ptr::null_mut(),
@@ -210,7 +214,7 @@ impl Wamr {
             return Err("модуль не запущен: нет памяти под окружение".to_owned());
         }
         // The context is boxed, so its address stays the same when the instance moves.
-        unsafe { wasm_runtime_set_user_data(m.env, (&mut *m.ctx as *mut Ctx<H>).cast()) };
+        unsafe { wasm_runtime_set_user_data(m.env, (&mut m.ctx[0] as *mut Ctx<H>).cast()) };
 
         // WAMR writes results by the function type without checking the buffer: refuse a module
         // whose exports would not fit the 4-cell `argv` before any call.
@@ -295,7 +299,7 @@ impl Wamr {
             }
             None => abi::DEFAULT_OUTPUTS,
         };
-        m.ctx.host.set_outputs(outputs);
+        m.ctx[0].host.set_outputs(outputs);
         if let Some(init) = m.lookup(c"init") {
             m.call(init, 0, &mut argv)?;
         }
@@ -420,7 +424,7 @@ fn describe(exception: &str) -> String {
 
 /// A module running in WAMR.
 pub struct WamrInstance<H> {
-    ctx: Box<Ctx<H>>,
+    ctx: Box<[Ctx<H>]>,
     module: Module,
     inst: Inst,
     env: Env,
@@ -497,10 +501,37 @@ impl<H> WamrInstance<H> {
         ok.then_some(f)
     }
 
+    /// Discover the type of a generated tune slot. Reject lookalike exports with any other ABI.
+    pub fn tune_type(&mut self, slot: usize) -> Result<u32, &'static str> {
+        let f = self.lookup(c"tune_type").ok_or("unsupported parameter")?;
+        let matches_signature = unsafe {
+            if wasm_func_get_param_count(f, self.inst) != 1
+                || wasm_func_get_result_count(f, self.inst) != 1
+            {
+                false
+            } else {
+                let (mut arg, mut result) = (u8::MAX, u8::MAX);
+                wasm_func_get_param_types(f, self.inst, &mut arg);
+                wasm_func_get_result_types(f, self.inst, &mut result);
+                arg == 0 && result == 0
+            }
+        };
+        if !matches_signature {
+            return Err("bad tuning export");
+        }
+        let mut argv = [slot as u32, 0, 0, 0];
+        self.call(f, 1, &mut argv)
+            .map_err(|_| "tuning export failed")?;
+        match argv[0] {
+            ty @ 1..=4 => Ok(ty),
+            _ => Err("unsupported parameter"),
+        }
+    }
+
     /// Calls a function; `argv` holds the arguments and then the result.
     #[link_section = ".iram1.crab_call"]
     fn call(&mut self, func: Func, argc: u32, argv: &mut [u32; 4]) -> Result<(), String> {
-        self.ctx.yields_left = self.ctx.yields_per_call;
+        self.ctx[0].yields_left = self.ctx[0].yields_per_call;
         // SAFETY: called on the thread that created the instance; `argv` fits the signature.
         if unsafe { wasm_runtime_call_wasm(self.env, func, argc, argv.as_mut_ptr()) } {
             return Ok(());
@@ -548,11 +579,11 @@ impl<H> Drop for WamrInstance<H> {
 
 impl<H> Instance<H> for WamrInstance<H> {
     fn host(&self) -> &H {
-        &self.ctx.host
+        &self.ctx[0].host
     }
 
     fn host_mut(&mut self) -> &mut H {
-        &mut self.ctx.host
+        &mut self.ctx[0].host
     }
 
     #[link_section = ".iram1.crab_call_step"]

@@ -7,7 +7,7 @@
 #include "ha/esp_zigbee_ha_standard.h"
 
 enum { ENDPOINT = 10, BOARD_TICK_MS = 100 };
-enum state { OFFLINE, STARTING, READY, JOINING, JOINED, FAILED };
+enum state { OFFLINE, STARTING, READY, JOINING, JOINED, JOIN_FAILED, START_FAILED, RETRY_TASK };
 static atomic_int state = ATOMIC_VAR_INIT(OFFLINE);
 static atomic_int failure = ATOMIC_VAR_INIT(0);
 static atomic_bool stack_active = ATOMIC_VAR_INIT(false);
@@ -15,9 +15,12 @@ static atomic_bool join_request = ATOMIC_VAR_INIT(false);
 static atomic_int pending_value = ATOMIC_VAR_INIT(-1);
 static atomic_bool cluster_value = ATOMIC_VAR_INIT(false);
 
-static void fail(esp_err_t reason) {
+static atomic_uint retry_tick;
+static atomic_uint attempts;
+
+static void fail(enum state phase, esp_err_t reason) {
     atomic_store(&failure, reason ? reason : ESP_FAIL);
-    atomic_store(&state, FAILED);
+    atomic_store(&state, phase);
 }
 
 static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg) {
@@ -37,12 +40,12 @@ static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg)
 static void tick(uint8_t unused) {
     (void) unused;
     const int st = atomic_load(&state);
-    if ((st == READY || st == FAILED || st == JOINED) && atomic_exchange(&join_request, false)) {
+    if ((st == READY || st == JOIN_FAILED || st == JOINED) && atomic_exchange(&join_request, false)) {
         if (st != JOINED) {
             atomic_store(&failure, 0);
             atomic_store(&state, JOINING);
             const esp_err_t result = esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_NETWORK_STEERING);
-            if (result != ESP_OK) fail(result);
+            if (result != ESP_OK) fail(JOIN_FAILED, result);
         }
     }
     const int pending = atomic_exchange(&pending_value, -1);
@@ -62,16 +65,16 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
     switch (*signal->p_app_signal) {
         case ESP_ZB_ZDO_SIGNAL_SKIP_STARTUP: {
             const esp_err_t err = esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_INITIALIZATION);
-            if (err != ESP_OK) fail(err);
+            if (err != ESP_OK) fail(START_FAILED, err);
             break;
         }
         case ESP_ZB_BDB_SIGNAL_DEVICE_FIRST_START:
         case ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT:
-            if (result != ESP_OK) fail(result);
+            if (result != ESP_OK) fail(START_FAILED, result);
             else atomic_store(&state, esp_zb_bdb_is_factory_new() ? READY : JOINED);
             break;
         case ESP_ZB_BDB_SIGNAL_STEERING:
-            if (result != ESP_OK) fail(result);
+            if (result != ESP_OK) fail(JOIN_FAILED, result);
             else {
                 atomic_store(&failure, 0);
                 atomic_store(&state, JOINED);
@@ -121,21 +124,30 @@ static void zigbee_task(void *unused) {
         err = ESP_FAIL;
     }
     atomic_store(&join_request, false);
-    fail(err);
+    fail(START_FAILED, err);
     vTaskDelete(NULL);
 }
 
 /* net(34, command, value, 0, 0), C6 only. */
 int32_t crab_zigbee_call(int32_t command, int32_t value) {
     if (command == 0) {
-        int expected = OFFLINE;
-        if (atomic_compare_exchange_strong(&state, &expected, STARTING)) {
+        int expected = atomic_load(&state);
+        // Only xTaskCreate failure guarantees that no Zigbee SDK resources exist.
+        // A partial SDK startup requires a reboot. Never start a second stack.
+        if ((expected == OFFLINE || (expected == RETRY_TASK &&
+             (TickType_t)(xTaskGetTickCount() - atomic_load(&retry_tick)) >= pdMS_TO_TICKS(5000))) &&
+            atomic_compare_exchange_strong(&state, &expected, STARTING)) {
+            atomic_store(&failure, 0);
             if (xTaskCreate(zigbee_task, "crab-zigbee", 6144, NULL, 4, NULL) != pdPASS) {
-                fail(ESP_ERR_NO_MEM);
+                atomic_store(&retry_tick, xTaskGetTickCount());
+                fail(atomic_fetch_add(&attempts, 1) < 2 ? RETRY_TASK : START_FAILED, ESP_ERR_NO_MEM);
             }
         }
-        if (value && (atomic_load(&state) == STARTING || atomic_load(&stack_active))) {
+        const int st = atomic_load(&state);
+        if (value && st != START_FAILED && (st == STARTING || atomic_load(&stack_active))) {
             atomic_store(&join_request, true);
+        } else if (st == START_FAILED) {
+            atomic_store(&join_request, false);
         }
         return 0;
     }

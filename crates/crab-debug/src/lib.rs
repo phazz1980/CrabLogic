@@ -10,6 +10,7 @@ pub mod net;
 pub mod protocol;
 pub mod table;
 pub mod transport;
+pub mod tune;
 
 pub use master::{Command, Live, MasterSession, ModuleMap};
 pub use monitor::Monitor;

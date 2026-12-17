@@ -182,6 +182,22 @@ pub fn answer_list() {
         )
     };
     println!("free={} largest={largest} min={min}", free_heap());
+    for (name, caps) in [
+        ("internal", sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT),
+        ("default", sys::MALLOC_CAP_DEFAULT),
+        ("psram", sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT),
+    ] {
+        unsafe {
+            if sys::heap_caps_get_total_size(caps) != 0 {
+                println!(
+                    "heap={name} free={} largest={} min={}",
+                    sys::heap_caps_get_free_size(caps),
+                    sys::heap_caps_get_largest_free_block(caps),
+                    sys::heap_caps_get_minimum_free_size(caps)
+                );
+            }
+        }
+    }
     // Stack never used by this thread (`crab-io`) since its start, bytes.
     // SAFETY: a null handle means the calling task.
     let left = unsafe { sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
