@@ -1,0 +1,6 @@
+[project]
+name = "web_logger"
+description = "Компиляционный пример: строка из схемы попадает в журнал веб-страницы"
+
+[board]
+fqbn = "esp32:esp32:esp32"

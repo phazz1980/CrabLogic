@@ -507,7 +507,7 @@ fn copy_place(
         let new_key = format!("{to}{}", &key[from.len()..]);
         // The offset of a symbol is relative to the place on its sheet, so it moves only with the
         // copy on the same sheet.
-        let same_sheet = onto.map_or(true, |sheet| sheet == placed.sheet);
+        let same_sheet = onto.is_none_or(|sheet| sheet == placed.sheet);
         let (dx, dy) = if same_sheet { shift } else { (0.0, 0.0) };
         let sheet = onto.unwrap_or(placed.sheet);
         layout.place(&new_key, sheet, placed.x + dx, placed.y + dy);

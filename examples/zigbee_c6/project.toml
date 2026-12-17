@@ -1,0 +1,9 @@
+[project]
+name = "zigbee_c6"
+description = "Компиляционный пример: подключение к сети Zigbee и состояние Вкл/Выкл на ESP32-C6"
+
+[board]
+fqbn = "esp32:esp32:esp32c6"
+
+[run]
+zigbee_enabled = true

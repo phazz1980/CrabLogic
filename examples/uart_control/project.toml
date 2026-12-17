@@ -1,0 +1,13 @@
+[project]
+name = "uart_control"
+description = "Компиляционный пример: UART2 включён в настройках проекта, схема меняет скорость и формат"
+
+[board]
+fqbn = "esp32:esp32:esp32"
+
+[[uart]]
+number = 2
+speed = 115200
+format = "8N1"
+rx = 16
+tx = 17

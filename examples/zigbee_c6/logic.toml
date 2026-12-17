@@ -1,0 +1,12 @@
+# Без внешнего импульса на Join/Set эти входы остаются выключенными.
+[[block]]
+id = "network"
+type = "zigbee_join"
+
+[[block]]
+id = "light"
+type = "zigbee_on_off"
+
+[[link]]
+from = "network.joined"
+to = "light.value"

@@ -1,0 +1,6 @@
+# В тесте собирается модуль; физический порт не открывается.
+[[block]]
+id = "control"
+type = "uart_control"
+port = 2
+const = { new_speed = 57600, new_format = "8E1", apply = true }

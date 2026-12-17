@@ -1,0 +1,25 @@
+[[block]]
+id = "wifi"
+type = "wifi"
+wifi_mode = 1
+ap_ssid = "CrabLogic-example"
+
+[[block]]
+id = "page"
+type = "web_ui"
+title = "Журнал"
+
+[[block]]
+id = "message"
+type = "text_const"
+value = "Пример записи"
+
+[[block]]
+id = "logger"
+type = "web_logger"
+row = 1
+col = 1
+
+[[link]]
+from = "message.out"
+to = "logger.in"

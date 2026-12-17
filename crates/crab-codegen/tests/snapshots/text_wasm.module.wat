@@ -466,14 +466,42 @@
     i32.eqz
     i32.and
     if ;; label = @1
-      i32.const 1
-      local.set 2
-      i32.const 5
-      i32.const 2
       i32.const 115200
-      i32.const 0
-      call 7
-      drop
+      local.tee 3
+      i32.eqz
+      local.get 3
+      i32.const 300
+      i32.ge_s
+      local.get 3
+      i32.const 5000000
+      i32.le_s
+      i32.and
+      i32.or
+      local.set 2
+      local.get 2
+      if ;; label = @2
+        local.get 2
+        local.get 3
+        i32.const 0
+        i32.ne
+        i32.and
+        if ;; label = @3
+          i32.const 5
+          i32.const 2
+          local.get 3
+          i32.const 0
+          call 7
+          drop
+          i32.const 4
+          i32.const 2
+          i32.const 0
+          i32.const 0
+          call 7
+          local.get 3
+          i32.eq
+          local.set 2
+        end
+      end
       local.get 2
       global.set 13
     end
