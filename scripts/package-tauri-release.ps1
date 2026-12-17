@@ -37,6 +37,12 @@ foreach($tool in 'wamrc-2.4.5','wamrc-esp-2.4.5') {
   $target = Join-Path $stage "tools/$tool"
   New-Item -ItemType Directory -Path $target -Force | Out-Null
   Copy-Item -LiteralPath $exe -Destination $target
+  foreach ($dll in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
+    $runtime = Join-Path $tools "$tool/$dll"
+    if (Test-Path -LiteralPath $runtime -PathType Leaf) {
+      Copy-Item -LiteralPath $runtime -Destination $target
+    }
+  }
 }
 $board = Get-Content -Raw -LiteralPath (Join-Path $root 'firmware/master-rs/src/board/mod.rs')
 foreach($chip in 'esp32','esp32s3','esp32c3','esp32c6'){
