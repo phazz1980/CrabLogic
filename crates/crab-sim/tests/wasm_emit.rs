@@ -2461,14 +2461,21 @@ fn sparkplug_ncmd_output_is_invalid_until_receive_and_pulses_once() {
     module.step(10).unwrap();
     assert_eq!(at(&module, "setpoint.valid"), Word::int(0));
     assert_eq!(at(&module, "setpoint.received"), Word::int(0));
-    assert_eq!(
-        module.io().sp_cmd_specs,
-        [("Setpoint".to_owned(), 1), ("Mode".to_owned(), 3)]
-    );
+    assert_eq!(module.io().sp_cmd_specs.len(), 2);
+    let slot = |name: &str, kind: i32| {
+        module
+            .io()
+            .sp_cmd_specs
+            .iter()
+            .position(|(n, k)| n == name && *k == kind)
+            .unwrap() as i32
+    };
+    let setpoint = slot("Setpoint", 1);
+    let mode = slot("Mode", 3);
     module
         .io_mut()
         .sp_cmd_mailbox
-        .insert(0, (-17i32).to_le_bytes().to_vec());
+        .insert(setpoint, (-17i32).to_le_bytes().to_vec());
     module.step(10).unwrap();
     assert_eq!(at(&module, "setpoint.valid"), Word::int(1));
     assert_eq!(at(&module, "setpoint.received"), Word::int(1));
@@ -2477,7 +2484,10 @@ fn sparkplug_ncmd_output_is_invalid_until_receive_and_pulses_once() {
     assert_eq!(at(&module, "setpoint.received"), Word::int(0));
     assert_eq!(at(&module, "setpoint.value_int"), Word::int(-17));
     assert_eq!(at(&module, "mode.valid"), Word::int(0));
-    module.io_mut().sp_cmd_mailbox.insert(1, b"AUTO".to_vec());
+    module
+        .io_mut()
+        .sp_cmd_mailbox
+        .insert(mode, b"AUTO".to_vec());
     module.step(10).unwrap();
     assert_eq!(at(&module, "mode.valid"), Word::int(1));
     assert_eq!(at(&module, "mode.received"), Word::int(1));
@@ -2485,7 +2495,7 @@ fn sparkplug_ncmd_output_is_invalid_until_receive_and_pulses_once() {
     module.step(10).unwrap();
     assert_eq!(at(&module, "mode.received"), Word::int(0));
     assert_eq!(at(&module, "len.out"), Word::int(4));
-    module.io_mut().sp_cmd_mailbox.insert(1, Vec::new());
+    module.io_mut().sp_cmd_mailbox.insert(mode, Vec::new());
     module.step(10).unwrap();
     assert_eq!(at(&module, "mode.received"), Word::int(1));
     assert_eq!(at(&module, "len.out"), Word::int(0));
