@@ -1267,12 +1267,19 @@ fn sparkplug_node_and_metrics_reach_the_master_ops() {
     assert_eq!(io.sp_text[&2], "Esp1");
     assert!(io.sp_complete, "setup is announced once");
     assert_eq!(io.sp_enable, 1, "an unconnected en means enabled");
+    assert!(
+        built.needs.iter().any(|n| n == "sparkplug_text"),
+        "capability gate"
+    );
+    let text_slot = io.sp_metrics.iter().position(|m| m.0 == "Mode").unwrap();
+    assert_eq!(io.sp_metric_text[&text_slot], "Авто");
     let mut metrics = io.sp_metrics.clone();
     metrics.sort();
     assert_eq!(
         metrics,
         [
             ("Hot".to_string(), 0, 1),
+            ("Mode".to_string(), 3, 0),
             ("Temperature".to_string(), 2, 21.5f32.to_bits()),
             ("Whole".to_string(), 1, 22), // float_to_int rounds 21.5
         ]

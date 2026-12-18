@@ -1650,6 +1650,7 @@ dependencies = [
  "crab-codegen",
  "crab-core",
  "crab-kernel",
+ "crab-sparkplug",
  "display",
  "serde",
  "toml 0.8.23",

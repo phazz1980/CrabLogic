@@ -1,0 +1,6 @@
+[project]
+name = "sparkplug_c6_text"
+description = "Строковая метрика «Режим» в MQTT Sparkplug B: плате нужна мастер-прошивка с поддержкой строк"
+
+[board]
+fqbn = "esp32:esp32:esp32c6"

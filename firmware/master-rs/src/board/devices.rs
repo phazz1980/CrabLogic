@@ -350,7 +350,7 @@ impl BoardDevices {
                     mqtt::call(op, a(1), a(2), a(3), a(4), &mut mem)
                 } else if (17..=24).contains(&op) {
                     web::call(op, a(1), a(2), a(3), a(4), &mut mem)
-                } else if (30..=33).contains(&op) || (36..=37).contains(&op) {
+                } else if (30..=33).contains(&op) || (36..=37).contains(&op) || op == crab_kernel::sparkplug::WRITE_STRING {
                     sparkplug::call(&mut self.sparkplug_owner, op, a(1), a(2), a(3), &mut mem)
                 } else if op == 34 {
                     #[cfg(chip = "esp32c6")]

@@ -4,14 +4,14 @@ name = "Sparkplug метрика"
 symbol = "SpB·M"
 group = "Сеть"
 shared = "network"
-description = "Значение, которое Sparkplug-узел публикует под заданным именем: bool, int или float."
+description = "Значение, которое Sparkplug-узел публикует под заданным именем: bool, int, float или строка."
 hidden = true
 pullable = true
 
 [[input]]
 name = "value"
 type = "any"
-description = "Значение метрики: bool, int или float (тип берётся от подключённого выхода; строки не поддержаны)"
+description = "Значение метрики: bool, int, float или строка (тип берётся от подключённого выхода)"
 
 [[param]]
 name = "name"

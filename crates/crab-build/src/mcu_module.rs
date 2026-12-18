@@ -586,6 +586,7 @@ fn cap_title(cap: &str) -> &str {
         "uart_console" => "вывод в консоль мастера (UART0/USB)",
         "sparkplug_ncmd" => "Команды Sparkplug B (NCMD)",
         "sparkplug" => "Sparkplug B (MQTT-узел)",
+        "sparkplug_text" => "строковые метрики Sparkplug B",
         "modbus" => "Modbus RTU/TCP",
         "dac" => "аналоговые выходы (ЦАП)",
         "restart" => "перезапуск платы блоком «Перезапуск»",

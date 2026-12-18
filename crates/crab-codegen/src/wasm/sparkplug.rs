@@ -7,6 +7,7 @@
 //!   returns the slot, -1 when the table is full
 //! * op 32 metric value: a = slot, b = the bits of the value
 //! * op 33 read: a = field (0 online, 1 births sent)
+//! * op 35 String metric: a = slot, b = pointer, c = UTF-8 byte length (kind 3)
 
 use super::text::A;
 use super::*;
@@ -83,7 +84,8 @@ impl Emitter<'_, '_> {
             Some(SignalType::Bool) => 0,
             Some(SignalType::Float) => 2,
             Some(SignalType::String) => {
-                return Err(self.unsupported(inst, "строковые метрики Sparkplug не поддержаны"))
+                self.extras.insert("sparkplug_text");
+                3
             }
             _ => 1,
         };
@@ -114,6 +116,13 @@ impl Emitter<'_, '_> {
         self.c_i(0);
         self.op(I::I32GeS);
         self.op(I::If(BlockType::Empty));
+        if kind == 3 {
+            let value = self.str_in(inst, "value")?;
+            self.net_call4(35, [A::G(slot), value.ptr(), value.len(), A::C(0)]);
+            self.op(I::Drop);
+            self.op(I::End);
+            return Ok(());
+        }
         let arg = if kind == 2 {
             let x = self.tmp_f();
             self.input_as(inst, 0, Ty::F);

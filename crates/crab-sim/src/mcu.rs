@@ -179,6 +179,8 @@ pub struct StubIo {
     pub sp_cmd_specs: Vec<(String, i32)>,
     pub sp_cmd_mailbox: HashMap<i32, Vec<u8>>,
     pub sp_metrics: Vec<(String, i32, u32)>,
+    /// UTF-8 String metric values by slot (op 35).
+    pub sp_metric_text: HashMap<usize, String>,
     /// Filters the module subscribed to (op 14); the index is the slot.
     pub mqtt_filters: Vec<String>,
     /// Last message and counter of each slot (ops 15, 16).
@@ -672,7 +674,13 @@ impl StubIo {
                     Some(n) if !n.is_empty() => {
                         let n = String::from_utf8_lossy(&n).into_owned();
                         match io.sp_metrics.iter().position(|m| m.0 == n) {
-                            Some(i) => i as i32,
+                            Some(i) => {
+                                if io.sp_metrics[i].1 != len {
+                                    io.sp_metrics[i].1 = len;
+                                    io.sp_metric_text.remove(&i);
+                                }
+                                i as i32
+                            }
                             None if io.sp_metrics.len() < 12 => {
                                 io.sp_metrics.push((n, len, 0));
                                 io.sp_metrics.len() as i32 - 1
@@ -709,6 +717,35 @@ impl StubIo {
                 } else {
                     -1
                 };
+            }
+            crab_kernel::sparkplug::WRITE_STRING => {
+                use crab_kernel::sparkplug::{bounded_text, STRING_KIND, TEXT_CAP};
+                let Ok(slot) = usize::try_from(a) else {
+                    return -1;
+                };
+                if !self
+                    .sp_metrics
+                    .get(slot)
+                    .is_some_and(|m| m.1 == STRING_KIND)
+                {
+                    return -1;
+                }
+                let value = if len == 0 {
+                    Some("")
+                } else if len > 0 {
+                    mem.slice(b, (len as usize).min(TEXT_CAP))
+                        .and_then(bounded_text)
+                } else {
+                    None
+                };
+                if let Some(value) = value {
+                    let old = self.sp_metric_text.entry(slot).or_default();
+                    if old != value {
+                        value.clone_into(old);
+                    }
+                    return 0;
+                }
+                return -1;
             }
             33 => return 0, // no broker on the PC: the node is never online
             34 => {

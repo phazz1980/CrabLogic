@@ -27,3 +27,5 @@ pub mod wasmi;
 pub use handle::{Handle, SlotMap};
 pub use host::{Val, Word};
 pub use kernel::Kernel;
+
+pub mod sparkplug;

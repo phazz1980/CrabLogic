@@ -299,3 +299,8 @@ hidden = true
 
 [wasm_block]
 hidden = true
+
+[sparkplug_c6_text]
+name = "Sparkplug B: строковая метрика (ESP32-C6)"
+category = "Сеть и протоколы"
+order = 6

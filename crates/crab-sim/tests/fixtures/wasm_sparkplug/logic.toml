@@ -50,3 +50,17 @@ to = "m_hot.value"
 [[link]]
 from = "whole.out"
 to = "m_whole.value"
+
+[[block]]
+id = "mode_text"
+type = "text_const"
+value = "Авто"
+
+[[block]]
+id = "m_mode"
+type = "sparkplug_metric"
+name = "Mode"
+
+[[link]]
+from = "mode_text.out"
+to = "m_mode.value"

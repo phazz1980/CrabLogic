@@ -1,0 +1,29 @@
+[[block]]
+id = "wifi"
+type = "wifi"
+
+[[block]]
+id = "broker"
+type = "mqtt"
+broker = "broker.example.invalid"
+port = 1883
+
+[[block]]
+id = "node"
+type = "sparkplug_node"
+group = "CrabLogic"
+node = "C6"
+
+[[block]]
+id = "mode"
+type = "text_const"
+value = "Авто"
+
+[[block]]
+id = "m_mode"
+type = "sparkplug_metric"
+name = "Режим"
+
+[[link]]
+from = "mode.out"
+to = "m_mode.value"

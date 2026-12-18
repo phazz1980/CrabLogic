@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
 
 use crab_kernel::host::Mem;
 use crab_sparkplug::inbox::{Inbox, Target};
+use crab_kernel::sparkplug::{bounded_text, STRING_KIND, TEXT_CAP, WRITE_STRING};
 use crab_sparkplug::{MessageType, Metric as SpMetric, Payload, Topic, Value, BD_SEQ, REBIRTH};
 use esp_idf_svc::mqtt::client::{EspMqttClient, QoS};
 
@@ -23,6 +24,35 @@ const MAX_METRICS: usize = 12;
 const MAX_NAME: usize = 32;
 /// Longest payload; a longer one is not sent (counter `toobig`).
 const MAX_PAYLOAD: usize = 600;
+/// The old cap remains for numeric-only nodes. Twelve maximum-length names and 128-byte
+/// strings, plus their Protobuf fields and the standard node metrics, fit in this bound.
+const MAX_TEXT_PAYLOAD: usize = 2304;
+
+#[derive(Clone, Copy)]
+struct MetricText {
+    len: u8,
+    bytes: [u8; TEXT_CAP],
+}
+impl MetricText {
+    const EMPTY: Self = Self {
+        len: 0,
+        bytes: [0; TEXT_CAP],
+    };
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len as usize]
+    }
+    fn set(&mut self, value: &str) {
+        if self.as_bytes() != value.as_bytes() {
+            self.bytes[..value.len()].copy_from_slice(value.as_bytes());
+            self.len = value.len() as u8;
+        }
+    }
+}
+impl PartialEq for MetricText {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
 /// The metric table has to stay unchanged this long before the node is announced again.
 const SETTLE_MS: u32 = 500;
 /// Shortest pause between two NDATA.
@@ -32,7 +62,7 @@ const DATA_PERIOD_MS: u32 = 250;
 #[derive(Clone)]
 struct Def {
     name: String,
-    /// 0 bool, 1 int, 2 float.
+    /// 0 bool, 1 int, 2 float, 3 String.
     kind: u8,
     writable: bool,
 }
@@ -76,6 +106,20 @@ impl Cfg {
         self.complete && self.enable
     }
 
+    fn has_text(&self) -> bool {
+        self.metrics
+            .iter()
+            .any(|m| i32::from(m.kind) == STRING_KIND)
+    }
+
+    fn max_payload(&self) -> usize {
+        if self.has_text() {
+            MAX_TEXT_PAYLOAD
+        } else {
+            MAX_PAYLOAD
+        }
+    }
+
     fn topic(&self, kind: MessageType) -> String {
         Topic {
             group: &self.group,
@@ -98,13 +142,17 @@ impl Cfg {
 
     /// NBIRTH: `bdSeq`, the rebirth flag, then every metric with name and alias; `bits` are the
     /// values.
-    fn birth(&self, bd_seq: u8, ts: Option<u64>, seq: u8, bits: &[i32]) -> (String, Vec<u8>) {
+    fn birth(&self, bd_seq: u8, ts: Option<u64>, seq: u8, values: Values<'_>) -> (String, Vec<u8>) {
         let mut metrics = vec![
             SpMetric::named(BD_SEQ, Value::Int64(i64::from(bd_seq))),
             SpMetric::named(REBIRTH, Value::Bool(false)),
         ];
-        for (i, (m, v)) in self.metrics.iter().zip(bits).enumerate() {
-            metrics.push(SpMetric::birth(&m.name, i as u64 + 1, value_of(m.kind, *v)));
+        for (i, m) in self.metrics.iter().enumerate() {
+            metrics.push(SpMetric::birth(
+                &m.name,
+                i as u64 + 1,
+                values.value(i, m.kind),
+            ));
         }
         let payload = Payload {
             timestamp: ts,
@@ -120,16 +168,15 @@ impl Cfg {
         ts: Option<u64>,
         seq: u8,
         all: bool,
-        bits: &[i32],
-        sent: &[i32],
+        values: Values<'_>,
+        sent: Values<'_>,
     ) -> (String, Vec<u8>) {
         let metrics = self
             .metrics
             .iter()
-            .zip(bits)
             .enumerate()
-            .filter(|(i, (_, v))| all || sent.get(*i) != Some(*v))
-            .map(|(i, (m, v))| SpMetric::alias(i as u64 + 1, value_of(m.kind, *v)))
+            .filter(|(i, m)| all || !values.same(&sent, *i, m.kind))
+            .map(|(i, m)| SpMetric::alias(i as u64 + 1, values.value(i, m.kind)))
             .collect();
         let payload = Payload {
             timestamp: ts,
@@ -143,6 +190,7 @@ impl Cfg {
 /// The setup as the scan and the worker share it, with the "table changed" marks.
 struct Shared {
     cfg: Cfg,
+    text: [MetricText; MAX_METRICS],
     /// The table changed: announce it again once it has settled.
     dirty: bool,
     dirty_at: u32,
@@ -167,6 +215,7 @@ impl Shared {
 /// copy (it allocates only when the setup grew); encoding and the broker calls are outside it.
 static SP: Spin<Shared> = Spin::new(Shared {
     cfg: Cfg::new(),
+    text: [MetricText::EMPTY; MAX_METRICS],
     dirty: true,
     dirty_at: 0,
     generation: 0,
@@ -190,6 +239,8 @@ pub(super) struct Session {
     generation: u32,
     /// The values of the last message.
     sent: [i32; MAX_METRICS],
+    text: Vec<MetricText>,
+    sent_text: Vec<MetricText>,
     was_up: bool,
     seq: u8,
     last_data: u32,
@@ -206,6 +257,8 @@ impl Session {
             dirty_at: 0,
             generation: 0,
             sent: [0; MAX_METRICS],
+            text: Vec::new(),
+            sent_text: Vec::new(),
             was_up: false,
             seq: 0,
             last_data: 0,
@@ -291,7 +344,8 @@ impl Session {
         }
         // Exact subscription, on the same client as the NBIRTH; no wildcards. Subscribe
         // before announcing and re-register it after reconnect or any configuration change.
-        if self.command_version != Some(self.cfg.version)
+        if self.cfg.metrics.iter().any(|m| m.writable)
+            && self.command_version != Some(self.cfg.version)
             && valid_segment(&self.cfg.group) && valid_segment(&self.cfg.node)
         {
             if client.subscribe(&self.cfg.topic(MessageType::NCmd), QoS::AtMostOnce).is_ok() {
@@ -313,12 +367,27 @@ impl Session {
         for (b, v) in bits.iter_mut().zip(&BITS).take(n) {
             *b = v.load(Ordering::Acquire);
         }
-        let bits = &bits[..n];
+        if self.cfg.has_text() {
+            self.text.resize(n, MetricText::EMPTY);
+            let g = SP.lock_ceiling();
+            if g.cfg.version != self.cfg.version {
+                return; // do not mix a new metric table with an old snapshot
+            }
+            self.text.copy_from_slice(&g.text[..n]);
+        }
+        let values = Values {
+            bits: &bits[..n],
+            text: &self.text,
+        };
+        let sent = Values {
+            bits: &self.sent[..n],
+            text: &self.sent_text,
+        };
         let generation = self.generation;
         let bd_seq = BD_SEQ_NOW.load(Ordering::Acquire);
         if !ONLINE.load(Ordering::Acquire) {
-            let (topic, bytes) = self.cfg.birth(bd_seq, ts, 0, bits);
-            if bytes.len() > MAX_PAYLOAD {
+            let (topic, bytes) = self.cfg.birth(bd_seq, ts, 0, values);
+            if bytes.len() > self.cfg.max_payload() {
                 SP.lock_ceiling().dirty = false;
                 self.tell_big();
                 return;
@@ -339,17 +408,25 @@ impl Session {
             BIRTHS.fetch_add(1, Ordering::AcqRel);
             self.last_data = now;
             self.told_big = false;
-            self.sent[..n].copy_from_slice(bits);
+            self.sent[..n].copy_from_slice(&bits[..n]);
+            self.sent_text.clone_from(&self.text);
             mqtt::note(format!(
                 "sparkplug: birth sent ({n} metrics, bdSeq {bd_seq})"
             ));
             return;
         }
-        if now.wrapping_sub(self.last_data) < DATA_PERIOD_MS || bits == &self.sent[..n] {
+        if now.wrapping_sub(self.last_data) < DATA_PERIOD_MS
+            || self
+                .cfg
+                .metrics
+                .iter()
+                .enumerate()
+                .all(|(i, m)| values.same(&sent, i, m.kind))
+        {
             return;
         }
-        let (topic, bytes) = self.cfg.data(ts, self.seq, false, bits, &self.sent[..n]);
-        if bytes.len() > MAX_PAYLOAD {
+        let (topic, bytes) = self.cfg.data(ts, self.seq, false, values, sent);
+        if bytes.len() > self.cfg.max_payload() {
             self.tell_big();
             return;
         }
@@ -362,15 +439,40 @@ impl Session {
         self.seq = self.seq.wrapping_add(1);
         self.last_data = now;
         self.told_big = false;
-        self.sent[..n].copy_from_slice(bits);
+        self.sent[..n].copy_from_slice(&bits[..n]);
+        self.sent_text.clone_from(&self.text);
     }
 }
 
-fn value_of(kind: u8, bits: i32) -> Value {
-    match kind {
-        0 => Value::Bool(bits != 0),
-        1 => Value::Int32(bits),
-        _ => Value::Float(f32::from_bits(bits as u32)),
+#[derive(Clone, Copy)]
+struct Values<'a> {
+    bits: &'a [i32],
+    text: &'a [MetricText],
+}
+
+impl Values<'_> {
+    fn same(&self, other: &Self, i: usize, kind: u8) -> bool {
+        if i32::from(kind) == STRING_KIND {
+            self.text.get(i) == other.text.get(i)
+        } else {
+            self.bits.get(i) == other.bits.get(i)
+        }
+    }
+
+    fn value(&self, i: usize, kind: u8) -> Value {
+        if i32::from(kind) == STRING_KIND {
+            let text = self
+                .text
+                .get(i)
+                .and_then(|t| core::str::from_utf8(t.as_bytes()).ok());
+            return Value::Text(text.unwrap_or_default().to_owned());
+        }
+        let bits = self.bits[i];
+        match kind {
+            0 => Value::Bool(bits != 0),
+            1 => Value::Int32(bits),
+            _ => Value::Float(f32::from_bits(bits as u32)),
+        }
     }
 }
 
@@ -391,6 +493,7 @@ pub(super) fn release(token: &mut u32) {
         sp.owner = 0;
         sp.command_version = None;
         sp.inbox.clear();
+        for text in &mut sp.text { text.len = 0; }
         sp.table_changed();
         for x in &BITS { x.store(0, Ordering::Release); }
         ONLINE.store(false, Ordering::Release);
@@ -419,6 +522,7 @@ pub fn call(token: &mut u32, op: i32, a: i32, b: i32, c: i32, mem: &mut Mem<'_>)
             }
             0
         }
+        WRITE_STRING => write_text(a, b, c, mem),
         33 => match a {
             0 => i32::from(ONLINE.load(Ordering::Acquire)),
             1 => BIRTHS.load(Ordering::Acquire) as i32,
@@ -426,6 +530,34 @@ pub fn call(token: &mut u32, op: i32, a: i32, b: i32, c: i32, mem: &mut Mem<'_>)
         },
         _ => 0,
     }
+}
+
+fn write_text(slot: i32, ptr: i32, len: i32, mem: &Mem<'_>) -> i32 {
+    let Ok(slot) = usize::try_from(slot) else {
+        return -1;
+    };
+    let value = if len == 0 {
+        Some("")
+    } else if len > 0 {
+        mem.slice(ptr, (len as usize).min(TEXT_CAP))
+            .and_then(bounded_text)
+    } else {
+        None
+    };
+    let Some(value) = value else {
+        return -1;
+    };
+    let mut sp = SP.lock_scan();
+    if !sp
+        .cfg
+        .metrics
+        .get(slot)
+        .is_some_and(|m| i32::from(m.kind) == STRING_KIND)
+    {
+        return -1;
+    }
+    sp.text[slot].set(value);
+    0
 }
 
 /// Names are cut at 32 bytes, as in the C++ master (a cut character is dropped).
@@ -479,7 +611,7 @@ fn setup(code: i32, b: i32, c: i32, mem: &Mem<'_>) -> i32 {
 }
 
 fn declare(ptr: i32, len: i32, kind: i32, writable: bool, mem: &Mem<'_>) -> i32 {
-    if len <= 0 || len > MAX_NAME as i32 || !(0..=if writable { 3 } else { 2 }).contains(&kind) {
+    if len <= 0 || len > MAX_NAME as i32 || !(0..=STRING_KIND).contains(&kind) {
         return -1;
     }
     let Some(bytes) = mem.read(ptr, len, MAX_NAME) else {
@@ -494,6 +626,8 @@ fn declare(ptr: i32, len: i32, kind: i32, writable: bool, mem: &Mem<'_>) -> i32 
         if sp.cfg.metrics[i].kind != kind {
             sp.inbox.clear();
             sp.cfg.metrics[i].kind = kind;
+            sp.text[i].len = 0;
+            BITS[i].store(0, Ordering::Release);
             sp.table_changed();
         }
         return i as i32;
@@ -562,7 +696,16 @@ fn take_command(slot: i32, ptr: i32, cap: i32, mem: &mut Mem<'_>) -> i32 {
     let scalar = bits.to_le_bytes();
     let bytes = if kind == 3 { text } else { &scalar };
     if !mem.write(ptr, bytes) { return -1; }
-    bytes.len() as i32
+    let len = bytes.len();
+    if kind == STRING_KIND as u8 {
+        let mut value = [0; TEXT_CAP];
+        value[..len].copy_from_slice(bytes);
+        sp.text[index].bytes[..len].copy_from_slice(&value[..len]);
+        sp.text[index].len = len as u8;
+    } else {
+        BITS[index].store(bits, Ordering::Release);
+    }
+    len as i32
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -575,24 +718,40 @@ static BITS: [AtomicI32; MAX_METRICS] = [const { AtomicI32::new(0) }; MAX_METRIC
 /// `spdump <ms>`: NDEATH, NBIRTH and NDATA (all metrics) as hex, nothing is sent. Runs on the scan
 /// (a command): the setup is copied under the lock, the encoding and the printing come after it.
 pub(super) fn dump(ts_ms: u64) {
-    let cfg = {
-        let sp = SP.lock_scan();
-        sp.cfg.clone()
+    let cfg = SP.lock_scan().cfg.clone();
+    let text = if cfg.has_text() {
+        let mut text = vec![MetricText::EMPTY; cfg.metrics.len()];
+        text.copy_from_slice(&SP.lock_scan().text[..cfg.metrics.len()]);
+        text
+    } else {
+        Vec::new()
     };
     let n = cfg.metrics.len().min(MAX_METRICS);
     let mut bits = [0i32; MAX_METRICS];
     for (b, v) in bits.iter_mut().zip(&BITS).take(n) {
         *b = v.load(Ordering::Acquire);
     }
-    let bits = &bits[..n];
+    let values = Values {
+        bits: &bits[..n],
+        text: &text,
+    };
     let bd_seq = BD_SEQ_NOW.load(Ordering::Acquire);
     let messages = [
         cfg.death(bd_seq),
-        cfg.birth(bd_seq, Some(ts_ms), 0, bits),
-        cfg.data(Some(ts_ms), 1, true, bits, &[]),
+        cfg.birth(bd_seq, Some(ts_ms), 0, values),
+        cfg.data(
+            Some(ts_ms),
+            1,
+            true,
+            values,
+            Values {
+                bits: &[],
+                text: &[],
+            },
+        ),
     ];
     for (topic, bytes) in &messages {
-        if bytes.len() > MAX_PAYLOAD {
+        if bytes.len() > cfg.max_payload() {
             println!("sp {topic} too-big");
         } else {
             let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
