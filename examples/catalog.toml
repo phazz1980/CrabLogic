@@ -148,6 +148,11 @@ name = "Zigbee: подключение и Вкл/Выкл на ESP32-C6"
 category = "Радио"
 order = 4
 
+[zigbee_c6_sensor_probe]
+name = "Zigbee: датчики (C6, probe)"
+category = "Радио"
+order = 4
+
 [lora_star]
 name = "LoRa E220: ведущий и два узла"
 category = "Радио"

@@ -831,6 +831,11 @@ mod tests {
             .iter()
             .find(|e| e.id == "zigbee_c6")
             .expect("Zigbee listed");
+        let probe = items
+            .iter()
+            .find(|e| e.id == "zigbee_c6_sensor_probe")
+            .expect("Experimental Zigbee sensor example listed");
+        assert_eq!(probe.category, zigbee.category);
         assert_eq!(zigbee.category, "Радио");
         for excluded in [
             "selftest_logic",
