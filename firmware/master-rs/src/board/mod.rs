@@ -90,19 +90,19 @@ const MAX_TICKS: u32 = 100_000;
 /// `math`, `tag_text` and `on_fault` are done by `crab-kernel` itself (its host and the pin leases).
 /// `retain` and `retain_text` keep values in NVS (`retain.rs`); UART blocks: `uart.rs`; PCF8574 expanders: `pcf.rs`.
 #[cfg(chip = "esp32c3")]
-const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,journal1,rv32imc";
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,journal1,rv32imc";
 // Run portable WASM on C6 until AOT is verified on that chip.
 #[cfg(all(chip = "esp32c6", not(zigbee_sensor_probe)))]
-const MODCAPS: &str = "flashmod,abi5,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbjoin60,zbreset1,tune1,journal1,esp32c6";
+const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbjoin60,zbreset1,tune1,journal1,esp32c6";
 #[cfg(all(chip = "esp32c6", zigbee_sensor_probe))]
-const MODCAPS: &str = "flashmod,abi5,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbsensorprobe1,zbjoin60,zbreset1,tune1,journal1,esp32c6";
+const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbsensorprobe1,zbjoin60,zbreset1,tune1,journal1,esp32c6";
 /// Classic ESP32: AOT images from a wamrc built with Espressif's LLVM, pre-linked by the editor
 /// (`crab-build/src/aot_xtensa.rs`) and run from flash through the instruction bus (`shim.c`).
 #[cfg(chip = "esp32")]
-const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,dac,restart,tune1,journal1,xtensa-esp32";
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,dac,restart,tune1,journal1,xtensa-esp32";
 /// ESP32-S3: AOT images from wamrc-esp (`--cpu=esp32s3`), pre-linked by the editor; no DAC.
 #[cfg(chip = "esp32s3")]
-const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,journal1,xtensa-esp32s3";
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,journal1,xtensa-esp32s3";
 
 type Module = WamrInstance<ModuleHost<BoardDevices>>;
 

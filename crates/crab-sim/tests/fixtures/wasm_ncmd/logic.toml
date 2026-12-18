@@ -1,0 +1,12 @@
+[[block]]
+id = "node"
+type = "sparkplug_node"
+group = "IsolatedTest"
+node = "Node"
+
+[[block]]
+id = "command"
+type = "sparkplug_command"
+name = "Setpoint"
+datatype = 1
+

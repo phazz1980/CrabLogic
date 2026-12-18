@@ -584,6 +584,7 @@ fn cap_title(cap: &str) -> &str {
         "pcf_expander" => "расширители PCF8574/PCF8575",
         "uart_input" => "ввод из консоли отладки в блок чтения UART (USB)",
         "uart_console" => "вывод в консоль мастера (UART0/USB)",
+        "sparkplug_ncmd" => "Команды Sparkplug B (NCMD)",
         "sparkplug" => "Sparkplug B (MQTT-узел)",
         "modbus" => "Modbus RTU/TCP",
         "dac" => "аналоговые выходы (ЦАП)",

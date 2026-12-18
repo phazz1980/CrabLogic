@@ -120,7 +120,7 @@ export function NetworkTree({
   };
 
   const sparkplugName = (kind: SparkplugKind) =>
-    kind === "sparkplug_node" ? "Sparkplug B узел" : "Sparkplug метрика";
+    kind === "sparkplug_node" ? "Sparkplug B узел" : kind === "sparkplug_command" ? "Sparkplug команда" : "Sparkplug метрика";
   const sparkplugGroup = (list: SparkplugItem[]) => (
     <SubGroup
       title="Sparkplug B"
@@ -129,8 +129,8 @@ export function NetworkTree({
       expandOnAdd
       onAdd={(x, y) => {
         const kinds: SparkplugKind[] = list.some((b) => b.kind === "sparkplug_node")
-          ? ["sparkplug_metric"]
-          : ["sparkplug_node", "sparkplug_metric"];
+          ? ["sparkplug_metric", "sparkplug_command"]
+          : ["sparkplug_node", "sparkplug_metric", "sparkplug_command"];
         onMenu(x, y, kinds.map((kind) => ({
           label: sparkplugName(kind),
           onSelect: () => void run(() => api.serviceEdit({ action: "add_sparkplug", kind })),

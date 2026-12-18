@@ -249,7 +249,7 @@ export interface TopicItem {
   placed: boolean;
 }
 
-export type SparkplugKind = "sparkplug_node" | "sparkplug_metric";
+export type SparkplugKind = "sparkplug_node" | "sparkplug_metric" | "sparkplug_command";
 
 export interface SparkplugItem {
   kind: SparkplugKind;

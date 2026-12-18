@@ -138,6 +138,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             || self.restart_block(inst)?
             || self.mqtt_block(inst)?
             || self.sparkplug_block(inst)?
+            || self.sparkplug_command(inst)?
             || self.web_block(inst)?
         {
             return Ok(true);

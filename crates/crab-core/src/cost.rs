@@ -134,7 +134,8 @@ pub fn family_of(kind: &str) -> Family {
         "flash_store" => Family::Retain,
         "modbus_tag" | "modbus_device" | "modbus_rtu_master" | "modbus_rtu_slave"
         | "modbus_tcp_master" | "modbus_tcp_slave" | "mqtt" | "mqtt_publish" | "mqtt_subscribe"
-        | "sparkplug_metric" | "sparkplug_node" | "wifi" | "ethernet" | "ntp" => Family::Net,
+        | "sparkplug_command" | "sparkplug_metric" | "sparkplug_node" | "wifi" | "ethernet"
+        | "ntp" => Family::Net,
         _ => Family::Other,
     }
 }

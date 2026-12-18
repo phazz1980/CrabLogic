@@ -11,7 +11,7 @@ const WEB_UI: &str = "web_ui";
 const MQTT: &str = "mqtt";
 const SPARKPLUG_NODE: &str = "sparkplug_node";
 const SPARKPLUG_METRIC: &str = "sparkplug_metric";
-const SPARKPLUG_KINDS: [&str; 2] = [SPARKPLUG_NODE, SPARKPLUG_METRIC];
+const SPARKPLUG_KINDS: [&str; 3] = [SPARKPLUG_NODE, SPARKPLUG_METRIC, "sparkplug_command"];
 const TOPIC_KINDS: [&str; 2] = ["mqtt_publish", "mqtt_subscribe"];
 const DEFAULT_PAGE: &str = "Главная";
 

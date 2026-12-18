@@ -2438,3 +2438,31 @@ fn zigbee_sensor_probe_rejects_duplicate_endpoint() {
         "{report:?}"
     );
 }
+
+#[test]
+fn sparkplug_ncmd_output_is_invalid_until_receive_and_pulses_once() {
+    let project = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_ncmd")).unwrap();
+    let built = Program::build(&project, &library())
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    let id = |name: &str| built.watched.iter().position(|s| s == name).unwrap();
+    let at = |m: &McuModule, name: &str| m.outputs()[id(name)];
+    module.step(10).unwrap();
+    assert_eq!(at(&module, "command.valid"), Word::int(0));
+    assert_eq!(at(&module, "command.received"), Word::int(0));
+    assert_eq!(module.io().sp_cmd_specs, [("Setpoint".to_owned(), 1)]);
+    module
+        .io_mut()
+        .sp_cmd_mailbox
+        .insert(0, (-17i32).to_le_bytes().to_vec());
+    module.step(10).unwrap();
+    assert_eq!(at(&module, "command.valid"), Word::int(1));
+    assert_eq!(at(&module, "command.received"), Word::int(1));
+    assert_eq!(at(&module, "command.value_int"), Word::int(-17));
+    module.step(10).unwrap();
+    assert_eq!(at(&module, "command.received"), Word::int(0));
+    assert_eq!(at(&module, "command.value_int"), Word::int(-17));
+}

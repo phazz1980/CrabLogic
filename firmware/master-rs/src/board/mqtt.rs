@@ -454,7 +454,8 @@ unsafe extern "C" fn on_raw(
     match id {
         sys::esp_mqtt_event_id_t_MQTT_EVENT_CONNECTED => on_connected(),
         sys::esp_mqtt_event_id_t_MQTT_EVENT_DISCONNECTED => {
-            CONNECTED.store(false, Ordering::Release)
+            CONNECTED.store(false, Ordering::Release);
+            sparkplug::disconnect_commands();
         }
         sys::esp_mqtt_event_id_t_MQTT_EVENT_DATA => {
             // Later chunks of a long message carry no topic: only the first chunk is kept.
@@ -476,6 +477,9 @@ unsafe extern "C" fn on_raw(
                 };
                 (topic, data)
             };
+            if e.data_len == e.total_data_len && !e.retain && !e.dup && e.qos == 0 {
+                sparkplug::on_command(topic, data);
+            }
             on_data(topic, data);
         }
         sys::esp_mqtt_event_id_t_MQTT_EVENT_ERROR => {

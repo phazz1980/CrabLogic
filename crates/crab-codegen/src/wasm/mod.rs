@@ -36,6 +36,7 @@ mod net;
 mod restart;
 mod retain;
 mod sparkplug;
+mod sparkplug_command;
 mod structs;
 mod text;
 mod tune;

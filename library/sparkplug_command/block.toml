@@ -1,0 +1,71 @@
+[block]
+type = "sparkplug_command"
+name = "Sparkplug команда"
+symbol = "SpB CMD"
+group = "Сеть"
+shared = "network"
+description = "Принимает команду NCMD от SCADA и выдаёт её значение на схему."
+hidden = true
+pullable = true
+
+[[output]]
+name = "value_bool"
+type = "bool"
+label = "Bool"
+
+[[output]]
+name = "value_int"
+type = "int"
+label = "Int32"
+
+[[output]]
+name = "value_float"
+type = "float"
+label = "Float"
+
+[[output]]
+name = "value_text"
+type = "string"
+label = "String"
+
+[[output]]
+name = "received"
+type = "bool"
+label = "Получено"
+
+[[output]]
+name = "valid"
+type = "bool"
+label = "Есть значение"
+
+[[param]]
+name = "name"
+label = "Имя команды"
+type = "string"
+default = "Command"
+description = "Уникальное имя метрики NBIRTH, до 32 байт."
+
+[[param]]
+name = "datatype"
+label = "Тип команды"
+type = "int"
+default = 0
+min = 0
+max = 3
+
+[[param.choice]]
+value = 0
+label = "Bool"
+
+[[param.choice]]
+value = 1
+label = "Int32"
+
+[[param.choice]]
+value = 2
+label = "Float"
+
+[[param.choice]]
+value = 3
+label = "String"
+

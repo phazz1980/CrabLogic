@@ -176,6 +176,8 @@ pub struct StubIo {
     pub sp_enable: i32,
     pub sp_complete: bool,
     /// Sparkplug metrics asked with op 31: name, type (0 bool, 1 int, 2 float), last value bits (op 32).
+    pub sp_cmd_specs: Vec<(String, i32)>,
+    pub sp_cmd_mailbox: HashMap<i32, Vec<u8>>,
     pub sp_metrics: Vec<(String, i32, u32)>,
     /// Filters the module subscribed to (op 14); the index is the slot.
     pub mqtt_filters: Vec<String>,
@@ -686,6 +688,27 @@ impl StubIo {
                     m.2 = b as u32;
                 }
                 return 0;
+            }
+            36 => {
+                let Some(name) = mem
+                    .slice(a, b.max(0) as usize)
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                else {
+                    return -1;
+                };
+                let id = self.sp_cmd_specs.len() as i32;
+                self.sp_cmd_specs.push((name.to_owned(), len));
+                return id;
+            }
+            37 => {
+                let Some(value) = self.sp_cmd_mailbox.remove(&a) else {
+                    return -1;
+                };
+                return if value.len() <= len.max(0) as usize && mem.write(b, &value) {
+                    value.len() as i32
+                } else {
+                    -1
+                };
             }
             33 => return 0, // no broker on the PC: the node is never online
             34 => {

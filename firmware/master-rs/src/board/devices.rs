@@ -220,13 +220,15 @@ impl Hal for BoardHal {
 #[derive(Debug, Default)]
 pub struct BoardDevices {
     bus: Bus,
+    sparkplug_owner: u32,
     #[cfg(chip = "esp32c6")]
     owns_zigbee_window: bool,
 }
 
-#[cfg(chip = "esp32c6")]
 impl Drop for BoardDevices {
     fn drop(&mut self) {
+        sparkplug::release(&mut self.sparkplug_owner);
+        #[cfg(chip = "esp32c6")]
         self.stop_zigbee_pairing();
     }
 }
@@ -256,6 +258,7 @@ impl Devices for BoardDevices {
     }
     fn fault(&mut self) {
         self.bus.release_outputs();
+        sparkplug::release(&mut self.sparkplug_owner);
         #[cfg(chip = "esp32c6")]
         self.stop_zigbee_pairing();
     }
@@ -347,8 +350,8 @@ impl BoardDevices {
                     mqtt::call(op, a(1), a(2), a(3), a(4), &mut mem)
                 } else if (17..=24).contains(&op) {
                     web::call(op, a(1), a(2), a(3), a(4), &mut mem)
-                } else if (30..=33).contains(&op) {
-                    sparkplug::call(op, a(1), a(2), a(3), &mut mem)
+                } else if (30..=33).contains(&op) || (36..=37).contains(&op) {
+                    sparkplug::call(&mut self.sparkplug_owner, op, a(1), a(2), a(3), &mut mem)
                 } else if op == 34 {
                     #[cfg(chip = "esp32c6")]
                     {
