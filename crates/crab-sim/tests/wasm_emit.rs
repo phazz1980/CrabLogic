@@ -2544,3 +2544,32 @@ fn zigbee_demo_uses_virtual_values_without_gpio_or_adc() {
         [Some(2345), Some(1987), Some(1), Some(0)]
     );
 }
+
+#[test]
+fn zigbee_temperature_device_profile_requires_new_master_and_rejects_light() {
+    let lib = library();
+    let folder = repo_path("examples/zigbee_c6_temperature_only");
+    let project = Project::load(&folder).unwrap();
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module(1)
+        .unwrap();
+    assert!(built.needs.iter().any(|cap| cap == "zbprofile1"));
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
+    module.step(20).unwrap();
+    assert_eq!(module.io().zigbee_sensor_mask, 17);
+    assert_eq!(module.io().zigbee_sensors, [Some(2345), None, None, None]);
+    let config = std::fs::read_to_string(folder.join("project.toml")).unwrap();
+    let logic = std::fs::read_to_string(folder.join("logic.toml")).unwrap();
+    for incompatible in [
+        logic.clone() + "\n[[block]]\nid = \"bad\"\ntype = \"zigbee_on_off\"\n",
+        logic.replace("profile = 0", "profile = 1"),
+    ] {
+        let project = Project::from_sources("mismatch", &config, &incompatible, "").unwrap();
+        assert!(
+            format!("{:?}", crab_core::check::check_project(&project, &lib))
+                .contains("несовместимы")
+        );
+    }
+}

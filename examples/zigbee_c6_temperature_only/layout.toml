@@ -1,0 +1,11 @@
+[block.network]
+x = 45
+y = 35
+
+[block.source0]
+x = 45
+y = 180
+
+[block.sensor0]
+x = 390
+y = 180

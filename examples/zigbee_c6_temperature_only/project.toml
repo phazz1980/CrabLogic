@@ -1,0 +1,9 @@
+[project]
+name = "Zigbee: датчик температуры"
+description = "Только измерения, без Zigbee-света и выходов платы. Совместимость карточки с хабом не проверена."
+
+[board]
+fqbn = "esp32:esp32:esp32c6"
+
+[run]
+zigbee_enabled = true

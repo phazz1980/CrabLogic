@@ -23,8 +23,11 @@ static char model_id[] = "\x12" "CrabLogic-C6-OnOff";
 _Static_assert(sizeof(manufacturer) - 2 == 9, "ManufacturerName ZCL length");
 _Static_assert(sizeof(model_id) - 2 == 18, "ModelIdentifier ZCL length");
 
-static esp_err_t add_basic_identity(esp_zb_ep_list_t *ep) {
-    esp_zb_cluster_list_t *clusters = esp_zb_ep_list_get_ep(ep, ENDPOINT);
+static char temperature_model[] = "\x11" "CrabLogic-C6-Temp";
+_Static_assert(sizeof(temperature_model) - 2 == 17, "Temperature ModelIdentifier ZCL length");
+
+static esp_err_t add_basic_identity(esp_zb_ep_list_t *ep, uint8_t id, char *model) {
+    esp_zb_cluster_list_t *clusters = esp_zb_ep_list_get_ep(ep, id);
     if (!clusters) return ESP_ERR_NOT_FOUND;
     esp_zb_attribute_list_t *basic = esp_zb_cluster_list_get_cluster(
         clusters, ESP_ZB_ZCL_CLUSTER_ID_BASIC, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
@@ -33,7 +36,7 @@ static esp_err_t add_basic_identity(esp_zb_ep_list_t *ep) {
         basic, ESP_ZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, manufacturer);
     if (err == ESP_OK) {
         err = esp_zb_basic_cluster_add_attr(
-            basic, ESP_ZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model_id);
+            basic, ESP_ZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model);
     }
     return err;
 }
@@ -315,15 +318,22 @@ static void zigbee_task(void *unused) {
         esp_zb_init(&config);
         stage = ST_LIGHT;
         esp_zb_on_off_light_cfg_t light = ESP_ZB_DEFAULT_ON_OFF_LIGHT_CONFIG();
-        esp_zb_ep_list_t *ep = esp_zb_on_off_light_ep_create(ENDPOINT, &light);
+        const bool temp_only = (sensor_mask & 16u) != 0;
+        esp_zb_ep_list_t *ep = temp_only ? esp_zb_ep_list_create() : esp_zb_on_off_light_ep_create(ENDPOINT, &light);
         if (!ep) err = ESP_ERR_NO_MEM;
         else {
             stage = ST_IDENTITY;
-            err = add_basic_identity(ep);
+            if (!temp_only) err = add_basic_identity(ep, ENDPOINT, model_id);
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
             if (err == ESP_OK && sensor_mask) {
                 stage = ST_SENSORS;
                 err = crab_sensor_add_endpoints(ep, sensor_mask);
+                if (temp_only) {
+                    for (unsigned slot = 0; slot < 2 && err == ESP_OK; ++slot) {
+                        if (sensor_mask & (1u << slot))
+                            err = add_basic_identity(ep, sensor_endpoint(slot), temperature_model);
+                    }
+                }
             }
 #endif
             if (err == ESP_OK) {
@@ -366,7 +376,9 @@ int32_t crab_zigbee_call(int32_t command, int32_t value, int32_t sensor_mask) {
     }
     if (command == 0) {
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
-        if (sensor_mask < 0 || sensor_mask > SENSOR_ALL) return ESP_ERR_INVALID_ARG;
+        if (sensor_mask < 0 || sensor_mask > (SENSOR_ALL | 16) ||
+            ((sensor_mask & 16) && (!(sensor_mask & 3) || (sensor_mask & 12))))
+            return ESP_ERR_INVALID_ARG;
 #else
         if (sensor_mask != 0) return ESP_ERR_NOT_SUPPORTED;
 #endif
@@ -417,6 +429,6 @@ int32_t crab_zigbee_call(int32_t command, int32_t value, int32_t sensor_mask) {
         return previous != 0 ? previous : atomic_load(&sensor_change_requires_restart) ? ESP_ERR_INVALID_STATE : 0;
     }
     if (command == 4) return atomic_load(&state) == JOINED && atomic_load(&cluster_value);
-    if (command == 5 && atomic_load(&state) == JOINED) atomic_store(&pending_value, value != 0);
+    if (command == 5 && !(atomic_load(&sensor_mask_active) & 16u) && atomic_load(&state) == JOINED) atomic_store(&pending_value, value != 0);
     return 0;
 }

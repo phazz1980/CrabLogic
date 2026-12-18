@@ -65,6 +65,19 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
                     &block.id,
                     "Add the Zigbee network block before using Zigbee channels".to_owned(),
                 );
+            } else if block.kind == "zigbee_join"
+                && block.params.get("device_profile") == Some(&ParamValue::Int(1))
+                && (!project.logic.blocks.iter().any(|b| {
+                    b.kind == "zigbee_sensor_probe"
+                        && matches!(b.params.get("profile"), None | Some(ParamValue::Int(0)))
+                }) || project.logic.blocks.iter().any(|b| {
+                    b.kind == "zigbee_on_off"
+                        || (b.kind == "zigbee_sensor_probe"
+                            && b.params.get("profile") == Some(&ParamValue::Int(1)))
+                }))
+            {
+                report.block_error(DiagKind::BoardBlock, &block.id,
+                    "Профиль датчика температуры требует термодатчик; блоки Вкл/Выкл и открытия несовместимы".to_owned());
             } else if block.kind == "zigbee_sensor_probe" {
                 let get = |key, default| match block.params.get(key) {
                     None => Some(default),

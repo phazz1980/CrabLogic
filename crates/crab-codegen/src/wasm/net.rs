@@ -141,10 +141,26 @@ impl Emitter<'_, '_> {
                 }
                 sensor_mask |= 1 << (2 * profile + slot - 1);
             }
+            let device = self.named_param(inst, "device_profile")?;
+            if device == 1 {
+                if sensor_mask == 0
+                    || sensor_mask & !3 != 0
+                    || self
+                        .program
+                        .blocks
+                        .iter()
+                        .any(|b| b.block.kind == "zigbee_on_off")
+                {
+                    return Err(self.unsupported(inst, "Профиль датчика температуры требует термодатчик; блоки Вкл/Выкл и открытия несовместимы"));
+                }
+                self.extras.insert("zbprofile1");
+            } else if device != 0 {
+                return Err(self.unsupported(inst, "Неизвестный профиль Zigbee"));
+            }
             if sensor_mask != 0 {
                 self.extras.insert("zbsensorcfg1");
             }
-            self.net_call(34, 0, A::L(trigger), A::C(sensor_mask));
+            self.net_call(34, 0, A::L(trigger), A::C(sensor_mask | (device << 4)));
             self.op(I::Drop);
             for (name, command) in [("joined", 1), ("busy", 2), ("error", 3)] {
                 self.net_call(34, command, A::C(0), A::C(0));

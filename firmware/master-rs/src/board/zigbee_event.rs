@@ -57,6 +57,7 @@ impl Event {
                 };
                 format!("Startup setup: phase={phase}, status={status}")
             }
+            8 if detail & 16 != 0 => format!("Startup endpoints: temperature-only, sensor_mask=0x{:x}", detail & 15),
             8 => format!("Startup endpoints: OnOff=10, sensor_mask=0x{detail:x}"),
             9 => format!("Startup BDB: phase={}, status={status}", match detail {
                 0 => "first-start",

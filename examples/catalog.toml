@@ -309,3 +309,8 @@ order = 6
 name = "Sparkplug B: команды от SCADA (ESP32-C6)"
 category = "Сеть и протоколы"
 order = 7
+
+[zigbee_c6_temperature_only]
+name = "Zigbee: датчик температуры без света (C6, эксперимент)"
+category = "Радио"
+order = 5
