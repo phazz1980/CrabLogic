@@ -1,6 +1,7 @@
 [[block]]
 id = "wifi"
 type = "wifi"
+ssid = "ExampleWiFi-NotConfigured"
 
 [[block]]
 id = "broker"
