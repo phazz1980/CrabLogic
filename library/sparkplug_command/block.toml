@@ -72,4 +72,3 @@ label = "Float"
 [[param.choice]]
 value = 3
 label = "String"
-

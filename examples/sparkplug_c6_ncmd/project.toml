@@ -4,4 +4,3 @@ description = "Команды Sparkplug B от SCADA: уставка Int32 и р
 
 [board]
 fqbn = "esp32:esp32:esp32c6"
-

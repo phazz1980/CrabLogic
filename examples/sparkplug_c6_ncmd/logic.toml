@@ -33,4 +33,3 @@ type = "text_length"
 [[link]]
 from = "mode.value_text"
 to = "len.in"
-
