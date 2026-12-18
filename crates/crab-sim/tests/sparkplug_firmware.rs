@@ -169,7 +169,7 @@ fn master_publishes_utf8_string_birth_and_changed_data() {
     sparkplug::on_command(exact, &command(9, 1, Value::Text("no".into())));
     assert_eq!(take(&mut owner, &mut mem), -1);
     sparkplug::on_command(exact, &good);
-    assert_eq!(take(&mut owner, &mut mem), 4);
+    assert_eq!(take(&mut owner, &mut mem), 5);
     assert_eq!(mem.slice(32, 4).unwrap(), &(-17i32).to_le_bytes());
     sparkplug::on_command(exact, &good);
     assert_eq!(take(&mut owner, &mut mem), -1);
@@ -185,7 +185,7 @@ fn master_publishes_utf8_string_birth_and_changed_data() {
     sparkplug::on_command(exact, &command(12, 3, Value::Int32(4)));
     let mut other = 0;
     assert_eq!(take(&mut other, &mut mem), -1);
-    assert_eq!(take(&mut owner, &mut mem), 4);
+    assert_eq!(take(&mut owner, &mut mem), 5);
     sparkplug::release(&mut owner);
     assert_eq!(owner, 0);
 }

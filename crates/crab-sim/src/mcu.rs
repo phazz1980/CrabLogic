@@ -713,7 +713,7 @@ impl StubIo {
                     return -1;
                 };
                 return if value.len() <= len.max(0) as usize && mem.write(b, &value) {
-                    value.len() as i32
+                    value.len() as i32 + 1
                 } else {
                     -1
                 };

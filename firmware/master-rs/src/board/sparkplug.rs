@@ -792,7 +792,8 @@ fn take_command(slot: i32, ptr: i32, cap: i32, mem: &mut Mem<'_>) -> i32 {
     } else {
         BITS[index].store(bits, Ordering::Release);
     }
-    len as i32
+    // A zero return from an old master never looks like even an empty command.
+    len as i32 + 1
 }
 
 // ---------------------------------------------------------------------------------------------

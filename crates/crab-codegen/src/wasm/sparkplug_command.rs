@@ -123,7 +123,7 @@ impl Emitter<'_, '_> {
         self.op(I::LocalSet(n));
         self.op(I::LocalGet(n));
         self.c_i(0);
-        self.op(I::I32GeS);
+        self.op(I::I32GtS);
         self.op(I::If(BlockType::Empty));
         match kind {
             0 | 1 => {
@@ -153,7 +153,7 @@ impl Emitter<'_, '_> {
         self.op(I::End);
         self.op(I::LocalGet(n));
         self.c_i(0);
-        self.op(I::I32GeS);
+        self.op(I::I32GtS);
         self.set_named(inst, "received", Ty::I);
         self.op(I::GlobalGet(valid));
         self.set_named(inst, "valid", Ty::I);
