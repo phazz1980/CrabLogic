@@ -143,9 +143,14 @@ void crab_zigbee_close_pairing(void) {
     portEXIT_CRITICAL(&pairing_lock);
 }
 
+// SDK queries only on Zigbee task; phase flags contain no network identifiers.
+static int bdb_flags(void) {
+    return (esp_zb_bdb_dev_joined() ? 1 : 0) | (esp_zb_bdb_is_factory_new() ? 2 : 0);
+}
 static void pairing_tick(void) {
     if (!atomic_load(&pairing_busy)) return;
     if (atomic_load(&state) == READY && esp_zb_bdb_dev_joined()) {
+        crab_zigbee_note(13, 0, bdb_flags());
         joined();
         return;
     }
@@ -159,12 +164,15 @@ static void pairing_tick(void) {
     portEXIT_CRITICAL(&pairing_lock);
 
     if (action == JOIN_START_STEERING) {
-        if (esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_NETWORK_STEERING) != ESP_OK) {
-            steering_failed();
-        }
+        const int flags = bdb_flags();
+        const esp_err_t status = esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_NETWORK_STEERING);
+        crab_zigbee_note(14, status, flags);
+        if (status != ESP_OK) steering_failed();
     } else if (action == JOIN_CANCEL_STEERING) {
         // ESP_OK means the request was queued. Keep busy until the SDK confirms a terminal result.
-        if (esp_zb_bdb_cancel_steering() != ESP_OK) steering_cancelled(false);
+        const esp_err_t status = esp_zb_bdb_cancel_steering();
+        crab_zigbee_note(15, status, bdb_flags());
+        if (status != ESP_OK) steering_cancelled(false);
     }
 }
 
@@ -430,6 +438,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
         case ESP_ZB_ZDO_SIGNAL_LEAVE:
             if (result == ESP_OK) {
                 crab_zigbee_close_pairing();
+                crab_zigbee_note(16, result, bdb_flags());
                 atomic_store(&cluster_value, false);
                 atomic_store(&state, READY);
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
@@ -636,12 +645,15 @@ int32_t crab_zigbee_call(int32_t command, int32_t value, int32_t sensor_mask, in
             portENTER_CRITICAL(&pairing_lock);
             const uint32_t now = xTaskGetTickCount();
             const int st = atomic_load(&state);
-            if (!atomic_load(&reset_request) && (st == STARTING || st == READY) &&
-                join_window_begin(&pairing, now)) {
+            const int disposition = atomic_load(&reset_request) ? 3
+                : (st != STARTING && st != READY) ? 2
+                : join_window_begin(&pairing, now) ? 0 : 1;
+            if (disposition == 0) {
                 atomic_store(&failure, 0);
                 pairing_publish();
             }
             portEXIT_CRITICAL(&pairing_lock);
+            crab_zigbee_note(12, disposition, st);
         }
         return 0;
     }

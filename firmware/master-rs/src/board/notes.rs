@@ -22,7 +22,7 @@ extern "C" fn crab_zigbee_trace_active() -> i32 {
 #[cfg(chip = "esp32c6")]
 #[no_mangle]
 extern "C" fn crab_zigbee_note(kind: i32, status: i32, detail: i32) {
-    if (5..=20).contains(&kind) && !super::snapshot::trace_active() {
+    if matches!(kind, 5..=11 | 17..=20) && !super::snapshot::trace_active() {
         return;
     }
     ZIGBEE_EVENTS.push_try(zigbee_event::Event {

@@ -67,6 +67,36 @@ impl Event {
             }),
             10 => format!("Sensor layout change requires controller restart: requested_mask=0x{detail:x}, status={status}"),
             11 => format!("Startup BDB retry: attempt={detail}/3, previous_status={status}"),
+            12 => {
+                let action = match status {
+                    0 => "opened",
+                    1 => "busy (SDK operation or window)",
+                    2 => "not ready",
+                    3 => "reset pending",
+                    _ => "unknown",
+                };
+                let phase = match detail {
+                    0 => "offline",
+                    1 => "starting",
+                    2 => "ready",
+                    3 => "joined",
+                    4 => "start failed",
+                    5 => "task retry",
+                    6 => "resetting",
+                    _ => "unknown",
+                };
+                format!("Join edge: window={action}, phase={phase}")
+            }
+            13..=16 => {
+                let action = match kind {
+                    13 => "Join shortcut (SDK already joined, no Steering request)",
+                    14 => "Steering request",
+                    15 => "Steering cancel request",
+                    _ => "Leave SDK status",
+                };
+                format!("{action}: status={status}, sdk_joined={}, factory_new={}",
+                    membership(detail & 1), membership((detail >> 1) & 1))
+            }
             21 => format!("Thermostat setpoint accepted: centi_c={detail}"),
             22 => format!("Thermostat mode accepted: mode={detail}"),
             23 => format!("Thermostat setpoint outside bounds: centi_c={detail}"),
@@ -108,6 +138,27 @@ mod tests {
         assert_eq!(
             text(27, 135, 0x12).as_deref(),
             Some("Thermostat SDK attribute status: attr=0x0012, status=135")
+        );
+    }
+
+    #[test]
+    fn join_diagnostics_distinguish_edge_shortcut_and_sync_sdk_failure() {
+        assert_eq!(
+            text(12, 0, 2).as_deref(),
+            Some("Join edge: window=opened, phase=ready")
+        );
+        assert_eq!(
+            text(12, 1, 2).as_deref(),
+            Some("Join edge: window=busy (SDK operation or window), phase=ready")
+        );
+        assert_eq!(text(13, 0, 1).as_deref(), Some("Join shortcut (SDK already joined, no Steering request): status=0, sdk_joined=yes, factory_new=no"));
+        assert_eq!(
+            text(14, -1, 2).as_deref(),
+            Some("Steering request: status=-1, sdk_joined=no, factory_new=yes")
+        );
+        assert_eq!(
+            text(16, 0, 0).as_deref(),
+            Some("Leave SDK status: status=0, sdk_joined=no, factory_new=no")
         );
     }
 
