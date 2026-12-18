@@ -265,7 +265,9 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
         case ESP_ZB_BDB_SIGNAL_DEVICE_FIRST_START:
         case ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT:
             if (result != ESP_OK) {
-                if (atomic_load(&state) == STARTING) handle_bdb_init_failure(result);
+                const int phase = atomic_load(&state);
+                if (phase == STARTING) handle_bdb_init_failure(result);
+                else if (phase != START_FAILED) fail(START_FAILED, result);
             } else {
                 (void)bdb_retry_take(&bdb_retry);
                 if (!esp_zb_bdb_is_factory_new()) joined();
