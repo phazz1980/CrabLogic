@@ -1183,10 +1183,9 @@ export default function App() {
         debugOn={debugOn}
       />
 
-      <DebugReadPanel active={debugOn} dim={false}>
       {debugOn && valuesOpen && (
         <ValuesWindow
-          values={debugValues.values}
+          values={debugValues.values.map((v) => ({ ...v, can_set: false }))}
           texts={debugValues.texts}
           online={debugInfo?.online ?? false}
           onClose={() => setValuesOpen(false)}
@@ -1194,6 +1193,7 @@ export default function App() {
         />
       )}
 
+      <DebugReadPanel active={debugOn} dim={false}>
       {journalOpen && <DiagnosticJournal editorMessages={logEntries} onClose={() => setJournalOpen(false)} />}
       {debugOn && diagOpen && (
         <DiagnosticsWindow diag={debugDiag} onClose={() => setDiagOpen(false)} onError={showError} />

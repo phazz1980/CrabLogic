@@ -1719,6 +1719,31 @@ mod tests {
     }
 
     #[test]
+    fn boolean_force_release_uses_module_slot_and_consistent_live_state() {
+        let mut table = bool_table();
+        table.entries[0].source = Source::Var("flag".into());
+        let mut modules = bool_module();
+        modules[0].slots = vec![None, Some(1), Some(0)];
+        let live = bool_live();
+        let mut wire = Wire(Vec::new());
+        for value in [Some(Value::Bool(true)), Some(Value::Bool(false)), None] {
+            send_command(
+                Command::Force { index: 0, value },
+                &table,
+                &modules,
+                &mut wire,
+                &live,
+            )
+            .unwrap();
+            assert_eq!(live.lock().unwrap().forced[0], value);
+        }
+        assert_eq!(
+            wire.0,
+            b"force sheet1 2 i 1\nforce sheet1 2 i 0\nunforce sheet1 2\n"
+        );
+    }
+
+    #[test]
     fn events_draw_a_square_wave_at_board_time() {
         let (table, modules, live) = (bool_table(), bool_module(), bool_live());
         let mut aux = Aux::default();

@@ -652,11 +652,11 @@ pub fn set_value(
             value_of(row.ty, v)
         };
         let command = match mode {
-            "set" if row.can_set => Command::Set {
-                index,
-                value: typed(value)?,
-            },
-            "set" => return Err("записать можно только переменную".to_owned()),
+            "set" => {
+                return Err(
+                    "Разовая запись в отладке платы недоступна; используйте форсировку".to_owned(),
+                )
+            }
             "force" => Command::Force {
                 index,
                 value: Some(typed(value)?),

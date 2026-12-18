@@ -16,10 +16,12 @@ describe("inactive debug chrome", () => {
   });
   it("keeps debug dialogs opaque, scrollable and navigable without opting other actions into navigation", () => {
     const dialogs = renderToStaticMarkup(
+      <>
       <DebugReadPanel active dim={false}>
         <DiagnosticsWindow diag={null} onClose={() => {}} onError={() => {}} />
-        <ValuesWindow values={[]} texts={[]} online={false} onClose={() => {}} onError={() => {}} />
-      </DebugReadPanel>,
+      </DebugReadPanel>
+      <ValuesWindow values={[]} texts={[]} online={false} onClose={() => {}} onError={() => {}} />
+      </>,
     );
     expect(dialogs).toContain('data-debug-read-panel="undimmed"');
     expect(dialogs).not.toContain("inert=");
