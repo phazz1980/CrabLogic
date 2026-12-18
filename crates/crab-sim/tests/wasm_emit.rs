@@ -2453,6 +2453,7 @@ fn sparkplug_ncmd_output_is_invalid_until_receive_and_pulses_once() {
         .unwrap()
         .wasm_module_with(1, true)
         .unwrap();
+    assert!(built.needs.iter().any(|need| need == "sparkplug_ncmd"));
     let manifest = Manifest::parse(&built.manifest).unwrap();
     let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
     let id = |name: &str| built.watched.iter().position(|s| s == name).unwrap();

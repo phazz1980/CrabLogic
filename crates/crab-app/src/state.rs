@@ -1924,6 +1924,39 @@ mod tests {
     }
 
     #[test]
+    fn sparkplug_command_is_explicit_and_placeable_from_mqtt_tree() {
+        use crate::network::ServiceEdit;
+        let mut state = open_pump();
+        let command = || ServiceEdit::AddSparkplug {
+            kind: "sparkplug_command".to_owned(),
+        };
+        assert!(state.service_edit(&command()).is_err());
+        for kind in ["wifi", "mqtt"] {
+            state
+                .service_edit(&ServiceEdit::Toggle {
+                    kind: kind.to_owned(),
+                    on: true,
+                })
+                .unwrap();
+        }
+        assert!(state.tree().unwrap().network.sparkplug.is_empty());
+        state.service_edit(&command()).unwrap();
+        let item = &state.tree().unwrap().network.sparkplug[0];
+        assert_eq!(item.kind, "sparkplug_command");
+        assert_eq!(item.caption, "Command");
+        assert!(!item.placed);
+        state
+            .run(
+                "place_on_sheet",
+                &serde_json::json!({
+                    "id": item.id, "sheet": 1, "x": 600.0, "y": 800.0,
+                }),
+            )
+            .unwrap();
+        assert!(state.tree().unwrap().network.sparkplug[0].placed);
+    }
+
+    #[test]
     fn network_services_turn_on_off_and_hold_topics() {
         use crate::network::ServiceEdit;
         let mut state = open_pump();
