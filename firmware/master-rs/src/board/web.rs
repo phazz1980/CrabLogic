@@ -618,7 +618,17 @@ pub(super) fn mqtt_on_message(topic: &str, payload: &[u8]) -> Vec<(String, Vec<u
     }
 }
 
-/// Periodic state snapshot for an active FlprogWebUI MQTT client.
+pub(super) fn mqtt_wait_ms() -> Option<u32> {
+    lock().as_ref().and_then(|s| s.web.mqtt_wait_ms(now_ms()))
+}
+
+pub(super) fn mqtt_resync() {
+    if let Some(s) = lock().as_mut() {
+        s.web.mqtt_resync();
+    }
+}
+
+/// Changed values for an active FlprogWebUI MQTT client.
 pub(super) fn mqtt_poll() -> Option<(String, Vec<u8>)> {
     let now = now_ms();
     lock().as_mut().and_then(|s| s.web.mqtt_poll(now))

@@ -354,7 +354,7 @@ pub struct WebState {
     mqtt_active: bool,
     mqtt_active_ms: u32,
     mqtt_last_state_ms: u32,
-    mqtt_last_state_json: Vec<u8>,
+    mqtt_cache: EventCache,
 }
 
 impl WebState {
@@ -396,7 +396,7 @@ impl WebState {
             mqtt_active: false,
             mqtt_active_ms: 0,
             mqtt_last_state_ms: 0,
-            mqtt_last_state_json: Vec::new(),
+            mqtt_cache: EventCache::default(),
         }
     }
 
@@ -926,7 +926,7 @@ impl WebState {
         if topic.ends_with("/sync") {
             if msg == "off" {
                 self.mqtt_active = false;
-            } else if msg == "keep" {
+            } else if msg == "keep" && self.mqtt_wait_ms(now_ms).is_some() {
                 self.mqtt_active = true;
                 self.mqtt_active_ms = now_ms;
             } else {
@@ -938,8 +938,8 @@ impl WebState {
                     self.layout.as_ref().clone()
                 };
                 out.push((alloc::format!("{}/config", self.mqtt_base), cfg, true));
-                let st = self.state_obj_json();
-                self.mqtt_last_state_json = st.clone();
+                self.mqtt_cache = EventCache::default();
+                let st = self.mqtt_delta().unwrap_or_else(|| b"{}".to_vec());
                 self.mqtt_last_state_ms = now_ms;
                 out.push((alloc::format!("{}/state", self.mqtt_base), st, false));
             }
@@ -960,34 +960,50 @@ impl WebState {
                 self.apply_var(&var, &val);
                 self.mqtt_active = true;
                 self.mqtt_active_ms = now_ms;
-                let st = self.state_obj_json();
-                self.mqtt_last_state_json = st.clone();
-                self.mqtt_last_state_ms = now_ms;
-                out.push((alloc::format!("{}/state", self.mqtt_base), st, false));
+                // Acknowledge even a repeated or clamped write without delaying other tags.
+                if let Some(i) = self.var_index(&var) {
+                    if let Some(rev) = self.mqtt_cache.0.get_mut(i) {
+                        *rev = 0;
+                    }
+                    if let Some(st) = self.mqtt_delta() {
+                        out.push((alloc::format!("{}/state", self.mqtt_base), st, false));
+                    }
+                }
             }
         }
         out
     }
 
-    /// Periodic MQTT state publisher (every 500ms while a remote client is active, 15s timeout).
+    /// Remaining time until the next sample, or no fast wakeup for an idle page.
+    pub fn mqtt_wait_ms(&self, now_ms: u32) -> Option<u32> {
+        (self.mqtt_active
+            && self.complete
+            && !self.mqtt_base.is_empty()
+            && now_ms.wrapping_sub(self.mqtt_active_ms) < 15_000)
+            .then(|| 50u32.saturating_sub(now_ms.wrapping_sub(self.mqtt_last_state_ms)))
+    }
+
+    pub fn mqtt_resync(&mut self) {
+        self.mqtt_cache = EventCache::default();
+    }
+
+    fn mqtt_delta(&mut self) -> Option<Vec<u8>> {
+        let mut cache = core::mem::take(&mut self.mqtt_cache);
+        let data = self.values_delta(&mut cache, true);
+        self.mqtt_cache = cache;
+        data
+    }
+
     pub fn mqtt_poll(&mut self, now_ms: u32) -> Option<(String, Vec<u8>)> {
-        if self.mqtt_base.is_empty() || !self.complete || !self.mqtt_active {
-            return None;
-        }
-        if now_ms.wrapping_sub(self.mqtt_active_ms) >= 15_000 {
-            self.mqtt_active = false;
-            return None;
-        }
-        if now_ms.wrapping_sub(self.mqtt_last_state_ms) < 500 {
+        if self.mqtt_wait_ms(now_ms) != Some(0) {
+            if now_ms.wrapping_sub(self.mqtt_active_ms) >= 15_000 {
+                self.mqtt_active = false;
+            }
             return None;
         }
         self.mqtt_last_state_ms = now_ms;
-        let st = self.state_obj_json();
-        if st == self.mqtt_last_state_json {
-            return None;
-        }
-        self.mqtt_last_state_json = st.clone();
-        Some((alloc::format!("{}/state", self.mqtt_base), st))
+        self.mqtt_delta()
+            .map(|st| (alloc::format!("{}/state", self.mqtt_base), st))
     }
 
     fn state_obj_json(&self) -> Vec<u8> {
@@ -996,34 +1012,33 @@ impl WebState {
             if i > 0 {
                 o.push(b',');
             }
-            o.push(b'"');
-            if let Some(name) = self.tag_names.get(i).filter(|s| !s.is_empty()) {
-                json_esc(&mut o, name.as_bytes());
-            } else {
-                o.extend_from_slice(alloc::format!("w{i}").as_bytes());
-            }
-            o.extend_from_slice(b"\":");
-            if w.kind == KIND_NUMBER || w.kind == KIND_CHART {
-                o.extend_from_slice(fmt_num(w.value, usize::from(w.dec)).as_bytes());
-            } else {
-                o.push(b'"');
-                if w.kind != KIND_SECRET {
-                    json_esc(&mut o, &w.text);
-                }
-                o.push(b'"');
-            }
+            Self::tag_key(&self.tag_names, i, &mut o);
+            Self::encode_widget(w, &mut o);
         }
         o.push(b'}');
         o
     }
 
-    fn apply_var(&mut self, var: &str, val: &str) {
-        let idx = self
-            .tag_names
+    fn tag_key(names: &[String], i: usize, out: &mut Vec<u8>) {
+        out.push(b'"');
+        if let Some(name) = names.get(i).filter(|s| !s.is_empty()) {
+            json_esc(out, name.as_bytes());
+        } else {
+            out.extend_from_slice(alloc::format!("w{i}").as_bytes());
+        }
+        out.extend_from_slice(b"\":");
+    }
+
+    fn var_index(&self, var: &str) -> Option<usize> {
+        self.tag_names
             .iter()
             .position(|t| t == var)
-            .or_else(|| var.strip_prefix('w').and_then(|n| n.parse::<usize>().ok()));
-        let Some(w) = idx
+            .or_else(|| var.strip_prefix('w').and_then(|n| n.parse::<usize>().ok()))
+    }
+
+    fn apply_var(&mut self, var: &str, val: &str) {
+        let Some(w) = self
+            .var_index(var)
             .and_then(|i| self.widgets.get_mut(i))
             .filter(|w| w.rw && !w.locked)
         else {
@@ -1130,6 +1145,10 @@ impl WebState {
 
     /// Encodes only changed widget values. An empty cache gives the initial snapshot.
     pub fn events_delta(&mut self, previous: &mut EventCache) -> Option<Vec<u8>> {
+        self.values_delta(previous, false)
+    }
+
+    fn values_delta(&mut self, previous: &mut EventCache, named: bool) -> Option<Vec<u8>> {
         if !self.complete {
             return None;
         }
@@ -1171,8 +1190,19 @@ impl WebState {
             }
             previous.0[i] = last.revision;
             json.push(if json.is_empty() { b'{' } else { b',' });
-            json.extend_from_slice(alloc::format!("\"{i}\":").as_bytes());
+            if named {
+                Self::tag_key(&self.tag_names, i, &mut json);
+            } else {
+                json.extend_from_slice(alloc::format!("\"{i}\":").as_bytes());
+            }
             json.extend_from_slice(&last.json);
+        }
+        if named {
+            if json.is_empty() {
+                return None;
+            }
+            json.push(b'}');
+            return Some(json);
         }
         if json.is_empty() && !changed {
             return None;
@@ -1851,6 +1881,59 @@ mod tests {
             "ok"
         );
         assert_eq!(w.handle(&req("/state"), &sys).text(), r#"{"temp_sp":55.0}"#);
+    }
+
+    #[test]
+    fn mqtt_batches_named_deltas_and_keeps_browser_revisions_independent() {
+        let mut w = WebState::new("<html>");
+        w.complete = true;
+        w.mqtt_base = "panel".into();
+        w.widgets = vec![
+            Widget {
+                rw: true,
+                ..Default::default()
+            },
+            Widget {
+                kind: KIND_TEXT,
+                text: b"ok".to_vec(),
+                ..Default::default()
+            },
+            Widget {
+                kind: KIND_SECRET,
+                text: b"hidden".to_vec(),
+                ..Default::default()
+            },
+        ];
+        w.tag_names = vec!["pump".into(), "msg".into()];
+        let mut ws = EventCache::default();
+        let start = u32::MAX - 25;
+        let sync = w.mqtt_on_message("panel/sync", b"all", start);
+        assert_eq!(sync[1].1, br#"{"pump":0,"msg":"ok","w2":""}"#);
+        assert!(w.events_delta(&mut ws).is_some());
+        w.widgets[0].value = 1.0;
+        assert_eq!(w.mqtt_wait_ms(23), Some(1));
+        assert!(w.mqtt_poll(23).is_none());
+        w.widgets[0].value = 2.0;
+        assert_eq!(w.mqtt_poll(24).unwrap().1, br#"{"pump":2}"#);
+        assert!(w.events_delta(&mut ws).is_some());
+        w.widgets[2].text = b"changed".to_vec();
+        assert!(w.mqtt_poll(74).is_none());
+        w.widgets[1].text = b"new".to_vec();
+        assert!(w.events_delta(&mut ws).is_some());
+        assert_eq!(w.mqtt_poll(124).unwrap().1, br#"{"msg":"new"}"#);
+        for now in [125, 126] {
+            let ack = w.mqtt_on_message("panel/set", b"pump=3", now);
+            assert_eq!(ack[0].1, br#"{"pump":3}"#);
+        }
+        assert!(w.mqtt_poll(174).is_none());
+        w.mqtt_resync();
+        assert_eq!(w.mqtt_poll(224).unwrap().1, w.state_obj_json());
+        w.mqtt_on_message("panel/sync", b"off", 240);
+        assert_eq!(w.mqtt_wait_ms(300), None);
+        let sync = w.mqtt_on_message("panel/sync", b"keep", 310);
+        assert_eq!(sync[1].1, w.state_obj_json());
+        assert!(w.mqtt_poll(15_310).is_none());
+        assert_eq!(w.mqtt_wait_ms(15_310), None);
     }
 
     #[test]

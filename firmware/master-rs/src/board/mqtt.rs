@@ -420,6 +420,8 @@ fn on_data(topic: &[u8], data: &[u8]) {
             let mut rx = WEB_RX.lock_ceiling();
             if rx.len() < 16 {
                 rx.push_back((topic.to_owned(), data.to_vec()));
+                drop(rx);
+                wake();
             }
         }
     }
@@ -682,7 +684,7 @@ fn watch(told: &mut Told, live: &mut Option<Live>, broker: &str) {
 }
 
 /// Subscribes new filters and sends the queued publications.
-fn serve(live: &mut Live, told: &mut Told, retry_at: &mut Instant) {
+fn serve(live: &mut Live, told: &mut Told, retry_at: &mut Instant) -> u32 {
     if Instant::now() >= *retry_at {
         // One filter at a time: copied under the lock, subscribed without it.
         let mut filter = String::new();
@@ -728,6 +730,7 @@ fn serve(live: &mut Live, told: &mut Told, retry_at: &mut Instant) {
     }
     if let Some(base) = super::web::mqtt_base() {
         if WEB_SYNC_NEEDED.swap(false, Ordering::AcqRel) {
+            super::web::mqtt_resync();
             let _ = live
                 .client
                 .subscribe(&format!("{base}/set"), QoS::AtMostOnce);
@@ -742,15 +745,29 @@ fn serve(live: &mut Live, told: &mut Told, retry_at: &mut Instant) {
             let msg = WEB_RX.lock_ceiling().pop_front();
             let Some((topic, payload)) = msg else { break };
             for (t, p, retain) in super::web::mqtt_on_message(&topic, &payload) {
-                let _ = live.client.enqueue(&t, QoS::AtMostOnce, retain, &p);
+                if live
+                    .client
+                    .enqueue(&t, QoS::AtMostOnce, retain, &p)
+                    .is_err()
+                {
+                    super::web::mqtt_resync();
+                }
             }
         }
         if let Some((topic, payload)) = super::web::mqtt_poll() {
-            let _ = live
+            if live
                 .client
-                .enqueue(&topic, QoS::AtMostOnce, false, &payload);
+                .enqueue(&topic, QoS::AtMostOnce, false, &payload)
+                .is_err()
+            {
+                super::web::mqtt_resync();
+            }
+        }
+        if let Some(ms) = super::web::mqtt_wait_ms() {
+            return (ms * sys::configTICK_RATE_HZ).div_ceil(1000).max(1);
         }
     }
+    WAIT_TICKS
 }
 
 fn worker() {
@@ -768,10 +785,12 @@ fn worker() {
         unsafe { sys::xTaskGetCurrentTaskHandle() }.cast(),
         Ordering::Release,
     );
+    let mut wait_ticks = WAIT_TICKS;
     loop {
-        // Sleeps until the scan queues something, `TICK` at most (a lost notification only delays).
+        // Incoming commands wake this task even before the next panel sample.
         // SAFETY: waits on the notification of the calling task.
-        unsafe { sys::ulTaskGenericNotifyTake(0, 1, WAIT_TICKS) };
+        unsafe { sys::ulTaskGenericNotifyTake(0, 1, wait_ticks) };
+        wait_ticks = WAIT_TICKS;
         // A Sparkplug session that ended starts a new `bdSeq` before the settings (and the will)
         // are read for the next client.
         if sp.track(CONNECTED.load(Ordering::Acquire)) && live.take().is_some() {
@@ -846,7 +865,7 @@ fn worker() {
         let connected = CONNECTED.load(Ordering::Acquire);
         if let Some(l) = live.as_mut() {
             if connected {
-                serve(l, &mut told, &mut retry_at);
+                wait_ticks = serve(l, &mut told, &mut retry_at);
             }
             sp.poll(&mut l.client, connected);
         }
