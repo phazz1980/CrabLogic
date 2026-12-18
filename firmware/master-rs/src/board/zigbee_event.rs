@@ -64,6 +64,7 @@ impl Event {
                 _ => "unknown",
             }),
             10 => format!("Sensor layout change requires controller restart: requested_mask=0x{detail:x}, status={status}"),
+            11 => format!("Startup BDB retry: attempt={detail}/3, previous_status={status}"),
             _ => return None,
         })
     }

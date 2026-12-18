@@ -9,6 +9,7 @@
 #include "esp_zigbee_endpoint.h"
 #include "ha/esp_zigbee_ha_standard.h"
 #include "join_window.h"
+#include "bdb_retry.h"
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
 #include "sensor_probe.h"
 #endif
@@ -52,6 +53,8 @@ static atomic_uint retry_tick;
 static atomic_uint attempts;
 static atomic_uint sensor_mask_active;
 static atomic_bool sensor_change_requires_restart;
+/* Owned only by the Zigbee task and its callbacks. */
+static struct bdb_retry bdb_retry;
 /* Numeric startup stages are consumed by board/zigbee_event.rs. */
 enum startup_stage { ST_PLATFORM = 1, ST_LIGHT, ST_IDENTITY, ST_SENSORS,
                      ST_REGISTER, ST_CHANNEL, ST_START, ST_LOOP, ST_BDB_REQUEST, ST_TASK };
@@ -219,6 +222,36 @@ static void note_signal(esp_zb_app_signal_t *signal) {
     }
 }
 
+static void bdb_retry_callback(uint8_t param);
+
+static void handle_bdb_init_failure(esp_err_t reason) {
+    switch (bdb_retry_after_failure(&bdb_retry)) {
+        case BDB_RETRY_SCHEDULE:
+            crab_zigbee_note(11, reason, bdb_retry.scheduled);
+            esp_zb_scheduler_alarm(bdb_retry_callback, 0, BDB_RETRY_DELAY_MS);
+            break;
+        case BDB_RETRY_EXHAUSTED:
+            fail(START_FAILED, reason);
+            break;
+        case BDB_RETRY_ALREADY_SCHEDULED:
+            break;
+    }
+}
+
+static void request_bdb_init(void) {
+    const esp_err_t err = esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_INITIALIZATION);
+    if (err != ESP_OK) {
+        crab_zigbee_note(7, err, ST_BDB_REQUEST);
+        handle_bdb_init_failure(err);
+    }
+}
+
+static void bdb_retry_callback(uint8_t param) {
+    (void)param;
+    if (bdb_retry_take(&bdb_retry) && atomic_load(&state) == STARTING)
+        request_bdb_init();
+}
+
 void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
     if (atomic_load(&state) == RESETTING) {
         note_signal(signal);
@@ -226,19 +259,21 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
     }
     const esp_err_t result = signal->esp_err_status;
     switch (*signal->p_app_signal) {
-        case ESP_ZB_ZDO_SIGNAL_SKIP_STARTUP: {
-            const esp_err_t err = esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_INITIALIZATION);
-            if (err != ESP_OK) {
-                crab_zigbee_note(7, err, ST_BDB_REQUEST);
-                fail(START_FAILED, err);
-            }
+        case ESP_ZB_ZDO_SIGNAL_SKIP_STARTUP:
+            request_bdb_init();
             break;
-        }
         case ESP_ZB_BDB_SIGNAL_DEVICE_FIRST_START:
         case ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT:
-            if (result != ESP_OK) fail(START_FAILED, result);
-            else if (!esp_zb_bdb_is_factory_new()) joined();
-            else atomic_store(&state, READY);
+            if (result != ESP_OK) {
+                if (atomic_load(&state) == STARTING) handle_bdb_init_failure(result);
+            } else {
+                (void)bdb_retry_take(&bdb_retry);
+                if (!esp_zb_bdb_is_factory_new()) joined();
+                else {
+                    atomic_store(&failure, 0);
+                    atomic_store(&state, READY);
+                }
+            }
             break;
         case ESP_ZB_BDB_SIGNAL_STEERING:
             if (result == ESP_OK || esp_zb_bdb_dev_joined()) joined();
@@ -268,7 +303,6 @@ static void zigbee_task(void *unused) {
         .host_config = { .host_connection_mode = ZB_HOST_CONNECTION_MODE_NONE },
     };
     const unsigned sensor_mask = atomic_load(&sensor_mask_active);
-    crab_zigbee_note(8, ESP_OK, sensor_mask);
     enum startup_stage stage = ST_PLATFORM;
     esp_err_t err = esp_zb_platform_config(&platform);
     if (err == ESP_OK) {
@@ -295,6 +329,7 @@ static void zigbee_task(void *unused) {
                 err = esp_zb_device_register(ep);
             }
             if (err == ESP_OK) {
+                crab_zigbee_note(8, ESP_OK, sensor_mask);
                 stage = ST_CHANNEL;
                 esp_zb_core_action_handler_register(on_action);
                 err = esp_zb_set_primary_network_channel_set(ESP_ZB_TRANSCEIVER_ALL_CHANNELS_MASK);
