@@ -1,0 +1,37 @@
+# Signal flow runs from left to right.
+
+[block."wifi"]
+x = 48.0
+y = 64.0
+
+[block."online_reg"]
+x = 336.0
+y = 64.0
+
+[block."slave"]
+x = 48.0
+y = 288.0
+
+[block."sensor"]
+x = 48.0
+y = 512.0
+
+[block."temp_reg"]
+x = 336.0
+y = 512.0
+
+[block."button"]
+x = 48.0
+y = 736.0
+
+[block."button_reg"]
+x = 336.0
+y = 736.0
+
+[block."led_reg"]
+x = 48.0
+y = 960.0
+
+[block."led"]
+x = 336.0
+y = 960.0

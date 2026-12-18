@@ -1,0 +1,49 @@
+# Signal flow runs from left to right.
+
+[block."adc"]
+x = 48.0
+y = 64.0
+
+[block."level"]
+x = 336.0
+y = 64.0
+
+[block."root"]
+x = 624.0
+y = 64.0
+
+[block."square"]
+x = 624.0
+y = 264.0
+
+[block."cube"]
+x = 624.0
+y = 464.0
+
+[block."rest"]
+x = 624.0
+y = 664.0
+
+[block."mode"]
+x = 48.0
+y = 264.0
+
+[block."choose"]
+x = 912.0
+y = 64.0
+
+[block."route"]
+x = 1200.0
+y = 64.0
+
+[block."out1"]
+x = 1488.0
+y = 64.0
+
+[block."out2"]
+x = 1488.0
+y = 264.0
+
+[block."out3"]
+x = 1488.0
+y = 464.0

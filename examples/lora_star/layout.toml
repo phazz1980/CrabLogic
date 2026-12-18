@@ -1,0 +1,33 @@
+# Signal flow runs from left to right.
+
+[block."modem"]
+x = 48.0
+y = 64.0
+
+[block."pump_node"]
+x = 624.0
+y = 288.0
+
+[block."button"]
+x = 48.0
+y = 288.0
+
+[block."setpoint"]
+x = 48.0
+y = 488.0
+
+[block."setpoint_int"]
+x = 336.0
+y = 288.0
+
+[block."tank_node"]
+x = 48.0
+y = 712.0
+
+[block."hot"]
+x = 336.0
+y = 712.0
+
+[block."fan"]
+x = 624.0
+y = 712.0

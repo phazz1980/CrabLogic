@@ -1,0 +1,21 @@
+# Signal flow runs from left to right.
+
+[block."master"]
+x = 48.0
+y = 64.0
+
+[block."temp"]
+x = 48.0
+y = 288.0
+
+[block."online_led"]
+x = 336.0
+y = 288.0
+
+[block."button"]
+x = 48.0
+y = 512.0
+
+[block."led_reg"]
+x = 336.0
+y = 512.0

@@ -1,6 +1,17 @@
 // Pure helpers of the «Новый проект» dialog: the form state, its validation and the create arguments.
 
-import type { CreateProjectArgs, NewProjectOptions } from "./api";
+import type { CreateProjectArgs, ExampleOption, NewProjectOptions } from "./api";
+
+export function groupExamples(examples: readonly ExampleOption[]): { title: string; items: ExampleOption[] }[] {
+  const groups = new Map<string, ExampleOption[]>();
+  for (const example of examples) {
+    const title = example.category || "Другие примеры";
+    const items = groups.get(title);
+    if (items) items.push(example);
+    else groups.set(title, [example]);
+  }
+  return [...groups].map(([title, items]) => ({ title, items }));
+}
 
 export type StartMode = "empty" | "example";
 export type LinkMode = "usb" | "network";

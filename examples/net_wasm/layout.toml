@@ -1,0 +1,33 @@
+# Signal flow runs from left to right.
+
+[block."wifi"]
+x = 48.0
+y = 64.0
+
+[block."addr_len"]
+x = 336.0
+y = 64.0
+
+[block."clock"]
+x = 48.0
+y = 288.0
+
+[block."after8"]
+x = 336.0
+y = 288.0
+
+[block."before20"]
+x = 336.0
+y = 488.0
+
+[block."work"]
+x = 624.0
+y = 288.0
+
+[block."led"]
+x = 912.0
+y = 288.0
+
+[block."time_len"]
+x = 336.0
+y = 688.0

@@ -1,0 +1,25 @@
+# Signal flow runs from left to right.
+
+[block."tick"]
+x = 48.0
+y = 64.0
+
+[block."steps"]
+x = 336.0
+y = 64.0
+
+[block."modulus"]
+x = 48.0
+y = 264.0
+
+[block."wrap"]
+x = 624.0
+y = 64.0
+
+[block."code"]
+x = 912.0
+y = 64.0
+
+[block."dac"]
+x = 1200.0
+y = 64.0

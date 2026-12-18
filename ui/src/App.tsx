@@ -819,6 +819,18 @@ export default function App() {
     [replaceProject],
   );
 
+  const openExampleHere = useCallback(async (id: string) => {
+    if (await replaceProject("Пример открыт отдельной копией", () => api.openExampleCopy(id),
+      "Есть несохранённые изменения. Открыть выбранный пример?")) setSheet(1);
+  }, [replaceProject]);
+
+  const requestExample = useCallback((id: string) => {
+    if (demoMode) { void openDemoExample(id); return; }
+    if (!api.isTauri()) { void openDemoExample(id); return; }
+    if (status?.name) void api.openNewWindow(id).catch(showError);
+    else void openExampleHere(id);
+  }, [demoMode, openDemoExample, openExampleHere, showError, status?.name]);
+
   /** Opens the «Новый проект» dialog; unsaved changes are asked about first, as for opening. */
   const requestNewProject = useCallback((example?: string) => {
     // With a project open the desktop editor leaves it be and works in another window.
@@ -833,17 +845,22 @@ export default function App() {
     setNewProjectVisible(true);
   }, [demoMode, showError, status?.dirty, status?.name]);
 
+  const handledStartupRequest = useRef(false);
   useEffect(() => {
     if (!api.isTauri()) return;
+    let active = true;
     void api
       .newRequest()
       .then((asked) => {
-        if (!asked) return;
-        setNewProjectExample(asked.example);
+        if (!active || !asked || handledStartupRequest.current) return;
+        handledStartupRequest.current = true;
+        if (asked.example) { void openExampleHere(asked.example); return; }
+        setNewProjectExample(null);
         setNewProjectVisible(true);
       })
       .catch(showError);
-  }, [showError]);
+    return () => { active = false; };
+  }, [openExampleHere, showError]);
 
   /** The new project is open: the status, tree and canvas are read again. */
   const onProjectCreated = useCallback(
@@ -1027,7 +1044,7 @@ export default function App() {
         theme={theme}
         onNew={requestNewProject}
         onOpen={requestOpen}
-        onOpenExample={(id) => void openDemoExample(id)}
+        onOpenExample={requestExample}
         onSave={save}
         onSaveAs={!demoMode && api.isTauri() ? () => void saveAs() : undefined}
         onUndo={undo}

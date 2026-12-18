@@ -53,8 +53,8 @@ x = 800.0
 y = 390.0
 
 [block.found_lamp]
-x = 990.0
-y = 390.0
+x = 1180.0
+y = 465.0
 
 [block.second_half]
 x = 230.0

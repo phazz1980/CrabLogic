@@ -842,7 +842,7 @@ mod tests {
         for (kind, id) in [
             ("web_value", "shown"),
             ("web_value", "other"),
-            ("web_button", "btn"),
+            ("web_net", "network_form"),
         ] {
             let add =
                 serde_json::json!({"type": kind, "id": id, "params": {"caption": "Давление"}});
@@ -863,7 +863,7 @@ mod tests {
         let info = state.block_info(card_id).expect("info");
         assert_eq!(info.shown.as_deref(), Some("shown"));
         let ids: Vec<_> = info.widgets.iter().map(|w| w.id.as_str()).collect();
-        assert_eq!(ids, ["shown", "other", "btn"]);
+        assert_eq!(ids, ["shown", "other", "network_form"]);
         assert!(info.widgets.iter().all(|w| w.group.starts_with("1.")));
         assert!(info.params.iter().all(|p| p.name == "can_write"));
         // The card takes another widget, keeps the link and is named after it.
@@ -875,8 +875,8 @@ mod tests {
         );
         let view = state.logic_view().expect("logic view");
         assert!(view.links.iter().any(|l| l.to == "other_2.in"));
-        // A button has no input: swapping to it drops the link.
-        let swap = serde_json::json!({"id": "other_2", "with": "btn"});
+        // The network form has no input: swapping to it drops the link.
+        let swap = serde_json::json!({"id": "other_2", "with": "network_form"});
         assert_eq!(
             state.run("swap_widget", &swap).expect("swapped")["removed_links"],
             1

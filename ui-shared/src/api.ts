@@ -814,6 +814,7 @@ export interface BoardOption {
 }
 
 export interface ExampleOption {
+  category?: string;
   id: string;
   name: string;
   description: string;
@@ -952,6 +953,10 @@ export function openNewWindow(example: string | null): Promise<void> {
 /** Desktop only: what this window was opened for, `null` for an ordinary start. */
 export function newRequest(): Promise<{ example: string | null } | null> {
   return callBackend<{ example: string | null } | null>("new_request");
+}
+
+export function openExampleCopy(id: string): Promise<Status> {
+  return invoke<Status>("open_example_copy", { id });
 }
 
 export function createProject(args: CreateProjectArgs): Promise<CreateOutcome> {

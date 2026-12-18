@@ -1,0 +1,9 @@
+# Signal flow runs from left to right.
+
+[block."network"]
+x = 48.0
+y = 64.0
+
+[block."light"]
+x = 336.0
+y = 64.0

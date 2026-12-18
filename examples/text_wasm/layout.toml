@@ -1,0 +1,33 @@
+# Signal flow runs from left to right.
+
+[block."rx"]
+x = 48.0
+y = 64.0
+
+[block."num"]
+x = 336.0
+y = 64.0
+
+[block."is_on"]
+x = 336.0
+y = 264.0
+
+[block."temp_text"]
+x = 624.0
+y = 64.0
+
+[block."cmd_text"]
+x = 336.0
+y = 464.0
+
+[block."reply"]
+x = 912.0
+y = 64.0
+
+[block."len"]
+x = 336.0
+y = 664.0
+
+[block."cfg"]
+x = 48.0
+y = 888.0

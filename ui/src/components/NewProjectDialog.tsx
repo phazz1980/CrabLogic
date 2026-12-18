@@ -6,6 +6,7 @@ import { FindBoardPanel } from "@/components/FindBoardPanel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { groupExamples } from "@crab/shared/newproject";
 import {
   buildCreateArgs,
   effectiveName,
@@ -336,10 +337,10 @@ export function NewProjectDialog({ onClose, onCreated, initialExample }: NewProj
                   onChange={(e) => update({ example: e.target.value })}
                   className={FIELD_CLASS}
                 >
-                  {options.examples.map((x) => (
-                    <option key={x.id} value={x.id}>
-                      {x.name}
-                    </option>
+                  {groupExamples(options.examples).map(({ title, items }) => (
+                    <optgroup key={title} label={title}>
+                      {items.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                    </optgroup>
                   ))}
                 </select>
               </Field>

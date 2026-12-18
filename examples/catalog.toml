@@ -1,0 +1,296 @@
+[blink]
+name = "Мигающий светодиод"
+category = "Первые шаги"
+order = 0
+
+[button]
+name = "Кнопка и светодиод"
+category = "Первые шаги"
+order = 0
+
+[toggle]
+name = "Светодиод с фиксацией и защитой от дребезга"
+category = "Первые шаги"
+order = 0
+
+[logic_gates]
+name = "Логические операции: И, ИЛИ, XOR, НЕ"
+category = "Первые шаги"
+order = 0
+
+[invert_const]
+name = "Инверсия и сравнение с порогом"
+category = "Первые шаги"
+order = 0
+
+[pump]
+name = "Насос по давлению"
+category = "Управление и датчики"
+order = 1
+
+[thermostat]
+name = "Термостат с гистерезисом"
+category = "Управление и датчики"
+order = 1
+
+[weather]
+name = "Контроль влажности и воды"
+category = "Управление и датчики"
+order = 1
+
+[sensors]
+name = "Датчики DHT22 и DS18B20"
+category = "Управление и датчики"
+order = 1
+
+[flow_meter]
+name = "Расходомер: литры и расход"
+category = "Управление и датчики"
+order = 1
+
+[encoder_knob]
+name = "Регулировка яркости энкодером"
+category = "Управление и датчики"
+order = 1
+
+[dac_ramp]
+name = "Пилообразный сигнал на ЦАП"
+category = "Управление и датчики"
+order = 1
+
+[start_stop]
+name = "Пуск и остановка двигателя"
+category = "Управление и датчики"
+order = 1
+
+[kc868_a6_relays]
+name = "Входы и реле Kincony KC868-A6"
+category = "Управление и датчики"
+order = 1
+
+[array_average]
+name = "Скользящее среднее по массиву"
+category = "Данные и вычисления"
+order = 2
+
+[array_tools]
+name = "Операции с массивами"
+category = "Данные и вычисления"
+order = 2
+
+[math_more]
+name = "Мультиплексоры и математические операции"
+category = "Данные и вычисления"
+order = 2
+
+[math_switch]
+name = "Ограничение, минимум и максимум"
+category = "Данные и вычисления"
+order = 2
+
+[param_inputs]
+name = "Параметры блоков как входы"
+category = "Данные и вычисления"
+order = 2
+
+[retain]
+name = "Сохранение переменных во флеш"
+category = "Данные и вычисления"
+order = 2
+
+[struct_recipe]
+name = "Структура рецепта"
+category = "Данные и вычисления"
+order = 2
+
+[switch_types]
+name = "Переключатели разных типов"
+category = "Данные и вычисления"
+order = 2
+
+[tag_copies]
+name = "Копии входов и выходов"
+category = "Данные и вычисления"
+order = 2
+
+[tags]
+name = "Переменные между листами"
+category = "Данные и вычисления"
+order = 2
+
+[background]
+name = "Фоновый цикл на втором ядре"
+category = "Данные и вычисления"
+order = 2
+
+[blink_protected]
+name = "Проект с защитой копии паролем"
+category = "Данные и вычисления"
+order = 2
+
+[display_menu]
+name = "Термостат с дисплеем и меню"
+category = "Дисплеи и веб"
+order = 3
+
+[web_logger]
+name = "Журнал сообщений на веб-странице"
+category = "Дисплеи и веб"
+order = 3
+
+[web_wasm]
+name = "Веб-виджеты и обратная связь"
+category = "Дисплеи и веб"
+order = 3
+
+[zigbee_c6]
+name = "Zigbee: подключение и Вкл/Выкл на ESP32-C6"
+category = "Радио"
+order = 4
+
+[lora_star]
+name = "LoRa E220: ведущий и два узла"
+category = "Радио"
+order = 4
+
+[lora_slave]
+name = "LoRa E220: ведомый узел"
+category = "Радио"
+order = 4
+
+[lora_structs]
+name = "LoRa: структуры на ведущем узле"
+category = "Радио"
+order = 4
+
+[lora_structs_slave]
+name = "LoRa: структуры на ведомом узле"
+category = "Радио"
+order = 4
+
+[esp32c3_wifi]
+name = "Wi-Fi и GPIO на ESP32-C3"
+category = "Сеть и протоколы"
+order = 5
+
+[eth_lan8720]
+name = "Ethernet LAN8720: кнопка и реле"
+category = "Сеть и протоколы"
+order = 5
+
+[modbus_ethernet]
+name = "Modbus TCP через Ethernet W5500"
+category = "Сеть и протоколы"
+order = 5
+
+[modbus_rtu]
+name = "Шлюз Modbus RTU на двух UART"
+category = "Сеть и протоколы"
+order = 5
+
+[modbus_tcp_master]
+name = "Опрос датчика по Modbus TCP"
+category = "Сеть и протоколы"
+order = 5
+
+[modbus_wifi]
+name = "Modbus TCP через Wi-Fi"
+category = "Сеть и протоколы"
+order = 5
+
+[mqtt]
+name = "MQTT: публикация и управление"
+category = "Сеть и протоколы"
+order = 5
+
+[mqtt_wasm]
+name = "MQTT через мастер и модуль"
+category = "Сеть и протоколы"
+order = 5
+
+[net_eth_wasm]
+name = "Ethernet и Wi-Fi одновременно"
+category = "Сеть и протоколы"
+order = 5
+
+[net_params]
+name = "Настройки Wi-Fi со входов схемы"
+category = "Сеть и протоколы"
+order = 5
+
+[net_wasm]
+name = "Wi-Fi и время через мастер"
+category = "Сеть и протоколы"
+order = 5
+
+[ntp]
+name = "Управление освещением по времени NTP"
+category = "Сеть и протоколы"
+order = 5
+
+[sparkplug]
+name = "Узел Sparkplug B"
+category = "Сеть и протоколы"
+order = 5
+
+[wifi_bound]
+name = "Wi-Fi: настройки из переменных"
+category = "Сеть и протоколы"
+order = 5
+
+[wifi_modes]
+name = "Wi-Fi: клиент и точка доступа"
+category = "Сеть и протоколы"
+order = 5
+
+[cycle_report]
+name = "Время цикла в последовательном порту"
+category = "Шины и диагностика"
+order = 6
+
+[pcf_pins]
+name = "Пины расширителей PCF8574 и PCF8575"
+category = "Шины и диагностика"
+order = 6
+
+[pcf8574]
+name = "Расширители PCF8574 по I²C"
+category = "Шины и диагностика"
+order = 6
+
+[text_commands]
+name = "Текстовые команды через UART"
+category = "Шины и диагностика"
+order = 6
+
+[text_wasm]
+name = "Разбор текста с UART в модуле"
+category = "Шины и диагностика"
+order = 6
+
+[uart_bytes]
+name = "Передача байтов через UART"
+category = "Шины и диагностика"
+order = 6
+
+[uart_control]
+name = "Настройка UART со схемы"
+category = "Шины и диагностика"
+order = 6
+
+[wasm_driver]
+name = "Драйвер BMP280 на WASM"
+category = "Шины и диагностика"
+order = 6
+
+[selftest_logic]
+hidden = true
+
+[selftest_logic2]
+hidden = true
+
+[selftest_logic3]
+hidden = true
+
+[wasm_block]
+hidden = true

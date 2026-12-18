@@ -99,6 +99,7 @@ pub struct BoardItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExampleItem {
+    pub category: String,
     /// Name of the example folder; value for `example` in [`CreateArgs`].
     pub id: String,
     pub name: String,
@@ -201,6 +202,44 @@ pub fn load_example(examples: &Path, id: &str) -> Result<Project, String> {
     project.config.board.port = None;
     project.path = PathBuf::from(format!("{id}.{PROJECT_EXT}"));
     Ok(project)
+}
+
+/// Creates a fresh on-disk copy in the projects folder, preserving the example's board.
+pub fn open_example_copy(state: &mut AppState, lib: &Library, id: &str) -> Result<Status, String> {
+    let folder = default_projects_dir().ok_or("Не найдена папка проектов")?;
+    open_example_copy_at(state, lib, id, &examples_dir(), &folder)
+}
+
+fn open_example_copy_at(
+    state: &mut AppState,
+    lib: &Library,
+    id: &str,
+    examples: &Path,
+    folder: &Path,
+) -> Result<Status, String> {
+    state.check_editable()?;
+    let mut project = load_example(examples, id)?;
+    let display = examples_list(examples)
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .map_or_else(|| project.config.project.name.clone(), |entry| entry.name);
+    let stem = file_stem(&display);
+    let name = if is_free(folder, &stem) {
+        stem
+    } else {
+        free_name(folder, &stem, now())
+    };
+    let path = folder.join(file_name(&name));
+    project.path = path.clone();
+    project.config.project.name = name;
+    // A sample must never silently select the author's physical board or network target.
+    project.config.board.host = None;
+    fs::create_dir_all(folder)
+        .map_err(|e| format!("Не удалось создать папку «{}»: {e}", folder.display()))?;
+    crab_pdf::save_project(&project, lib)
+        .map_err(|e| format!("Не удалось сохранить копию примера: {e}"))?;
+    state.open(&path)?;
+    Ok(state.status())
 }
 
 /// Creates a new project purely in memory (for the browser demo server; never touches server disk).
@@ -364,43 +403,61 @@ fn has_examples(dir: &Path) -> bool {
     })
 }
 
-/// Example folders of `dir` (those with a `project.toml`), sorted by id. The name and description
-/// come from the project; the folder name is the name when the project cannot be read.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ExampleCatalogEntry {
+    name: Option<String>,
+    category: Option<String>,
+    order: u16,
+    hidden: bool,
+}
+
+/// Only load valid, non-empty projects into the picker. Technical fixtures remain on disk.
 fn examples_list(dir: &Path) -> Vec<ExampleItem> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut items: Vec<ExampleItem> = entries
+    let catalog: std::collections::BTreeMap<String, ExampleCatalogEntry> =
+        toml::from_str(include_str!("../../../examples/catalog.toml"))
+            .expect("bundled example catalog must be valid");
+    let mut items: Vec<(u16, ExampleItem)> = entries
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.join(PROJECT_FILE).is_file())
-        .map(|p| {
-            let id = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_owned();
-            let (name, description) = match Project::load(&p) {
-                Ok(project) => (
-                    project.config.project.name,
-                    project.config.project.description,
-                ),
-                Err(_) => (String::new(), String::new()),
-            };
-            let name = if name.trim().is_empty() {
-                id.clone()
-            } else {
-                name
-            };
-            ExampleItem {
-                id,
-                name,
-                description,
+        .filter_map(|entry| {
+            let path = entry.path();
+            let id = path.file_name()?.to_str()?.to_owned();
+            let metadata = catalog.get(&id);
+            if metadata.is_some_and(|entry| entry.hidden) || !path.join(PROJECT_FILE).is_file() {
+                return None;
             }
+            let project = Project::load(&path).ok()?;
+            if project.logic.blocks.is_empty() {
+                return None;
+            }
+            let name = match metadata.and_then(|entry| entry.name.clone()) {
+                Some(name) => name,
+                None if project.config.project.name.trim().is_empty() => id.clone(),
+                None => project.config.project.name,
+            };
+            let category = metadata
+                .and_then(|entry| entry.category.clone())
+                .unwrap_or_else(|| "Другие примеры".to_owned());
+            Some((
+                metadata.map_or(u16::MAX, |entry| entry.order),
+                ExampleItem {
+                    id,
+                    name,
+                    description: project.config.project.description,
+                    category,
+                },
+            ))
         })
         .collect();
-    items.sort_by(|a, b| a.id.cmp(&b.id));
-    items
+    items.sort_by(|(ao, a), (bo, b)| {
+        ao.cmp(bo)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    items.into_iter().map(|(_, item)| item).collect()
 }
 
 /// Creates a project from `args` in the open state's folder rules (see [`CreateArgs`]) and opens
@@ -741,10 +798,48 @@ mod tests {
     }
 
     #[test]
+    fn opens_example_copy_directly_with_its_own_board_and_a_unique_path() {
+        let dir = TempDir::new("direct-example");
+        let lib = library();
+        let mut state = AppState::new();
+        let samples = examples_path();
+        let source = samples.join("zigbee_c6");
+        let before = snapshot(&source);
+        let first =
+            open_example_copy_at(&mut state, &lib, "zigbee_c6", &samples, dir.path()).unwrap();
+        let second =
+            open_example_copy_at(&mut state, &lib, "zigbee_c6", &samples, dir.path()).unwrap();
+        let first = PathBuf::from(first.path.expect("first copy"));
+        let second = PathBuf::from(second.path.expect("second copy"));
+        assert_ne!(first, second);
+        assert!(first.exists() && second.exists());
+        let project = Project::load(&second).expect("open second copy");
+        assert_eq!(project.config.board.fqbn, "esp32:esp32:esp32c6");
+        assert_eq!(project.config.board.port, None);
+        assert_eq!(project.config.board.host, None);
+        assert!(project.layout.blocks.contains_key("network"));
+        assert_eq!(snapshot(&source), before);
+    }
+
+    #[test]
     fn example_list_names_pump() {
         let items = examples_list(&examples_path());
         let pump = items.iter().find(|e| e.id == "pump").expect("pump listed");
-        assert!(!pump.name.is_empty());
+        assert_eq!(pump.name, "Насос по давлению");
+        assert_eq!(pump.category, "Управление и датчики");
+        let zigbee = items
+            .iter()
+            .find(|e| e.id == "zigbee_c6")
+            .expect("Zigbee listed");
+        assert_eq!(zigbee.category, "Радио");
+        for excluded in [
+            "selftest_logic",
+            "selftest_logic2",
+            "selftest_logic3",
+            "wasm_block",
+        ] {
+            assert!(!items.iter().any(|e| e.id == excluded));
+        }
     }
 
     #[test]

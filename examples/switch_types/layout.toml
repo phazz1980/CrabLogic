@@ -1,0 +1,49 @@
+# Signal flow runs from left to right.
+
+[block."next"]
+x = 48.0
+y = 64.0
+
+[block."mode"]
+x = 336.0
+y = 64.0
+
+[block."msg"]
+x = 624.0
+y = 64.0
+
+[block."tx"]
+x = 912.0
+y = 64.0
+
+[block."route"]
+x = 624.0
+y = 264.0
+
+[block."pwm1"]
+x = 912.0
+y = 264.0
+
+[block."pwm2"]
+x = 912.0
+y = 464.0
+
+[block."pwm3"]
+x = 912.0
+y = 664.0
+
+[block."hold"]
+x = 48.0
+y = 888.0
+
+[block."blink"]
+x = 48.0
+y = 1088.0
+
+[block."led_src"]
+x = 336.0
+y = 888.0
+
+[block."led"]
+x = 624.0
+y = 888.0

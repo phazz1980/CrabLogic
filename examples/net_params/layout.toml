@@ -1,0 +1,29 @@
+# Signal flow runs from left to right.
+
+[block."wifi"]
+x = 336.0
+y = 64.0
+
+[block."net_r"]
+x = 48.0
+y = 64.0
+
+[block."pass_r"]
+x = 48.0
+y = 264.0
+
+[block."broker"]
+x = 336.0
+y = 488.0
+
+[block."broker_r"]
+x = 48.0
+y = 488.0
+
+[block."login_r"]
+x = 48.0
+y = 688.0
+
+[block."sub"]
+x = 336.0
+y = 688.0

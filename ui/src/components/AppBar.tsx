@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { groupExamples } from "@crab/shared/newproject";
 import type { ThemeControls } from "@/theme/useTheme";
 import type { SettingsTab } from "@/components/SettingsDialog";
 
@@ -208,12 +209,19 @@ function BurgerMenu({
           <div className="px-2.5 py-1.5 text-xs text-muted-foreground">Примеры не найдены</div>
         ) : (
           <div className="max-h-72 overflow-y-auto">
-            {examples.map((ex) => (
-              <MenuAction
-                key={ex.id}
-                label={ex.name}
-                onClick={() => pick(() => (demoMode && onOpenExample ? onOpenExample(ex.id) : onNew(ex.id)))}
-              />
+            {groupExamples(examples).map(({ title, items }) => (
+              <details key={title} className="group">
+                <summary className="cursor-pointer rounded px-2.5 py-1.5 text-xs font-medium hover:bg-accent">{title}</summary>
+                <div className="pl-2">
+                  {items.map((ex) => (
+                    <MenuAction
+                      key={ex.id}
+                      label={ex.name}
+                      onClick={() => pick(() => (onOpenExample ? onOpenExample(ex.id) : onNew(ex.id)))}
+                    />
+                  ))}
+                </div>
+              </details>
             ))}
           </div>
         );

@@ -425,6 +425,16 @@ fn new_project_options(state: Shared<'_>) -> Result<NewProjectOptions, String> {
     Ok(newproject::options(app.library_data(), newproject::now()))
 }
 
+#[tauri::command]
+fn open_example_copy(handle: AppHandle, state: Shared<'_>, id: String) -> Result<Status, String> {
+    release_board(&handle)?;
+    let mut app = lock(&state)?;
+    let lib = app.library_data().clone();
+    let status = newproject::open_example_copy(&mut app, &lib, &id)?;
+    remember(&app);
+    Ok(status)
+}
+
 /// Creates a project and opens it. The answer is the state of the open project, or
 /// `{"exists": true, "path", "suggested"}` when the file exists and no answer was given.
 #[tauri::command]
@@ -1139,6 +1149,7 @@ pub fn run() {
             new_request,
             new_window,
             create_project,
+            open_example_copy,
             sheet_edit,
             library_view,
             user_library_edit,

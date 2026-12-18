@@ -167,7 +167,7 @@ mod tests {
         use crab_core::SignalType::{Bool, Float, Int, String as Text};
 
         type Ports = &'static [(&'static str, SignalType)];
-        let types: [(&str, Ports, Ports); 18] = [
+        let types: [(&str, Ports, Ports); 19] = [
             ("web_value", &[("in", Float)], &[]),
             ("web_label", &[], &[]),
             ("web_led", &[("in", Bool)], &[]),
@@ -178,6 +178,7 @@ mod tests {
             ("web_switch", &[("in", Bool)], &[("out", Bool)]),
             ("web_slider", &[("in", Float)], &[("out", Float)]),
             ("web_input", &[("in", Float)], &[("out", Float)]),
+            ("web_select", &[("in", Float)], &[("out", Float)]),
             (
                 "web_text_input",
                 &[("write", Bool), ("in", Text)],

@@ -1,0 +1,25 @@
+# Signal flow runs from left to right.
+
+[block."modem"]
+x = 48.0
+y = 64.0
+
+[block."centre"]
+x = 48.0
+y = 288.0
+
+[block."cmd_unpack"]
+x = 48.0
+y = 512.0
+
+[block."ans_pack"]
+x = 336.0
+y = 512.0
+
+[block."sensor"]
+x = 48.0
+y = 712.0
+
+[block."pump"]
+x = 336.0
+y = 712.0

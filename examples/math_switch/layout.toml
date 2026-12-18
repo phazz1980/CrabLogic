@@ -1,0 +1,45 @@
+# Signal flow runs from left to right.
+
+[block."adc"]
+x = 48.0
+y = 64.0
+
+[block."level"]
+x = 336.0
+y = 64.0
+
+[block."dev"]
+x = 624.0
+y = 64.0
+
+[block."lowest"]
+x = 624.0
+y = 264.0
+
+[block."highest"]
+x = 912.0
+y = 64.0
+
+[block."clamp"]
+x = 624.0
+y = 464.0
+
+[block."button"]
+x = 48.0
+y = 264.0
+
+[block."pick"]
+x = 912.0
+y = 264.0
+
+[block."fan"]
+x = 1200.0
+y = 64.0
+
+[block."dev_out"]
+x = 912.0
+y = 464.0
+
+[block."max_out"]
+x = 1200.0
+y = 264.0
