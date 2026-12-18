@@ -149,7 +149,7 @@ category = "Радио"
 order = 4
 
 [zigbee_c6_sensor_probe]
-name = "Zigbee: датчики (C6, probe)"
+name = "Zigbee: четыре датчика (C6, эксперимент)"
 category = "Радио"
 order = 4
 

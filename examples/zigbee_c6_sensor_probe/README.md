@@ -1,23 +1,15 @@
-# ESP32-C6 Zigbee sensor probe — offline example
+# Zigbee: четыре датчика (эксперимент)
 
-Do not upload this example to a working controller. Its ADC and GPIO inputs are deliberately simple synthetic sources for simulation; the ADC counts are not actual temperature readings.
+В редакторе: **Радио → Zigbee → Датчики (эксперимент)**. Кнопка «+» выбирает первое свободное место. Двойной щелчок по строке открывает свойства, где можно выбрать **Тип датчика** и **Номер датчика этого типа**. Чтобы разместить блок, перетащи строку на схему.
 
-Host tests show the four commands reach distinct slots from the real WASM generator. The opt-in C6 firmware registers endpoint 10 as before and advertises temperature on 11–12 and IAS Contact on 13–14. Temperature uses ZCL cluster 0x0402 and IAS Zone uses 0x0500/contact type 0x0015; the CL schema Boolean is not advertised as a generic Zigbee binary input.
+Слоты температуры 1 и 2 — конечные точки 11 и 12. На вход «Температура ×100» подаётся число в сотых долях градуса: 2345 = 23,45 °C. Слоты открытия 1 и 2 — точки 13 и 14. «Открыто» = 1 означает открытие, 0 — закрытие; это датчик IAS Zone Contact Switch. Рабочий On/Off остался на точке 10.
 
-Build the experimental master with CRAB_ZIGBEE_SENSOR_PROBE=1, an isolated CARGO_TARGET_DIR and an activated ESP-IDF v5.3.3/Zigbee SDK 1.6.9 environment, then check that its capabilities include zbsensorprobe1. Use a fresh target when changing the experimental environment flag; the CMake dependency does not necessarily reconfigure on a Cargo incremental build. Do not ship the probe firmware or expose these four slots as production functionality before hardware validation.
+В примере на схеме слева стоят **условные источники для проверки маршрута данных**, а справа датчики. Сырые значения АЦП в примере не измеряют температуру: для реального термометра нужна схема пересчёта в сотые доли градуса. Не загружай этот демонстрационный проект на рабочий контроллер.
 
-## Separate lab verification, not performed yet
+Для пробной работы нужен отдельный мастер ESP32-C6 с возможностью **zbsensorprobe1**. Он описывает Миди все четыре экспериментальных точки даже если у некоторых не подключён источник. Сама совместимость не доказана: отдельно проверяются обнаружение каждой точки, обновление значений без перекрёстного влияния, два независимых IAS-подключения после перезапуска и сохранение On/Off.
 
-Use a spare, explicitly authorized test board and keep the existing installation intact. Verify the actual Midi pair/profile discovery, current reading and updates for both endpoints of each profile, different values on every endpoint, no cross-talk (including with On/Off 10), and behavior after restart. In particular, verify enrollment of both IAS Zone endpoints, each CIE/ZoneID state surviving reboot, and open **and** close delivery. The standard's availability and the presence of supported commercial sensors in the Yandex catalog do not establish compatibility with this device.
+## Проверки разработки
 
-If a hub only discovers endpoint 10, or only exposes one sensor of a given profile, the experiment has not validated that layout. Do not change Endpoint 10's known working identity or spoof an existing product's model to get a positive result.
-
-## Host regression commands
-
-From the repository root, run the Rust regression:
-    cargo test --locked -p crab-sim --test wasm_emit zigbee_sensor_probe
-
-From firmware/master-rs/components/crab_zigbee, compile
-sensor_probe.c and test/test_sensor_probe.c together with an ISO C11 compiler
-and include path test/sensor_mock. Running the resulting executable exercises
-the real C bridge against a mocked Zigbee SDK, not a physical coordinator.
+- cargo test --locked -p crab-sim --test wasm_emit zigbee_sensor_probe
+- C11: sensor_probe.c и test/test_sensor_probe.c с путём заголовков test/sensor_mock
+- Мастер: активируй ESP-IDF 5.3.3 и Zigbee SDK 1.6.9, установи CRAB_ZIGBEE_SENSOR_PROBE=1 и используй отдельный CARGO_TARGET_DIR. При смене флага нужен свежий каталог: CMake не всегда меняет нативный компонент при инкрементальной сборке Cargo.
