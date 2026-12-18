@@ -2,10 +2,13 @@
 #include "../thermostat_rules.h"
 
 int main(void) {
-    assert(therm_setpoint_valid(700) && therm_setpoint_valid(3000));
-    assert(therm_setpoint_valid(2345));
-    assert(!therm_setpoint_valid(699) && !therm_setpoint_valid(3001));
-    assert(!therm_setpoint_valid(-32768) && !therm_setpoint_valid(65535));
+    assert(therm_setpoint_valid(700, THERM_MIN, THERM_MAX) && therm_setpoint_valid(3000, THERM_MIN, THERM_MAX));
+    assert(therm_setpoint_valid(2345, THERM_MIN, THERM_MAX));
+    assert(!therm_setpoint_valid(699, THERM_MIN, THERM_MAX) && !therm_setpoint_valid(3001, THERM_MIN, THERM_MAX));
+    assert(!therm_setpoint_valid(-32768, THERM_MIN, THERM_MAX) && !therm_setpoint_valid(65535, THERM_MIN, THERM_MAX));
+    assert(!therm_setpoint_valid(6000, THERM_MIN, THERM_MAX));
+    assert(therm_setpoint_valid(6000, 700, 6000) && !therm_setpoint_valid(6001, 700, 6000));
+    assert(!therm_bounds_valid(6000, 500) && !therm_bounds_valid(500, 6501));
     assert(therm_mode_valid(0) && therm_mode_valid(4));
     assert(!therm_mode_valid(3) && !therm_mode_valid(5) && !therm_mode_valid(-1));
     assert(therm_measurement(-345) == -345 && therm_measurement(2345) == 2345);

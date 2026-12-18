@@ -88,6 +88,23 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
             {
                 report.block_error(DiagKind::BoardBlock, &block.id,
                     "Термостат использует собственные вход и выходы; отдельные датчики и Вкл/Выкл несовместимы".to_owned());
+            } else if block.kind == "zigbee_join"
+                && block.params.get("device_profile") == Some(&ParamValue::Int(2))
+            {
+                let bound = |key, default| match block.params.get(key) {
+                    None => Some(default),
+                    Some(ParamValue::Int(n)) => Some(*n),
+                    _ => None,
+                };
+                let valid = matches!((bound("therm_min",700),bound("therm_max",3000)),
+                    (Some(lo),Some(hi)) if (500..=6500).contains(&lo) && (lo..=6500).contains(&hi));
+                if !valid {
+                    report.block_error(
+                        DiagKind::BoardBlock,
+                        &block.id,
+                        "Уставка Zigbee: минимум ≤ максимум, оба в пределах 5–65 °C".to_owned(),
+                    );
+                }
             } else if block.kind == "zigbee_sensor_probe" {
                 let get = |key, default| match block.params.get(key) {
                     None => Some(default),

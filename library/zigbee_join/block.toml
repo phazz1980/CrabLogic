@@ -80,3 +80,21 @@ type = "int"
 label = "Запрос уставки ×100"
 description = "−1: новой уставки нет"
 when = "device_profile == 2"
+
+[[param]]
+name = "therm_min"
+label = "Минимум уставки ×100"
+type = "int"
+default = 700
+min = 500
+max = 6500
+when = "device_profile == 2"
+
+[[param]]
+name = "therm_max"
+label = "Максимум уставки ×100"
+type = "int"
+default = 3000
+min = 500
+max = 6500
+when = "device_profile == 2"

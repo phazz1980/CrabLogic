@@ -2621,3 +2621,34 @@ fn zigbee_thermostat_routes_only_requests_without_physical_actuation() {
     );
     assert_eq!(reading(&module, "network.therm_heat"), Word::int(0));
 }
+
+#[test]
+fn zigbee_thermostat_6000_requires_explicit_upper_bound() {
+    let dir = repo_path("examples/zigbee_c6_thermostat");
+    let config = std::fs::read_to_string(dir.join("project.toml")).unwrap();
+    let logic = std::fs::read_to_string(dir.join("logic.toml"))
+        .unwrap()
+        .replace("2345.0", "4550.0");
+    for (override_param, want) in [("", -1), ("\ntherm_max = 6000", 6000)] {
+        let logic = logic.replace(
+            "device_profile = 2",
+            &format!("device_profile = 2{override_param}"),
+        );
+        let p = Project::from_sources("thermostat-range", &config, &logic, "").unwrap();
+        let built = Program::build(&p, &library())
+            .unwrap()
+            .wasm_module_with(1, true)
+            .unwrap();
+        let manifest = Manifest::parse(&built.manifest).unwrap();
+        let mut m = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+        m.io_mut().therm_setpoint_request = Some(6000);
+        m.step(20).unwrap();
+        assert_eq!(m.io().therm_measured, 4550);
+        let slot = built
+            .watched
+            .iter()
+            .position(|s| s == "network.therm_setpoint")
+            .unwrap();
+        assert_eq!(m.outputs()[slot], Word::int(want));
+    }
+}

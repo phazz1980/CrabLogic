@@ -171,7 +171,28 @@ impl Emitter<'_, '_> {
             if sensor_mask != 0 {
                 self.extras.insert("zbsensorcfg1");
             }
-            self.net_call(34, 0, A::L(trigger), A::C(sensor_mask | (device << 4)));
+            let selection = sensor_mask | (device << 4);
+            if device == 2 {
+                let lo = self.named_param(inst, "therm_min")?;
+                let hi = self.named_param(inst, "therm_max")?;
+                if !(500..=6500).contains(&lo) || !(lo..=6500).contains(&hi) {
+                    return Err(self.unsupported(
+                        inst,
+                        "Уставка Zigbee: минимум ≤ максимум, оба в пределах 5–65 °C",
+                    ));
+                }
+                self.net_call4(
+                    34,
+                    [
+                        A::C(0),
+                        A::L(trigger),
+                        A::C(selection),
+                        A::C(lo | (hi << 16)),
+                    ],
+                );
+            } else {
+                self.net_call(34, 0, A::L(trigger), A::C(selection));
+            }
             self.op(I::Drop);
             if device == 2 {
                 let value = self.tmp_i();
