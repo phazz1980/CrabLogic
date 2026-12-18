@@ -9,8 +9,8 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
 
 use crab_kernel::host::Mem;
-use crab_sparkplug::inbox::{Inbox, Target};
 use crab_kernel::sparkplug::{bounded_text, STRING_KIND, TEXT_CAP, WRITE_STRING};
+use crab_sparkplug::inbox::{Inbox, Target};
 use crab_sparkplug::{MessageType, Metric as SpMetric, Payload, Topic, Value, BD_SEQ, REBIRTH};
 use esp_idf_svc::mqtt::client::{EspMqttClient, QoS};
 
@@ -346,9 +346,13 @@ impl Session {
         // before announcing and re-register it after reconnect or any configuration change.
         if self.cfg.metrics.iter().any(|m| m.writable)
             && self.command_version != Some(self.cfg.version)
-            && valid_segment(&self.cfg.group) && valid_segment(&self.cfg.node)
+            && valid_segment(&self.cfg.group)
+            && valid_segment(&self.cfg.node)
         {
-            if client.subscribe(&self.cfg.topic(MessageType::NCmd), QoS::AtMostOnce).is_ok() {
+            if client
+                .subscribe(&self.cfg.topic(MessageType::NCmd), QoS::AtMostOnce)
+                .is_ok()
+            {
                 self.command_version = Some(self.cfg.version);
                 SP.lock_ceiling().command_version = self.command_version;
             }
@@ -481,31 +485,43 @@ impl Values<'_> {
 // ---------------------------------------------------------------------------------------------
 
 /// `net(op, a, b, c)` for the Sparkplug operations (30..=33).
+static COMMAND_OWNER: AtomicU32 = AtomicU32::new(0);
 static OWNER_SEQ: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn release(token: &mut u32) {
-    if *token == 0 { return; }
-    let mut sp = SP.lock_scan();
-    if sp.owner == std::mem::take(token) {
-        let next = sp.cfg.version.wrapping_add(1);
-        sp.cfg = Cfg::new();
-        sp.cfg.version = next;
-        sp.owner = 0;
-        sp.command_version = None;
-        sp.inbox.clear();
-        for text in &mut sp.text { text.len = 0; }
-        sp.table_changed();
-        for x in &BITS { x.store(0, Ordering::Release); }
-        ONLINE.store(false, Ordering::Release);
-    }
-}
-
-pub fn call(token: &mut u32, op: i32, a: i32, b: i32, c: i32, mem: &mut Mem<'_>) -> i32 {
-    if *token == 0 {
+    // Legacy publish-only programs never claim the command facility and keep their behavior.
+    // NCMD config and mailbox belong to the single module that claimed them.
+    if op == 30 && a == 62 {
         let mut sp = SP.lock_scan();
-        if sp.owner != 0 { return if matches!(op, 31 | 36 | 37) { -1 } else { 0 }; }
-        *token = OWNER_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
-        sp.owner = *token;
+        if sp.owner != 0 && sp.owner != *token {
+            return -1;
+        }
+        if *token == 0 {
+            *token = OWNER_SEQ
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1)
+                .max(1);
+            sp.owner = *token;
+            COMMAND_OWNER.store(*token, Ordering::Release);
+            let next = sp.cfg.version.wrapping_add(1);
+            sp.cfg = Cfg::new();
+            sp.cfg.version = next;
+            sp.command_version = None;
+            sp.inbox.clear();
+            for text in &mut sp.text {
+                text.len = 0;
+            }
+            for x in &BITS {
+                x.store(0, Ordering::Release);
+            }
+            sp.table_changed();
+            ONLINE.store(false, Ordering::Release);
+        }
+        return 0;
+    }
+    let owner = COMMAND_OWNER.load(Ordering::Acquire);
+    if (owner != 0 && owner != *token) || (owner == 0 && matches!(op, 36 | 37)) {
+        return if matches!(op, 31 | 36 | 37) { -1 } else { 0 };
     }
     // The node keeps the MQTT client alive as the MQTT ops do.
     mqtt::touch();
@@ -618,11 +634,15 @@ fn declare(ptr: i32, len: i32, kind: i32, writable: bool, mem: &Mem<'_>) -> i32 
         return -1;
     };
     let name = name_of(&bytes);
-    if name == REBIRTH || name == BD_SEQ || name.contains('\0') { return -1; }
+    if name == REBIRTH || name == BD_SEQ || name.contains('\0') {
+        return -1;
+    }
     let kind = kind as u8;
     let mut sp = SP.lock_scan();
     if let Some(i) = sp.cfg.metrics.iter().position(|m| m.name == name) {
-        if sp.cfg.metrics[i].writable != writable { return -1; }
+        if sp.cfg.metrics[i].writable != writable {
+            return -1;
+        }
         if sp.cfg.metrics[i].kind != kind {
             sp.inbox.clear();
             sp.cfg.metrics[i].kind = kind;
@@ -635,13 +655,20 @@ fn declare(ptr: i32, len: i32, kind: i32, writable: bool, mem: &Mem<'_>) -> i32 
     if sp.cfg.metrics.len() >= MAX_METRICS {
         return -1;
     }
-    sp.cfg.metrics.push(Def { name, kind, writable });
+    sp.cfg.metrics.push(Def {
+        name,
+        kind,
+        writable,
+    });
     sp.table_changed();
     (sp.cfg.metrics.len() - 1) as i32
 }
 
 fn valid_segment(s: &str) -> bool {
-    !s.is_empty() && !s.contains(['+', '#', '/', '\0'])
+    !s.is_empty()
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '+' | '#' | '/'))
 }
 
 pub(super) fn disconnect_commands() {
@@ -654,16 +681,44 @@ pub(super) fn on_command(topic: &[u8], data: &[u8]) {
     if !ONLINE.load(Ordering::Acquire) || data.len() > crab_sparkplug::command::MAX_COMMAND_BYTES {
         return;
     }
-    let [Ok(ns), Ok(group), Ok(verb), Ok(node)] = split_command_topic(topic) else { return };
-    if ns != "spBv1.0" || verb != "NCMD" { return; }
+    let [Ok(ns), Ok(group), Ok(verb), Ok(node)] = split_command_topic(topic) else {
+        return;
+    };
+    if ns != "spBv1.0" || verb != "NCMD" {
+        return;
+    }
     let mut sp = SP.lock_ceiling();
-    let Shared { cfg, inbox, dirty, command_version, dirty_at, generation, .. } = &mut *sp;
-    if !cfg.active() || *dirty || *command_version != Some(cfg.version)
-        || group != cfg.group || node != cfg.node { return; }
+    let Shared {
+        cfg,
+        inbox,
+        dirty,
+        command_version,
+        dirty_at,
+        generation,
+        ..
+    } = &mut *sp;
+    if !cfg.active()
+        || *dirty
+        || *command_version != Some(cfg.version)
+        || group != cfg.group
+        || node != cfg.node
+    {
+        return;
+    }
 
-    let mut targets = [const { Target { name: "", kind: 0, writable: false } }; MAX_METRICS];
+    let mut targets = [const {
+        Target {
+            name: "",
+            kind: 0,
+            writable: false,
+        }
+    }; MAX_METRICS];
     for (target, m) in targets.iter_mut().zip(&cfg.metrics) {
-        *target = Target { name: &m.name, kind: m.kind, writable: m.writable };
+        *target = Target {
+            name: &m.name,
+            kind: m.kind,
+            writable: m.writable,
+        };
     }
     if inbox.accept(data, &targets[..cfg.metrics.len()]) {
         *dirty = true;
@@ -673,29 +728,52 @@ pub(super) fn on_command(topic: &[u8], data: &[u8]) {
 }
 
 fn split_command_topic(topic: &[u8]) -> [Result<&str, ()>; 4] {
-    let Ok(topic) = std::str::from_utf8(topic) else { return [Err(()); 4] };
+    let Ok(topic) = std::str::from_utf8(topic) else {
+        return [Err(()); 4];
+    };
     let mut parts = topic.split('/');
     let mut out = [Err(()); 4];
     for v in &mut out {
         *v = parts.next().ok_or(());
     }
-    if parts.next().is_some() { return [Err(()); 4]; }
+    if parts.next().is_some() {
+        return [Err(()); 4];
+    }
     out
 }
 
 fn take_command(slot: i32, ptr: i32, cap: i32, mem: &mut Mem<'_>) -> i32 {
-    let Ok(index) = usize::try_from(slot) else { return -1 };
+    let Ok(index) = usize::try_from(slot) else {
+        return -1;
+    };
     let mut sp = SP.lock_scan();
-    if !ONLINE.load(Ordering::Acquire) || !sp.cfg.active() || sp.dirty
-        || sp.command_version != Some(sp.cfg.version) { return -1; }
-    let Some(def) = sp.cfg.metrics.get(index).filter(|d| d.writable) else { return -1 };
+    if !ONLINE.load(Ordering::Acquire)
+        || !sp.cfg.active()
+        || sp.dirty
+        || sp.command_version != Some(sp.cfg.version)
+    {
+        return -1;
+    }
+    let Some(def) = sp.cfg.metrics.get(index).filter(|d| d.writable) else {
+        return -1;
+    };
     let kind = def.kind;
-    let needed = if kind == 3 { crab_sparkplug::command::MAX_COMMAND_TEXT } else { 4 };
-    if cap < needed as i32 || mem.slice(ptr, needed).is_none() { return -1; }
-    let Some((bits, text)) = sp.inbox.take(index) else { return -1 };
+    let needed = if kind == 3 {
+        crab_sparkplug::command::MAX_COMMAND_TEXT
+    } else {
+        4
+    };
+    if cap < needed as i32 || mem.slice(ptr, needed).is_none() {
+        return -1;
+    }
+    let Some((bits, text)) = sp.inbox.take(index) else {
+        return -1;
+    };
     let scalar = bits.to_le_bytes();
     let bytes = if kind == 3 { text } else { &scalar };
-    if !mem.write(ptr, bytes) { return -1; }
+    if !mem.write(ptr, bytes) {
+        return -1;
+    }
     let len = bytes.len();
     if kind == STRING_KIND as u8 {
         let mut value = [0; TEXT_CAP];

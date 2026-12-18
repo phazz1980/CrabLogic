@@ -304,3 +304,8 @@ hidden = true
 name = "Sparkplug B: строковая метрика (ESP32-C6)"
 category = "Сеть и протоколы"
 order = 6
+
+[sparkplug_c6_ncmd]
+name = "Sparkplug B: команды от SCADA (ESP32-C6)"
+category = "Сеть и протоколы"
+order = 7

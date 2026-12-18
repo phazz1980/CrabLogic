@@ -997,6 +997,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
         }
         self.pull_string_tags();
         self.expander_poll();
+        self.scratch_i = 0;
+        self.scratch_f = 0;
+        self.sparkplug_command_setup()?;
         let blocks = self.module.blocks.clone();
         for (k, bi) in blocks.into_iter().enumerate() {
             if k > 0 && k % BLOCKS_PER_CHUNK == 0 {

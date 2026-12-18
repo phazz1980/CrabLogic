@@ -25,6 +25,7 @@ describe("Sparkplug under MQTT", () => {
       sparkplug: [
         { kind: "sparkplug_node", id: "node", caption: "Plant", placed: true },
         { kind: "sparkplug_metric", id: "temp", caption: "Temperature", placed: false },
+        { kind: "sparkplug_command", id: "command", caption: "Setpoint", placed: true },
       ],
       pages: [],
     }}
@@ -35,6 +36,7 @@ describe("Sparkplug under MQTT", () => {
     expect(enabled.indexOf("Добавить блок Sparkplug B")).toBeGreaterThan(enabled.indexOf("Подписки"));
     expect(enabled).toContain("Sparkplug B узел: Plant (node)");
     expect(enabled).toContain("Sparkplug метрика: Temperature (temp)");
+    expect(enabled).toContain("Sparkplug команда: Setpoint (command)");
     expect(enabled).toMatch(/draggable="true"[^>]*>[^>]*<[^>]*>Sparkplug метрика/);
     expect(render(false)).not.toContain("Sparkplug");
   });

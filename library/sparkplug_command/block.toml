@@ -12,21 +12,25 @@ pullable = true
 name = "value_bool"
 type = "bool"
 label = "Bool"
+when = "datatype == 0"
 
 [[output]]
 name = "value_int"
 type = "int"
 label = "Int32"
+when = "datatype == 1"
 
 [[output]]
 name = "value_float"
 type = "float"
 label = "Float"
+when = "datatype == 2"
 
 [[output]]
 name = "value_text"
 type = "string"
 label = "String"
+when = "datatype == 3"
 
 [[output]]
 name = "received"

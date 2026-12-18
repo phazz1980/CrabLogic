@@ -1,0 +1,36 @@
+[[block]]
+id = "wifi"
+type = "wifi"
+
+[[block]]
+id = "broker"
+type = "mqtt"
+broker = "broker.example.invalid"
+port = 1883
+
+[[block]]
+id = "node"
+type = "sparkplug_node"
+group = "CrabLogic"
+node = "C6Commands"
+
+[[block]]
+id = "setpoint"
+type = "sparkplug_command"
+name = "Setpoint"
+datatype = 1
+
+[[block]]
+id = "mode"
+type = "sparkplug_command"
+name = "Mode"
+datatype = 3
+
+[[block]]
+id = "len"
+type = "text_length"
+
+[[link]]
+from = "mode.value_text"
+to = "len.in"
+

@@ -78,6 +78,7 @@ fn master_publishes_utf8_string_birth_and_changed_data() {
     bytes[..14].copy_from_slice(b"PlantNodeModeT");
     let mut owner = 0;
     let mut op = |op, a, b, c| call(&mut owner, op, a, b, c, &mut Mem::new(Some(&mut bytes)));
+    assert_eq!(op(30, 62, 0, 0), 0);
     op(30, 1, 0, 5);
     op(30, 2, 5, 4);
     op(30, 63, 0, 0);
@@ -95,7 +96,10 @@ fn master_publishes_utf8_string_birth_and_changed_data() {
     let auto = "Авто".as_bytes();
     bytes[16..16 + auto.len()].copy_from_slice(auto);
     let mut mem = Mem::new(Some(&mut bytes));
-    assert_eq!(call(&mut owner, 35, slot, 16, auto.len() as i32, &mut mem), 0);
+    assert_eq!(
+        call(&mut owner, 35, slot, 16, auto.len() as i32, &mut mem),
+        0
+    );
     let mut client = EspMqttClient::default();
     let mut session = Session::new();
     TIME.store(600, Relaxed);
@@ -114,7 +118,10 @@ fn master_publishes_utf8_string_birth_and_changed_data() {
         .windows(4)
         .any(|w| w == [0x20, 3, 0x50, 42]));
     TIME.store(900, Relaxed);
-    assert_eq!(call(&mut owner, 35, slot, 16, auto.len() as i32, &mut mem), 0);
+    assert_eq!(
+        call(&mut owner, 35, slot, 16, auto.len() as i32, &mut mem),
+        0
+    );
     session.poll(&mut client, true);
     assert_eq!(client.packets.len(), 1, "unchanged String does not publish");
 
@@ -126,7 +133,10 @@ fn master_publishes_utf8_string_birth_and_changed_data() {
         .windows(6)
         .any(|w| w == [0x10, 1, 0x20, 12, 0x7a, 0]));
     TIME.store(1200, Relaxed);
-    assert_eq!(call(&mut owner, 35, slot, 16, auto.len() as i32, &mut mem), 0);
+    assert_eq!(
+        call(&mut owner, 35, slot, 16, auto.len() as i32, &mut mem),
+        0
+    );
     session.poll(&mut client, true);
     assert_eq!(client.packets.len(), 3);
     assert!(client.packets[2]
@@ -135,13 +145,22 @@ fn master_publishes_utf8_string_birth_and_changed_data() {
         .any(|w| w == encoded));
 
     use crab_sparkplug::{Metric, Payload, Value};
-    let command = |timestamp, alias, value| Payload {
-        timestamp: Some(timestamp), metrics: vec![Metric::alias(alias, value)], seq: None,
-    }.encode();
+    let command = |timestamp, alias, value| {
+        Payload {
+            timestamp: Some(timestamp),
+            metrics: vec![Metric::alias(alias, value)],
+            seq: None,
+        }
+        .encode()
+    };
     let good = command(10, 3, Value::Int32(-17));
     let take = |owner: &mut u32, mem: &mut Mem<'_>| call(owner, 37, command_slot, 32, 4, mem);
     assert_eq!(take(&mut owner, &mut mem), -1);
-    for wrong in [b"spBv1.0/Another/NCMD/Node".as_slice(), b"spBv1.0/Plant/DCMD/Node", b"spBv1.0/Plant/NCMD/Node/device"] {
+    for wrong in [
+        b"spBv1.0/Another/NCMD/Node".as_slice(),
+        b"spBv1.0/Plant/DCMD/Node",
+        b"spBv1.0/Plant/NCMD/Node/device",
+    ] {
         sparkplug::on_command(wrong, &good);
         assert_eq!(take(&mut owner, &mut mem), -1);
     }

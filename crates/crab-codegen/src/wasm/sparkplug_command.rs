@@ -3,6 +3,66 @@ use super::text::{A, STR_CAP};
 use super::*;
 
 impl Emitter<'_, '_> {
+    pub(super) fn sparkplug_command_setup(&mut self) -> Result<(), WasmError> {
+        let p = self.program;
+        let Some(command) = self
+            .module
+            .blocks
+            .iter()
+            .map(|&i| &p.blocks[i])
+            .find(|b| b.block.kind == "sparkplug_command")
+        else {
+            return Ok(());
+        };
+        let mut nodes = 0;
+        let mut names = std::collections::BTreeSet::new();
+        for (index, b) in p.blocks.iter().enumerate() {
+            match b.block.kind.as_str() {
+                "sparkplug_node" | "sparkplug_metric" | "sparkplug_command" => {
+                    if !self.module.blocks.contains(&index) {
+                        return Err(self.unsupported(
+                            command,
+                            "Узел, команды и метрики Sparkplug должны быть в одном модуле",
+                        ));
+                    }
+                    if b.block.kind == "sparkplug_node" {
+                        nodes += 1;
+                        for field in ["group", "node"] {
+                            let path = self.text_param(b, field);
+                            if path.is_empty()
+                                || path.len() > 32
+                                || path
+                                    .chars()
+                                    .any(|c| c.is_control() || matches!(c, '+' | '#' | '/'))
+                            {
+                                return Err(self.unsupported(b, "Группа и узел для команд Sparkplug: 1–32 байта, без + # / и управляющих символов"));
+                            }
+                        }
+                    } else if !names.insert(self.text_param(b, "name")) {
+                        return Err(self
+                            .unsupported(b, "Имя метрики или команды Sparkplug уже используется"));
+                    }
+                }
+                _ => (),
+            }
+        }
+        if nodes != 1 || names.len() > 12 {
+            return Err(self.unsupported(
+                command,
+                "Для команд Sparkplug нужен один узел и не более 12 метрик и команд",
+            ));
+        }
+        let done = self.state_i();
+        self.op(I::GlobalGet(done));
+        self.op(I::I32Eqz);
+        self.op(I::If(BlockType::Empty));
+        self.net_call4(30, [A::C(62), A::C(0), A::C(0), A::C(0)]);
+        self.op(I::I32Eqz);
+        self.op(I::GlobalSet(done));
+        self.op(I::End);
+        Ok(())
+    }
+
     pub(super) fn sparkplug_command(&mut self, inst: &Instance) -> Result<bool, WasmError> {
         if inst.block.kind != "sparkplug_command" {
             return Ok(false);

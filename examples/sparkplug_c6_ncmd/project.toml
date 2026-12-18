@@ -1,0 +1,7 @@
+[project]
+name = "sparkplug_c6_ncmd"
+description = "Команды Sparkplug B от SCADA: уставка Int32 и режим String. Пример не подключён к реальному брокеру."
+
+[board]
+fqbn = "esp32:esp32:esp32c6"
+
