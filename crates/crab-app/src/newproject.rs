@@ -851,6 +851,37 @@ mod tests {
     }
 
     #[test]
+    fn sparkplug_example_opens_with_mqtt_and_three_visible_rows() {
+        let dir = TempDir::new("sparkplug-example");
+        let lib = library();
+        let mut state = AppState::new();
+        let opened =
+            open_example_copy_at(&mut state, &lib, "sparkplug", &examples_path(), dir.path())
+                .unwrap();
+        assert!(PathBuf::from(opened.path.expect("safe test copy")).is_file());
+        let network = state.tree().unwrap().network;
+        assert!(network
+            .services
+            .iter()
+            .any(|row| row.kind == "mqtt" && row.on));
+        let ids: Vec<_> = network
+            .sparkplug
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect();
+        for expected in ["node", "m_temp", "m_hot"] {
+            assert!(ids.contains(&expected), "{ids:?}");
+        }
+        assert_eq!(ids.len(), 3);
+        assert_eq!(network.sparkplug[0].kind, "sparkplug_node");
+        assert!(network
+            .sparkplug
+            .iter()
+            .filter(|row| row.kind == "sparkplug_metric")
+            .all(|row| row.placed));
+    }
+
+    #[test]
     fn example_list_names_pump() {
         let items = examples_list(&examples_path());
         let pump = items.iter().find(|e| e.id == "pump").expect("pump listed");
