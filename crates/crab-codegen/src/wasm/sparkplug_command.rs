@@ -38,9 +38,20 @@ impl Emitter<'_, '_> {
                                 return Err(self.unsupported(b, "Группа и узел для команд Sparkplug: 1–32 байта, без + # / и управляющих символов"));
                             }
                         }
-                    } else if !names.insert(self.text_param(b, "name")) {
-                        return Err(self
-                            .unsupported(b, "Имя метрики или команды Sparkplug уже используется"));
+                    } else {
+                        let mut name = self.text_param(b, "name");
+                        if b.block.kind == "sparkplug_metric"
+                            && name.len() == 32
+                            && name.ends_with('�')
+                        {
+                            name.pop();
+                        }
+                        if !names.insert(name) {
+                            return Err(self.unsupported(
+                                b,
+                                "Имя метрики или команды Sparkplug уже используется",
+                            ));
+                        }
                     }
                 }
                 _ => (),
