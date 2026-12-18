@@ -83,6 +83,26 @@ mod tests {
     }
 
     #[test]
+    fn startup_details_report_descriptors_and_bdb_phase() {
+        assert_eq!(
+            text(7, -1, 5).as_deref(),
+            Some("Startup setup: phase=register-endpoints, status=-1")
+        );
+        assert_eq!(
+            text(8, 0, 0).as_deref(),
+            Some("Startup endpoints: OnOff=10, sensor_mask=0x0")
+        );
+        assert_eq!(
+            text(8, 0, 5).as_deref(),
+            Some("Startup endpoints: OnOff=10, sensor_mask=0x5")
+        );
+        assert_eq!(
+            text(9, -1, 1).as_deref(),
+            Some("Startup BDB: phase=reboot, status=-1")
+        );
+    }
+
+    #[test]
     fn on_off_capture_distinguishes_radio_callback_from_logic_write() {
         assert_eq!(text(5, 0, 1).as_deref(), Some("OnOff callback: value=1"));
         assert_eq!(
