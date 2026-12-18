@@ -602,7 +602,8 @@ fn setup(code: i32, b: i32, c: i32, mem: &Mem<'_>) -> i32 {
                 let text = name_of(bytes);
                 if *field != text {
                     *field = text;
-                    sp.cfg.version = sp.cfg.version.wrapping_add(1);
+                    sp.inbox.clear();
+                    sp.table_changed();
                 }
             }
         }
@@ -611,7 +612,8 @@ fn setup(code: i32, b: i32, c: i32, mem: &Mem<'_>) -> i32 {
             let on = b != 0;
             if sp.cfg.enable != on {
                 sp.cfg.enable = on;
-                sp.cfg.version = sp.cfg.version.wrapping_add(1);
+                sp.inbox.disconnect();
+                sp.table_changed();
             }
         }
         63 => {
@@ -633,7 +635,14 @@ fn declare(ptr: i32, len: i32, kind: i32, writable: bool, mem: &Mem<'_>) -> i32 
     let Some(bytes) = mem.read(ptr, len, MAX_NAME) else {
         return -1;
     };
-    let name = name_of(&bytes);
+    let name = if writable {
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return -1;
+        };
+        text.to_owned()
+    } else {
+        name_of(&bytes)
+    };
     if name == REBIRTH || name == BD_SEQ || name.contains('\0') {
         return -1;
     }
