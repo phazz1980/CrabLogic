@@ -1878,6 +1878,52 @@ mod tests {
     }
 
     #[test]
+    fn sparkplug_blocks_are_added_and_kept_below_mqtt() {
+        use crate::network::ServiceEdit;
+        let mut state = open_pump();
+        let toggle = |kind: &str, on| ServiceEdit::Toggle {
+            kind: kind.to_owned(),
+            on,
+        };
+        let add = |kind: &str| ServiceEdit::AddSparkplug {
+            kind: kind.to_owned(),
+        };
+        assert!(state.service_edit(&add("sparkplug_node")).is_err());
+        state.service_edit(&toggle("wifi", true)).unwrap();
+        state.service_edit(&toggle("mqtt", true)).unwrap();
+        assert!(state.service_edit(&add("mqtt_publish")).is_err());
+        state.service_edit(&add("sparkplug_node")).unwrap();
+        assert!(state.service_edit(&add("sparkplug_node")).is_err());
+        state.service_edit(&add("sparkplug_metric")).unwrap();
+        state.service_edit(&add("sparkplug_metric")).unwrap();
+
+        let rows = state.tree().unwrap().network.sparkplug;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].kind, "sparkplug_node");
+        assert_eq!(rows[1].kind, "sparkplug_metric");
+        assert_eq!(rows[2].kind, "sparkplug_metric");
+        assert!(rows.iter().all(|b| !b.placed));
+
+        let metric = &rows[1].id;
+        state
+            .run(
+                "place_on_sheet",
+                &serde_json::json!({
+                    "id": metric, "sheet": 1, "x": 1200.0, "y": 1200.0
+                }),
+            )
+            .unwrap();
+        assert!(state.tree().unwrap().network.sparkplug[1].placed);
+        state.service_edit(&toggle("mqtt", false)).unwrap();
+        assert!(state.tree().unwrap().network.sparkplug.is_empty());
+        state.service_edit(&toggle("mqtt", true)).unwrap();
+        let after = state.tree().unwrap().network.sparkplug;
+        assert!(after[1].placed);
+        assert_eq!(after[1].id, *metric);
+        assert_eq!(after.len(), 3);
+    }
+
+    #[test]
     fn network_services_turn_on_off_and_hold_topics() {
         use crate::network::ServiceEdit;
         let mut state = open_pump();

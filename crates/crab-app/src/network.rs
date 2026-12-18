@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 const NETWORKS: [(&str, &str); 2] = [("wifi", "Wi-Fi"), ("ethernet", "Ethernet")];
 const WEB_UI: &str = "web_ui";
 const MQTT: &str = "mqtt";
+const SPARKPLUG_NODE: &str = "sparkplug_node";
+const SPARKPLUG_METRIC: &str = "sparkplug_metric";
+const SPARKPLUG_KINDS: [&str; 2] = [SPARKPLUG_NODE, SPARKPLUG_METRIC];
 const TOPIC_KINDS: [&str; 2] = ["mqtt_publish", "mqtt_subscribe"];
 const DEFAULT_PAGE: &str = "Главная";
 
@@ -17,6 +20,7 @@ pub struct NetworkTree {
     /// Wi-Fi and Ethernet; the web interface and MQTT only once one of them is on.
     pub services: Vec<ServiceItem>,
     pub topics: Vec<TopicItem>,
+    pub sparkplug: Vec<SparkplugItem>,
     pub modbus_enabled: bool,
     /// Only exposed for projects targeting ESP32-C6.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,6 +61,14 @@ pub struct TopicItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SparkplugItem {
+    pub kind: String,
+    pub id: String,
+    pub caption: String,
+    pub placed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PageItem {
     pub name: String,
     pub widgets: Vec<WidgetItem>,
@@ -80,6 +92,8 @@ pub enum ServiceEdit {
     Toggle { kind: String, on: bool },
     /// Adds a hidden MQTT publication or subscription.
     AddTopic { kind: String },
+    /// Adds a hidden Sparkplug B node or metric to the MQTT tree.
+    AddSparkplug { kind: String },
 }
 
 fn text_param<'a>(
@@ -162,6 +176,31 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
             placed: placed(&b.id),
         })
         .collect();
+    let sparkplug = SPARKPLUG_KINDS
+        .into_iter()
+        .flat_map(|kind| {
+            logic
+                .blocks
+                .iter()
+                .filter(move |b| has_mqtt && b.kind == kind)
+        })
+        .map(|b| SparkplugItem {
+            kind: b.kind.clone(),
+            id: b.id.clone(),
+            caption: text_param(
+                lib,
+                p,
+                b,
+                if b.kind == SPARKPLUG_NODE {
+                    "node"
+                } else {
+                    "name"
+                },
+            )
+            .to_owned(),
+            placed: placed(&b.id),
+        })
+        .collect();
     let pages = if logic.blocks.iter().any(|b| b.kind == WEB_UI) {
         let names = page_names(p);
         let count = names.len();
@@ -196,6 +235,7 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
     NetworkTree {
         services,
         topics,
+        sparkplug,
         modbus_enabled: p.config.run.modbus_enabled.unwrap_or_else(|| {
             logic.blocks.iter().any(|b| {
                 matches!(
@@ -302,6 +342,18 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &ServiceEdit) -> Result<(), S
                     .map_err(|e| e.to_string()),
                 _ => Ok(()),
             }
+        }
+        ServiceEdit::AddSparkplug { kind } => {
+            if !SPARKPLUG_KINDS.contains(&kind.as_str()) {
+                return Err(format!("«{kind}» — не блок Sparkplug B"));
+            }
+            if !p.logic.blocks.iter().any(|b| b.kind == MQTT) {
+                return Err("Сначала включите MQTT".into());
+            }
+            if kind == SPARKPLUG_NODE && p.logic.blocks.iter().any(|b| b.kind == SPARKPLUG_NODE) {
+                return Err("Узел Sparkplug B уже есть в проекте".into());
+            }
+            hidden(p, kind)
         }
         ServiceEdit::AddTopic { kind } => {
             if !TOPIC_KINDS.contains(&kind.as_str()) {

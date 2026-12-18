@@ -215,6 +215,8 @@ export interface NetworkTree {
   /** Wi-Fi and Ethernet; the web interface and MQTT once one of them is on. */
   services: ServiceItem[];
   topics: TopicItem[];
+  /** Available with backends that support adding Sparkplug blocks. */
+  sparkplug?: SparkplugItem[];
   /** Missing only when this editor is attached to an older backend. */
   modbus_enabled?: boolean;
   zigbee?: ZigbeeTree;
@@ -247,6 +249,15 @@ export interface TopicItem {
   placed: boolean;
 }
 
+export type SparkplugKind = "sparkplug_node" | "sparkplug_metric";
+
+export interface SparkplugItem {
+  kind: SparkplugKind;
+  id: string;
+  caption: string;
+  placed: boolean;
+}
+
 export interface WidgetItem {
   id: string;
   caption: string;
@@ -254,7 +265,9 @@ export interface WidgetItem {
 }
 
 export type ServiceEdit =
-  { action: "toggle"; kind: string; on: boolean } | { action: "add_topic"; kind: "mqtt_publish" | "mqtt_subscribe" };
+  | { action: "toggle"; kind: string; on: boolean }
+  | { action: "add_topic"; kind: "mqtt_publish" | "mqtt_subscribe" }
+  | { action: "add_sparkplug"; kind: SparkplugKind };
 
 /** Type of an array element or a structure field. */
 export type ElemType = "bool" | "int" | "float" | "byte" | "string";

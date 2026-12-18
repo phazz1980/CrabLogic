@@ -1,6 +1,6 @@
 import type { DragEvent, ReactNode } from "react";
 import * as api from "@crab/shared/api";
-import type { NetworkTree as NetworkData, ServiceItem, TopicItem } from "@crab/shared/api";
+import type { NetworkTree as NetworkData, ServiceItem, SparkplugItem, SparkplugKind, TopicItem } from "@crab/shared/api";
 import type { MenuItem } from "@/components/ContextMenu";
 import { Switch } from "@/components/Switch";
 import { Empty, SubGroup, TreeRow } from "@/components/treeParts";
@@ -85,10 +85,10 @@ export function NetworkTree({
     onMenu(x, y, items);
   };
 
-  const topicRow = (t: TopicItem) => (
+  const blockRow = (t: Pick<TopicItem, "id" | "placed">, name: string) => (
     <TreeRow
       key={t.id}
-      name={`${t.topic || "без топика"} (${t.id})`}
+      name={name}
       ty=""
       detail=""
       missing={!t.placed}
@@ -114,10 +114,34 @@ export function NetworkTree({
         addTitle={add}
         onAdd={() => void run(() => api.serviceEdit({ action: "add_topic", kind }))}
       >
-        {list.length === 0 ? <Empty text="нет" /> : list.map(topicRow)}
+        {list.length === 0 ? <Empty text="нет" /> : list.map((t) => blockRow(t, `${t.topic || "без топика"} (${t.id})`))}
       </SubGroup>
     );
   };
+
+  const sparkplugName = (kind: SparkplugKind) =>
+    kind === "sparkplug_node" ? "Sparkplug B узел" : "Sparkplug метрика";
+  const sparkplugGroup = (list: SparkplugItem[]) => (
+    <SubGroup
+      title="Sparkplug B"
+      count={list.length}
+      addTitle="Добавить блок Sparkplug B"
+      expandOnAdd
+      onAdd={(x, y) => {
+        const kinds: SparkplugKind[] = list.some((b) => b.kind === "sparkplug_node")
+          ? ["sparkplug_metric"]
+          : ["sparkplug_node", "sparkplug_metric"];
+        onMenu(x, y, kinds.map((kind) => ({
+          label: sparkplugName(kind),
+          onSelect: () => void run(() => api.serviceEdit({ action: "add_sparkplug", kind })),
+        })));
+      }}
+    >
+      {list.length === 0 ? <Empty text="нет" /> : list.map((b) =>
+        blockRow(b, b.caption ? `${sparkplugName(b.kind)}: ${b.caption} (${b.id})` : sparkplugName(b.kind))
+      )}
+    </SubGroup>
+  );
 
   const serviceRow = (s: ServiceItem) => {
     const id = s.id;
@@ -161,6 +185,7 @@ export function NetworkTree({
           <div className={CHILD_MENU_CLASS}>
             {topicGroup("mqtt_publish", "Публикации", "+ публикация")}
             {topicGroup("mqtt_subscribe", "Подписки", "+ подписка")}
+            {network.sparkplug && sparkplugGroup(network.sparkplug)}
           </div>
         )}
       </div>

@@ -15,3 +15,27 @@ describe("web controls", () => {
     expect(render(false)).not.toContain("Web widgets");
   });
 });
+
+describe("Sparkplug under MQTT", () => {
+  const render = (on: boolean) => renderToStaticMarkup(<NetworkTree
+    network={{
+      services: [{ kind: "wifi", title: "Wi-Fi", id: "wifi", on: true, placed: false, pullable: true },
+        { kind: "mqtt", title: "MQTT", id: on ? "mqtt" : null, on, placed: false, pullable: false }],
+      topics: [],
+      sparkplug: [
+        { kind: "sparkplug_node", id: "node", caption: "Plant", placed: true },
+        { kind: "sparkplug_metric", id: "temp", caption: "Temperature", placed: false },
+      ],
+      pages: [],
+    }}
+    onFind={() => {}} onSettings={() => {}} onMenu={() => {}} onReload={async () => {}} onNotice={() => {}} onError={() => {}}
+  />);
+  it("shows the add button and draggable blocks beneath subscriptions only while MQTT is enabled", () => {
+    const enabled = render(true);
+    expect(enabled.indexOf("Добавить блок Sparkplug B")).toBeGreaterThan(enabled.indexOf("Подписки"));
+    expect(enabled).toContain("Sparkplug B узел: Plant (node)");
+    expect(enabled).toContain("Sparkplug метрика: Temperature (temp)");
+    expect(enabled).toMatch(/draggable="true"[^>]*>[^>]*<[^>]*>Sparkplug метрика/);
+    expect(render(false)).not.toContain("Sparkplug");
+  });
+});
