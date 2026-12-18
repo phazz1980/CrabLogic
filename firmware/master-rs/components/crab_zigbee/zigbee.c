@@ -167,33 +167,47 @@ static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg)
     const esp_zb_zcl_set_attr_value_message_t *m = msg;
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
     if ((atomic_load(&sensor_mask_active) & THERM_PROFILE) && m &&
-        m->info.status == ESP_ZB_ZCL_STATUS_SUCCESS && m->info.dst_endpoint == ENDPOINT &&
-        m->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT) {
+        m->info.dst_endpoint == ENDPOINT && m->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT) {
         if (therm_writing_local) return ESP_OK;
-        if (atomic_load(&state) != JOINED) return ESP_ERR_INVALID_STATE;
+        if (m->info.status != ESP_ZB_ZCL_STATUS_SUCCESS) {
+            crab_zigbee_note(27, m->info.status, m->attribute.id);
+            return ESP_OK; // the SDK already rejected the update
+        }
+        if (atomic_load(&state) != JOINED) {
+            crab_zigbee_note(25, ESP_ERR_INVALID_STATE, m->attribute.id);
+            return ESP_ERR_INVALID_STATE;
+        }
         if (m->attribute.id == ESP_ZB_ZCL_ATTR_THERMOSTAT_SYSTEM_MODE_ID) {
             if (m->attribute.data.type != ESP_ZB_ZCL_ATTR_TYPE_8BIT_ENUM ||
                 m->attribute.data.size != 1 || !m->attribute.data.value ||
                 !therm_mode_valid(*(const uint8_t *)m->attribute.data.value)) {
                 therm_restore_mode = true;
+                const int detail = m->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_8BIT_ENUM &&
+                    m->attribute.data.size == 1 && m->attribute.data.value
+                    ? *(const uint8_t *)m->attribute.data.value : -1;
+                crab_zigbee_note(24, ESP_ERR_INVALID_ARG, detail);
                 return ESP_ERR_INVALID_ARG;
             }
             therm_mode = *(const uint8_t *)m->attribute.data.value;
             atomic_store(&therm_mode_request, therm_mode);
+            crab_zigbee_note(22, ESP_OK, therm_mode);
         } else if (m->attribute.id == ESP_ZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID) {
             int16_t value;
             if (m->attribute.data.type != ESP_ZB_ZCL_ATTR_TYPE_S16 ||
                 m->attribute.data.size != sizeof value || !m->attribute.data.value) {
                 therm_restore_setpoint = true;
+                crab_zigbee_note(26, ESP_ERR_INVALID_ARG, m->attribute.data.type);
                 return ESP_ERR_INVALID_ARG;
             }
             memcpy(&value, m->attribute.data.value, sizeof value);
             if (!therm_setpoint_valid(value, therm_lo, therm_hi)) {
                 therm_restore_setpoint = true;
+                crab_zigbee_note(23, ESP_ERR_INVALID_ARG, value);
                 return ESP_ERR_INVALID_ARG;
             }
             therm_setpoint = value;
             atomic_store(&therm_setpoint_request, value);
+            crab_zigbee_note(21, ESP_OK, value);
         }
         return ESP_OK;
     }

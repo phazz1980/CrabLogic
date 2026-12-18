@@ -67,6 +67,13 @@ impl Event {
             }),
             10 => format!("Sensor layout change requires controller restart: requested_mask=0x{detail:x}, status={status}"),
             11 => format!("Startup BDB retry: attempt={detail}/3, previous_status={status}"),
+            21 => format!("Thermostat setpoint accepted: centi_c={detail}"),
+            22 => format!("Thermostat mode accepted: mode={detail}"),
+            23 => format!("Thermostat setpoint outside bounds: centi_c={detail}"),
+            24 => format!("Thermostat invalid mode or encoding: mode={detail}"),
+            25 => format!("Thermostat update while offline: attr=0x{detail:04x}"),
+            26 => format!("Thermostat invalid setpoint encoding: type=0x{detail:02x}"),
+            27 => format!("Thermostat SDK attribute status: attr=0x{detail:04x}, status={status}"),
             _ => return None,
         })
     }
@@ -83,6 +90,22 @@ mod tests {
             detail,
         }
         .text()
+    }
+
+    #[test]
+    fn thermostat_diagnostics_separate_acceptance_range_and_sdk_status() {
+        assert_eq!(
+            text(21, 0, 6000).as_deref(),
+            Some("Thermostat setpoint accepted: centi_c=6000")
+        );
+        assert_eq!(
+            text(23, 258, -11).as_deref(),
+            Some("Thermostat setpoint outside bounds: centi_c=-11")
+        );
+        assert_eq!(
+            text(27, 135, 0x12).as_deref(),
+            Some("Thermostat SDK attribute status: attr=0x0012, status=135")
+        );
     }
 
     #[test]
