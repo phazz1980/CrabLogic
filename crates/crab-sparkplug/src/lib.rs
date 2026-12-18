@@ -282,3 +282,5 @@ mod tests {
         assert_eq!(node.bd_seq(), 0);
     }
 }
+pub mod command;
+pub mod inbox;
