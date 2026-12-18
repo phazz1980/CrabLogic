@@ -2400,7 +2400,10 @@ to = "zb_net.reset"
 #[test]
 fn zigbee_sensor_probe_keeps_four_sensor_instances_independent() {
     let lib = library();
-    let project = Project::load(repo_path("examples/zigbee_c6_sensor_probe")).unwrap();
+    let project = Project::load(repo_path(
+        "crates/crab-sim/tests/fixtures/wasm_zigbee_sensor_pins",
+    ))
+    .unwrap();
     let built = Program::build(&project, &lib)
         .unwrap()
         .wasm_module(1)
@@ -2519,4 +2522,25 @@ fn zigbee_sensor_inventory_preserves_legacy_and_only_declares_configured_endpoin
         module.step(20).unwrap();
         assert_eq!(module.io().zigbee_sensor_mask, mask);
     }
+}
+
+#[test]
+fn zigbee_demo_uses_virtual_values_without_gpio_or_adc() {
+    let project = Project::load(repo_path("examples/zigbee_c6_sensor_probe")).unwrap();
+    let built = Program::build(&project, &library())
+        .unwrap()
+        .wasm_module(1)
+        .unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    assert!(!manifest
+        .allow
+        .iter()
+        .any(|name| matches!(name.as_str(), "adc_read" | "gpio_read" | "gpio_write")));
+    let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
+    module.step(20).unwrap();
+    assert_eq!(module.io().zigbee_sensor_mask, 15);
+    assert_eq!(
+        module.io().zigbee_sensors,
+        [Some(2345), Some(1987), Some(1), Some(0)]
+    );
 }
