@@ -9,7 +9,6 @@
 
 static atomic_int desired[SENSOR_SLOTS] = { SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET };
 static int32_t applied[SENSOR_SLOTS] = { SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET };
-static unsigned cooldown[SENSOR_SLOTS];
 static bool was_joined;
 static bool presented[SENSOR_SLOTS];
 static uint8_t last_zone_id[SENSOR_SLOTS];
@@ -85,10 +84,11 @@ static bool notify_contact(unsigned slot, uint16_t status, bool changed) {
     if (!nonzero || !nonff) return false;
     if (!changed && presented[slot] && last_zone_id[slot] == *id) return true;
     const uint8_t *cie_ep = ias_attr(ep, ESP_ZB_ZCL_ATTR_CUSTOM_CIE_EP);
+    if (!cie_ep || *cie_ep == 0 || *cie_ep > 240) return false;
     esp_zb_zcl_ias_zone_status_change_notif_cmd_t cmd = {
         .address_mode = ESP_ZB_APS_ADDR_MODE_64_ENDP_PRESENT,
         .zcl_basic_cmd.src_endpoint = ep,
-        .zcl_basic_cmd.dst_endpoint = cie_ep && *cie_ep > 0 && *cie_ep <= 240 ? *cie_ep : 1,
+        .zcl_basic_cmd.dst_endpoint = *cie_ep,
         .zone_status = status, .zone_id = *id,
     };
     memcpy(cmd.zcl_basic_cmd.dst_addr_u.addr_long, cie, sizeof(esp_zb_ieee_addr_t));
@@ -100,9 +100,13 @@ static bool notify_contact(unsigned slot, uint16_t status, bool changed) {
 
 // Called only by the Zigbee task, once per firmware tick (~100 ms).
 void crab_sensor_tick(bool joined, unsigned mask) {
+    if (!joined) {
+        was_joined = false;
+        return;
+    }
     for (unsigned slot = 0; slot < SENSOR_SLOTS; ++slot) {
         if (!(mask & (1u << slot))) continue;
-        if (!joined || !was_joined) presented[slot] = false;
+        if (!was_joined) presented[slot] = false;
         const int32_t pending = atomic_load_explicit(&desired[slot], memory_order_relaxed);
         if (pending == SENSOR_UNSET) continue;
         const bool changed = applied[slot] != pending;
@@ -115,27 +119,14 @@ void crab_sensor_tick(bool joined, unsigned mask) {
                     &status, false) != ESP_ZB_ZCL_STATUS_SUCCESS) continue;
             applied[slot] = pending;
             presented[slot] = joined && notify_contact(slot, status, changed);
-        } else {
-            if (changed) {
-                int16_t value = (int16_t)pending;
-                if (esp_zb_zcl_set_attribute_val(ep, ESP_ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT,
-                        ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ESP_ZB_ZCL_ATTR_TEMP_MEASUREMENT_VALUE_ID,
-                        &value, false) != ESP_ZB_ZCL_STATUS_SUCCESS) continue;
-                applied[slot] = pending;
-                presented[slot] = false;
-            }
-            if (cooldown[slot]) --cooldown[slot];
-            if (joined && !presented[slot] && cooldown[slot] == 0) {
-                esp_zb_zcl_report_attr_cmd_t cmd = {
-                    .address_mode = ESP_ZB_APS_ADDR_MODE_DST_ADDR_ENDP_NOT_PRESENT,
-                    .zcl_basic_cmd.src_endpoint = ep,
-                    .clusterID = ESP_ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT,
-                    .direction = ESP_ZB_ZCL_CMD_DIRECTION_TO_CLI,
-                    .attributeID = ESP_ZB_ZCL_ATTR_TEMP_MEASUREMENT_VALUE_ID,
-                };
-                presented[slot] = esp_zb_zcl_report_attr_cmd_req(&cmd) == ESP_OK;
-                cooldown[slot] = 20;
-            }
+        } else if (changed) {
+            // Only update the server attribute. The SDK owns reports configured/bound
+            // by the coordinator; the direct report API can assert in SDK 1.6.9.
+            int16_t value = (int16_t)pending;
+            if (esp_zb_zcl_set_attribute_val(ep, ESP_ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT,
+                    ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ESP_ZB_ZCL_ATTR_TEMP_MEASUREMENT_VALUE_ID,
+                    &value, false) != ESP_ZB_ZCL_STATUS_SUCCESS) continue;
+            applied[slot] = pending;
         }
     }
     was_joined = joined;

@@ -52,9 +52,8 @@ int esp_zb_zcl_set_attribute_val(uint8_t ep, int cluster, int role, int key, voi
     return 0;
 }
 esp_err_t esp_zb_zcl_report_attr_cmd_req(esp_zb_zcl_report_attr_cmd_t *cmd) {
-    const unsigned s = slot(cmd->zcl_basic_cmd.src_endpoint);
-    assert(s < 2 && cmd->clusterID == 0x0402 && cmd->attributeID == 0);
-    ++reports[s];
+    (void)cmd;
+    assert(!"temperature must not issue manual reports");
     return ESP_OK;
 }
 uint8_t esp_zb_zcl_ias_zone_status_change_notif_cmd_req(esp_zb_zcl_ias_zone_status_change_notif_cmd_t *cmd) {
@@ -83,12 +82,16 @@ int main(void) {
     crab_sensor_request(2, 1);
     crab_sensor_request(3, 0);
     crab_sensor_tick(false, SENSOR_ALL);
-    assert(measurements[0] == -401 && measurements[1] == INT16_MIN);
-    assert(statuses[2] == 33 && statuses[3] == 32);
+    assert(measurements[0] == 0 && statuses[2] == 0);
     for (unsigned i = 0; i < 4; ++i) assert(reports[i] == 0);
     crab_sensor_tick(true, SENSOR_ALL);
-    assert(reports[0] == 1 && reports[1] == 1 && reports[2] == 0 && reports[3] == 0);
-    state[2] = 1; id[2] = 3; cie[2][0] = 42; cie_ep[2] = 1;
+    assert(measurements[0] == -401 && measurements[1] == INT16_MIN);
+    assert(statuses[2] == 33 && statuses[3] == 32);
+    assert(reports[0] == 0 && reports[1] == 0 && reports[2] == 0 && reports[3] == 0);
+    state[2] = 1; id[2] = 3; cie[2][0] = 42; cie_ep[2] = 0;
+    crab_sensor_tick(true, SENSOR_ALL);
+    assert(reports[2] == 0);
+    cie_ep[2] = 1;
     crab_sensor_tick(true, SENSOR_ALL);
     assert(reports[2] == 1 && reports[3] == 0);
     state[3] = 1; id[3] = 9; cie[3][0] = 43; cie_ep[3] = 2;
