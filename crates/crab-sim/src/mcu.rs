@@ -214,6 +214,9 @@ pub struct StubIo {
     pub zigbee_joins: u32,
     pub zigbee_resets: u32,
     pub zigbee_sensor_mask: i32,
+    pub therm_measured: i32,
+    pub therm_mode_request: Option<i32>,
+    pub therm_setpoint_request: Option<i32>,
     pub zigbee_sensors: [Option<i32>; 4],
     /// Milliseconds since the module started; advances with every step.
     pub now_ms: u32,
@@ -764,6 +767,20 @@ impl StubIo {
                         }
                         0
                     }
+                    11 => {
+                        self.therm_measured = b;
+                        0
+                    }
+                    12 => self
+                        .therm_mode_request
+                        .take()
+                        .filter(|v| matches!(v, 0 | 4))
+                        .unwrap_or(-1),
+                    13 => self
+                        .therm_setpoint_request
+                        .take()
+                        .filter(|v| (700..=3000).contains(v))
+                        .unwrap_or(-1),
                     7..=10 => {
                         let slot = (a - 7) as usize;
                         self.zigbee_sensors[slot] = Some(if slot >= 2 {

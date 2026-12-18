@@ -41,7 +41,7 @@ label = "Тип устройства"
 type = "int"
 default = 0
 min = 0
-max = 1
+max = 2
 
 [[param.choice]]
 value = 0
@@ -50,3 +50,33 @@ label = "Вкл/Выкл (свет)"
 [[param.choice]]
 value = 1
 label = "Датчик температуры (эксперимент)"
+
+[[param.choice]]
+value = 2
+label = "Термостат (эксперимент)"
+
+[[input]]
+name = "therm_measured"
+type = "int"
+label = "Измеренная температура ×100"
+default = -32768
+when = "device_profile == 2"
+
+[[output]]
+name = "therm_heat"
+type = "bool"
+label = "Запрос нагрева"
+when = "device_profile == 2"
+
+[[output]]
+name = "therm_mode_received"
+type = "bool"
+label = "Получен режим"
+when = "device_profile == 2"
+
+[[output]]
+name = "therm_setpoint"
+type = "int"
+label = "Запрос уставки ×100"
+description = "−1: новой уставки нет"
+when = "device_profile == 2"

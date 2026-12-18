@@ -2573,3 +2573,51 @@ fn zigbee_temperature_device_profile_requires_new_master_and_rejects_light() {
         );
     }
 }
+
+#[test]
+fn zigbee_thermostat_routes_only_requests_without_physical_actuation() {
+    let project = Project::load(repo_path("examples/zigbee_c6_thermostat")).unwrap();
+    let built = Program::build(&project, &library())
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    assert!(built.needs.iter().any(|c| c == "zbtherm1"));
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    assert_eq!(manifest.allow, ["net"]);
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    let reading = |m: &McuModule, name: &str| {
+        m.outputs()[built.watched.iter().position(|s| s == name).unwrap()]
+    };
+    module.step(20).unwrap();
+    assert_eq!(module.io().zigbee_sensor_mask, 32);
+    assert_eq!(module.io().therm_measured, 2345);
+    assert_eq!(
+        reading(&module, "network.therm_mode_received"),
+        Word::int(0)
+    );
+    assert_eq!(reading(&module, "network.therm_setpoint"), Word::int(-1));
+    module.io_mut().therm_mode_request = Some(4);
+    module.io_mut().therm_setpoint_request = Some(2345);
+    module.step(20).unwrap();
+    assert_eq!(
+        reading(&module, "network.therm_mode_received"),
+        Word::int(1)
+    );
+    assert_eq!(reading(&module, "network.therm_heat"), Word::int(1));
+    assert_eq!(reading(&module, "network.therm_setpoint"), Word::int(2345));
+    module.io_mut().therm_mode_request = Some(3);
+    module.io_mut().therm_setpoint_request = Some(3001);
+    module.step(20).unwrap();
+    assert_eq!(
+        reading(&module, "network.therm_mode_received"),
+        Word::int(0)
+    );
+    assert_eq!(reading(&module, "network.therm_setpoint"), Word::int(-1));
+    module.io_mut().therm_mode_request = Some(0);
+    module.step(20).unwrap();
+    assert_eq!(
+        reading(&module, "network.therm_mode_received"),
+        Word::int(1)
+    );
+    assert_eq!(reading(&module, "network.therm_heat"), Word::int(0));
+}

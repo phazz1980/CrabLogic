@@ -1,0 +1,6 @@
+[block.temperature]
+x = 50
+y = 205
+[block.network]
+x = 380
+y = 55

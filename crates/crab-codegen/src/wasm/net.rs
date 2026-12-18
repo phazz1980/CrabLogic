@@ -154,6 +154,17 @@ impl Emitter<'_, '_> {
                     return Err(self.unsupported(inst, "Профиль датчика температуры требует термодатчик; блоки Вкл/Выкл и открытия несовместимы"));
                 }
                 self.extras.insert("zbprofile1");
+            } else if device == 2 {
+                if sensor_mask != 0
+                    || self
+                        .program
+                        .blocks
+                        .iter()
+                        .any(|b| b.block.kind == "zigbee_on_off")
+                {
+                    return Err(self.unsupported(inst, "Термостат использует собственные вход и выходы; отдельные датчики и Вкл/Выкл несовместимы"));
+                }
+                self.extras.insert("zbtherm1");
             } else if device != 0 {
                 return Err(self.unsupported(inst, "Неизвестный профиль Zigbee"));
             }
@@ -162,6 +173,29 @@ impl Emitter<'_, '_> {
             }
             self.net_call(34, 0, A::L(trigger), A::C(sensor_mask | (device << 4)));
             self.op(I::Drop);
+            if device == 2 {
+                let value = self.tmp_i();
+                self.input_as(inst, Self::in_pos(inst, "therm_measured"), Ty::I);
+                self.op(I::LocalSet(value));
+                self.net_call(34, 11, A::L(value), A::C(0));
+                self.op(I::Drop);
+                self.net_call(34, 12, A::C(0), A::C(0));
+                self.op(I::LocalSet(value));
+                if inst.outputs.contains_key("therm_heat") {
+                    self.op(I::LocalGet(value));
+                    self.c_i(4);
+                    self.op(I::I32Eq);
+                    self.set_named(inst, "therm_heat", Ty::I);
+                }
+                if inst.outputs.contains_key("therm_mode_received") {
+                    self.op(I::LocalGet(value));
+                    self.c_i(0);
+                    self.op(I::I32GeS);
+                    self.set_named(inst, "therm_mode_received", Ty::I);
+                }
+                self.net_call(34, 13, A::C(0), A::C(0));
+                self.set_named(inst, "therm_setpoint", Ty::I);
+            }
             for (name, command) in [("joined", 1), ("busy", 2), ("error", 3)] {
                 self.net_call(34, command, A::C(0), A::C(0));
                 self.set_named(inst, name, Ty::I);

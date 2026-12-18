@@ -314,3 +314,8 @@ order = 7
 name = "Zigbee: датчик температуры без света (C6, эксперимент)"
 category = "Радио"
 order = 5
+
+[zigbee_c6_thermostat]
+name = "Zigbee: термостат (C6, эксперимент)"
+category = "Радио"
+order = 6

@@ -1,0 +1,14 @@
+[[block]]
+id = "temperature"
+type = "float_to_int"
+[block.const]
+in = 2345.0
+
+[[block]]
+id = "network"
+type = "zigbee_join"
+device_profile = 2
+
+[[link]]
+from = "temperature.out"
+to = "network.therm_measured"

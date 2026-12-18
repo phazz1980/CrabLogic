@@ -78,6 +78,16 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
             {
                 report.block_error(DiagKind::BoardBlock, &block.id,
                     "Профиль датчика температуры требует термодатчик; блоки Вкл/Выкл и открытия несовместимы".to_owned());
+            } else if block.kind == "zigbee_join"
+                && block.params.get("device_profile") == Some(&ParamValue::Int(2))
+                && project
+                    .logic
+                    .blocks
+                    .iter()
+                    .any(|b| matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe"))
+            {
+                report.block_error(DiagKind::BoardBlock, &block.id,
+                    "Термостат использует собственные вход и выходы; отдельные датчики и Вкл/Выкл несовместимы".to_owned());
             } else if block.kind == "zigbee_sensor_probe" {
                 let get = |key, default| match block.params.get(key) {
                     None => Some(default),
