@@ -15,6 +15,14 @@ use crab_core::uart::{block_configs, block_uarts, chip_uarts, UartConfig};
 use crab_core::{Block, BlockPos, Library, Logic, ParamValue, PinMode, Project, UartAccess};
 use serde::{Deserialize, Serialize};
 
+pub(crate) fn sensor_profile_slot(block: &Block) -> (i64, i64) {
+    let param = |key, default| match block.params.get(key) {
+        Some(ParamValue::Int(value)) => *value,
+        _ => default,
+    };
+    (param("profile", 0), param("slot", 1))
+}
+
 /// A block row of these folders: dragged onto a sheet whole, found, opened, deleted.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BlockRow {
@@ -835,6 +843,26 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 if !p.has_zigbee_controller() || !p.zigbee_enabled() {
                     return Err("Сначала включи Zigbee в разделе «Сеть» для ESP32-C6".into());
                 }
+                if kind == "zigbee_sensor_probe" {
+                    if !p.logic.blocks.iter().any(|b| b.kind == "zigbee_join") {
+                        return Err("Сначала добавь блок подключения к сети Zigbee".into());
+                    }
+                    let used: HashSet<_> = p
+                        .logic
+                        .blocks
+                        .iter()
+                        .filter(|b| b.kind == "zigbee_sensor_probe")
+                        .map(sensor_profile_slot)
+                        .collect();
+                    let (profile, slot) = [(0, 1), (1, 1), (0, 2), (1, 2)]
+                        .into_iter()
+                        .find(|p| !used.contains(p))
+                        .ok_or("Все четыре места для датчиков Zigbee заняты")?;
+                    let id = add_waiting(p, lib, kind)?;
+                    set(p, &id, "profile", ParamValue::Int(profile))?;
+                    set(p, &id, "slot", ParamValue::Int(slot))?;
+                    return Ok(());
+                }
                 if p.logic.blocks.iter().any(|b| b.kind == *kind) {
                     return Err("Такой блок Zigbee уже есть".into());
                 }
@@ -950,7 +978,10 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
             if p.logic
                 .block(id)
                 .is_some_and(|block| block.kind == "zigbee_join")
-                && p.logic.blocks.iter().any(|b| b.kind == "zigbee_on_off")
+                && p.logic
+                    .blocks
+                    .iter()
+                    .any(|b| matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe"))
             {
                 return Err("Сначала удали зависимый блок Zigbee «Вкл/выкл»".into());
             }

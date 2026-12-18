@@ -1995,6 +1995,22 @@ mod tests {
         );
         assert!(state.bus_edit(&add("zigbee_join")).is_err());
         state.bus_edit(&add("zigbee_on_off")).unwrap();
+        for _ in 0..4 {
+            state.bus_edit(&add("zigbee_sensor_probe")).unwrap();
+        }
+        assert!(state.bus_edit(&add("zigbee_sensor_probe")).is_err());
+        let sensors = state.tree().unwrap().network.zigbee.unwrap().sensors;
+        assert_eq!(sensors.len(), 4);
+        assert!(sensors.iter().all(|b| !b.placed));
+        let p = current(&state);
+        let slots: Vec<_> = p
+            .logic
+            .blocks
+            .iter()
+            .filter(|b| b.kind == "zigbee_sensor_probe")
+            .map(crate::buses::sensor_profile_slot)
+            .collect();
+        assert_eq!(slots, [(0, 1), (1, 1), (0, 2), (1, 2)]);
         let nodes = state.tree().unwrap().network.zigbee.unwrap();
         assert_eq!(nodes.join.len(), 1);
         assert_eq!(nodes.on_off.len(), 1);

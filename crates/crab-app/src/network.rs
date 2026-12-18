@@ -30,6 +30,7 @@ pub struct ZigbeeTree {
     pub enabled: bool,
     pub join: Vec<crate::buses::BlockRow>,
     pub on_off: Vec<crate::buses::BlockRow>,
+    pub sensors: Vec<crate::buses::BlockRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -224,6 +225,25 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
                 enabled: p.zigbee_enabled(),
                 join: blocks("zigbee_join"),
                 on_off: blocks("zigbee_on_off"),
+                sensors: logic
+                    .blocks
+                    .iter()
+                    .filter(|b| b.kind == "zigbee_sensor_probe")
+                    .map(|b| {
+                        let (profile, slot) = crate::buses::sensor_profile_slot(b);
+                        let family = if profile == 0 {
+                            "Температура"
+                        } else {
+                            "Открытие"
+                        };
+                        crate::buses::BlockRow {
+                            id: b.id.clone(),
+                            caption: format!("{family} {slot} ({})", b.id),
+                            ty: String::new(),
+                            placed: placed(&b.id),
+                        }
+                    })
+                    .collect(),
             }
         }),
         pages,

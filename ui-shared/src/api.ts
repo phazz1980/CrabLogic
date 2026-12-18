@@ -226,6 +226,7 @@ export interface ZigbeeTree {
   enabled: boolean;
   join: BlockRow[];
   on_off: BlockRow[];
+  sensors?: BlockRow[];
 }
 
 export interface ServiceItem {

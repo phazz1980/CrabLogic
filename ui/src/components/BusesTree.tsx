@@ -221,6 +221,7 @@ export function ModbusFolder({ groups, actions, enabled, tcpAvailable = false }:
 function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusActions }) {
   const bus = useBus(actions);
   if (!zigbee) return null;
+  const sensors = zigbee.sensors ?? [];
   const toggle = async (on: boolean) => {
     try {
       await api.serviceEdit({ action: "toggle", kind: "zigbee", on });
@@ -243,6 +244,11 @@ function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusAc
           expandOnAdd onAdd={() => bus({ action: "add", kind: "zigbee_on_off" })}>
           {zigbee.on_off.map((row) => <BlockLine key={row.id} row={row} actions={actions} />)}
         </SubGroup>}
+        {zigbee.sensors && (zigbee.join.length > 0 || sensors.length > 0) && <SubGroup title="Датчики (эксперимент)" count={sensors.length}
+          defaultOpen={sensors.length > 0} addTitle={zigbee.join.length > 0 && sensors.length < 4 ? "Добавить датчик Zigbee" : undefined}
+          expandOnAdd onAdd={() => bus({ action: "add", kind: "zigbee_sensor_probe" })}>
+          {sensors.map((row) => <BlockLine key={row.id} row={row} actions={actions} />)}
+        </SubGroup>}
       </div>}
     </div>
   );
@@ -252,7 +258,7 @@ function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusAc
 export function RadioFolder({ groups, zigbee, actions }: { groups: RoleGroup[]; zigbee?: ZigbeeTree; actions: BusActions }) {
   const used = groups.some((g) => g.blocks.length > 0);
   return (
-    <SubGroup card title="Радио" defaultOpen={used}>
+    <SubGroup card title="Радио" defaultOpen={used || Boolean(zigbee?.enabled)}>
       <ZigbeeFolder zigbee={zigbee} actions={actions} />
       <SubGroup title="LoRa E220" defaultOpen={used}>
         <Roles groups={groups} actions={actions} />
