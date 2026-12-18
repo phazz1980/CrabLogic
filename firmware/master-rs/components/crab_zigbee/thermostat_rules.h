@@ -8,6 +8,10 @@ static inline bool therm_bounds_valid(int32_t lo, int32_t hi) { return lo >= 500
 static inline bool therm_setpoint_valid(int32_t t, int32_t lo, int32_t hi) {
     return therm_bounds_valid(lo, hi) && t >= lo && t <= hi;
 }
+// Skip duplicate local writes (including a schematic echo of the last peer request).
+static inline bool therm_local_needs_write(int32_t request, int32_t current, int32_t lo, int32_t hi) {
+    return request != current && therm_setpoint_valid(request, lo, hi);
+}
 static inline int16_t therm_measurement(int32_t t) { return t >= -4000 && t <= 12500 ? (int16_t)t : INT16_MIN; }
 // SDK 1.6.9 reports the absolute result after applying the delta. A heat-only
 // server accepts the heat result in Heat and Both, never a Cool-only request.

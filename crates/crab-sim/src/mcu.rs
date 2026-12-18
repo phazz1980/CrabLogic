@@ -219,6 +219,7 @@ pub struct StubIo {
     pub therm_measured: i32,
     pub therm_mode_request: Option<i32>,
     pub therm_setpoint_request: Option<i32>,
+    pub therm_local_setpoints: Vec<i32>,
     pub zigbee_sensors: [Option<i32>; 4],
     /// Milliseconds since the module started; advances with every step.
     pub now_ms: u32,
@@ -789,6 +790,10 @@ impl StubIo {
                         mode.unwrap_or(-1)
                     }
                     14 => i32::from(self.zigbee_joined && self.therm_heat_held),
+                    15 => {
+                        self.therm_local_setpoints.push(b);
+                        0
+                    }
                     13 => self
                         .therm_setpoint_request
                         .take()

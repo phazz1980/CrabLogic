@@ -4,6 +4,11 @@
 int main(void) {
     assert(therm_setpoint_valid(700, THERM_MIN, THERM_MAX) && therm_setpoint_valid(3000, THERM_MIN, THERM_MAX));
     assert(therm_setpoint_valid(2345, THERM_MIN, THERM_MAX));
+    assert(therm_local_needs_write(2400, 2150, THERM_MIN, THERM_MAX));
+    assert(!therm_local_needs_write(2400, 2400, THERM_MIN, THERM_MAX));
+    assert(!therm_local_needs_write(THERM_NONE, 2150, THERM_MIN, THERM_MAX));
+    assert(!therm_local_needs_write(6000, 2150, THERM_MIN, THERM_MAX));
+    assert(therm_local_needs_write(6000, 2150, THERM_MIN, 6000));
     assert(!therm_setpoint_valid(699, THERM_MIN, THERM_MAX) && !therm_setpoint_valid(3001, THERM_MIN, THERM_MAX));
     assert(!therm_setpoint_valid(-32768, THERM_MIN, THERM_MAX) && !therm_setpoint_valid(65535, THERM_MIN, THERM_MAX));
     assert(!therm_setpoint_valid(6000, THERM_MIN, THERM_MAX));

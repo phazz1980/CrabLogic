@@ -1,0 +1,30 @@
+[[var]]
+name = "local_target"
+type = "int32_t"
+init = 2150
+
+[[block]]
+id = "temperature"
+type = "float_to_int"
+[block.const]
+in = 2345.0
+
+[[block]]
+id = "network"
+type = "zigbee_join"
+device_profile = 2
+therm_held_mode = 1
+therm_share_setpoint = 1
+
+[[block]]
+id = "local_target_read"
+type = "var_get"
+var = "local_target"
+
+[[link]]
+from = "temperature.out"
+to = "network.therm_measured"
+
+[[link]]
+from = "local_target_read.out"
+to = "network.therm_local_setpoint"

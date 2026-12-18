@@ -122,3 +122,28 @@ type = "bool"
 label = "Режим нагрева"
 description = "Последний Heat/Off; при выходе из сети сбрасывается. Не фактическое состояние нагревателя."
 when = "device_profile == 2 and therm_held_mode == 1"
+
+[[param]]
+name = "therm_share_setpoint"
+label = "Передавать уставку со схемы"
+type = "int"
+default = 0
+min = 0
+max = 1
+when = "device_profile == 2"
+
+[[param.choice]]
+value = 0
+label = "Не передавать"
+
+[[param.choice]]
+value = 1
+label = "Добавить вход текущей уставки"
+
+[[input]]
+name = "therm_local_setpoint"
+type = "int"
+label = "Текущая уставка ×100"
+description = "Подключите сигнал или переменную. Новое значение в пределах настроенной уставки обновляет атрибут Zigbee."
+default = -1
+when = "device_profile == 2 and therm_share_setpoint == 1"

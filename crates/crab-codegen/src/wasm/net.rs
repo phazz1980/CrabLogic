@@ -195,6 +195,28 @@ impl Emitter<'_, '_> {
             }
             self.op(I::Drop);
             if device == 2 {
+                let local = "therm_local_setpoint";
+                let has_source = inst.inputs.get(local).is_some_and(|input| {
+                    matches!(
+                        &input.source,
+                        crate::program::Source::Signal { .. } | crate::program::Source::Var(_)
+                    )
+                });
+                if self.named_param(inst, "therm_share_setpoint")? == 1 && has_source {
+                    self.extras.insert("zbthermset1");
+                    let last = self.state_i();
+                    let current = self.tmp_i();
+                    self.input_as(inst, Self::in_pos(inst, local), Ty::I);
+                    self.op(I::LocalTee(current));
+                    self.op(I::GlobalGet(last));
+                    self.op(I::I32Ne);
+                    self.op(I::If(BlockType::Empty));
+                    self.op(I::LocalGet(current));
+                    self.op(I::GlobalSet(last));
+                    self.net_call(34, 15, A::L(current), A::C(0));
+                    self.op(I::Drop);
+                    self.op(I::End);
+                }
                 let value = self.tmp_i();
                 self.input_as(inst, Self::in_pos(inst, "therm_measured"), Ty::I);
                 self.op(I::LocalSet(value));

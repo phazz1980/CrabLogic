@@ -2709,3 +2709,52 @@ fn zigbee_thermostat_held_is_opt_in_and_requires_fresh_heat_after_leave() {
         .iter()
         .any(|port| port.ends_with("therm_mode_received")));
 }
+
+#[test]
+fn zigbee_thermostat_local_setpoint_is_opt_in_and_only_submitted_on_source_change() {
+    let dir = repo_path("examples/zigbee_c6_thermostat");
+    let config = std::fs::read_to_string(dir.join("project.toml")).unwrap();
+    let base = std::fs::read_to_string(dir.join("logic.toml")).unwrap();
+    let opt = base.replace(
+        "device_profile = 2",
+        "device_profile = 2\ntherm_share_setpoint = 1",
+    );
+    let wired = format!("{opt}\n[[block]]\nid = \"local\"\ntype = \"analog_in\"\npin = 1\n\n[[link]]\nfrom = \"local.out\"\nto = \"network.therm_local_setpoint\"\n");
+    let build = |logic: &str| {
+        let p = Project::from_sources("local-setpoint", &config, logic, "").unwrap();
+        Program::build(&p, &library())
+            .unwrap()
+            .wasm_module_with(1, true)
+            .unwrap()
+    };
+    let old = build(&base);
+    let unconnected = build(&opt);
+    assert!(!old.needs.iter().any(|c| c == "zbthermset1"));
+    assert!(!unconnected.needs.iter().any(|c| c == "zbthermset1"));
+    assert_eq!(old.wasm, unconnected.wasm);
+    let built = build(&wired);
+    assert!(built.needs.iter().any(|c| c == "zbthermset1"));
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut m = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    let request = built
+        .watched
+        .iter()
+        .position(|l| l == "network.therm_setpoint")
+        .unwrap();
+    for (input, remote, want_request, ops) in [
+        (2150, None, -1, 1),
+        (2150, None, -1, 1),
+        (2150, Some(2400), 2400, 1),
+        (2150, None, -1, 1),
+        (2400, None, -1, 2),
+        (2450, None, -1, 3),
+        (2450, None, -1, 3),
+    ] {
+        m.io_mut().adc_in.insert(1, input);
+        m.io_mut().therm_setpoint_request = remote;
+        m.step(20).unwrap();
+        assert_eq!(m.outputs()[request], Word::int(want_request));
+        assert_eq!(m.io().therm_local_setpoints.len(), ops);
+    }
+    assert_eq!(m.io().therm_local_setpoints, [2150, 2400, 2450]);
+}

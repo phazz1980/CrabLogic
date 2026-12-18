@@ -1,0 +1,9 @@
+[project]
+name = "Zigbee: термостат с локальной уставкой (эксперимент)"
+description = "Показывает запросы координатора. Никаких физических выходов."
+
+[board]
+fqbn = "esp32:esp32:esp32c6"
+
+[run]
+zigbee_enabled = true

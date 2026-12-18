@@ -76,6 +76,7 @@ impl Event {
             27 => format!("Thermostat SDK attribute status: attr=0x{detail:04x}, status={status}"),
             28 => format!("Thermostat Raise/Lower accepted: centi_c={detail}"),
             29 => format!("Thermostat Raise/Lower rejected: status={status}, mode={detail}"),
+            30 => format!("Thermostat local setpoint update: centi_c={detail}, status={status}"),
             _ => return None,
         })
     }

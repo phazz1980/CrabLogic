@@ -319,3 +319,8 @@ order = 5
 name = "Zigbee: термостат (C6, эксперимент)"
 category = "Радио"
 order = 6
+
+[zigbee_c6_thermostat_local]
+name = "Zigbee: термостат с локальной уставкой (C6, эксперимент)"
+category = "Радио"
+order = 7

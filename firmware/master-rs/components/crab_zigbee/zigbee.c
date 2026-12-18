@@ -62,6 +62,7 @@ static atomic_int therm_measured = ATOMIC_VAR_INIT(INT16_MIN);
 static atomic_bool therm_heat_held;
 static atomic_int therm_mode_request = ATOMIC_VAR_INIT(THERM_NONE);
 static atomic_int therm_setpoint_request = ATOMIC_VAR_INIT(THERM_NONE);
+static atomic_int therm_local_pending = ATOMIC_VAR_INIT(THERM_NONE);
 static bool therm_restore_mode, therm_restore_setpoint, therm_writing_local;
 static uint8_t therm_mode, therm_attr_mode;
 static uint8_t therm_sequence = ESP_ZB_ZCL_THERMOSTAT_CONTROL_SEQ_OF_OPERATION_HEATING_ONLY;
@@ -192,6 +193,8 @@ static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg)
             return ESP_ERR_INVALID_ARG;
         }
         therm_setpoint = (int16_t)value;
+        // A fresh peer request supersedes any older local value still in the mailbox.
+        atomic_store(&therm_local_pending, THERM_NONE);
         atomic_store(&therm_setpoint_request, value);
         crab_zigbee_note(28, ESP_OK, value);
         return ESP_OK;
@@ -241,6 +244,7 @@ static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg)
                 return ESP_ERR_INVALID_ARG;
             }
             therm_setpoint = value;
+            atomic_store(&therm_local_pending, THERM_NONE);
             atomic_store(&therm_setpoint_request, value);
             crab_zigbee_note(21, ESP_OK, value);
         }
@@ -311,6 +315,19 @@ static void tick(uint8_t unused) {
                 therm_restore_setpoint = esp_zb_zcl_set_attribute_val(ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
                     ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ESP_ZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID,
                     &therm_setpoint, false) != ESP_ZB_ZCL_STATUS_SUCCESS;
+            const int32_t local = atomic_exchange(&therm_local_pending, THERM_NONE);
+            if (therm_local_needs_write(local, therm_setpoint, therm_lo, therm_hi)) {
+                int16_t candidate = (int16_t)local;
+                const esp_zb_zcl_status_t status = esp_zb_zcl_set_attribute_val(ENDPOINT,
+                    ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
+                    ESP_ZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID, &candidate, false);
+                if (status == ESP_ZB_ZCL_STATUS_SUCCESS) {
+                    therm_setpoint = candidate;
+                    therm_restore_setpoint = false;
+                }
+                // This is an attribute update, not a manual Report Attributes or a peer request.
+                crab_zigbee_note(30, status, local);
+            }
             therm_writing_local = false;
         }
     } else crab_sensor_tick(atomic_load(&state) == JOINED, profile);
@@ -549,6 +566,16 @@ int32_t crab_zigbee_call(int32_t command, int32_t value, int32_t sensor_mask, in
         return crab_sensor_request((unsigned)(command - SENSOR_FIRST_COMMAND), value);
 #endif
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
+    if ((atomic_load(&sensor_mask_active) & THERM_PROFILE) && command == 15) {
+        const unsigned limits = atomic_load(&therm_bounds_active);
+        if (atomic_load(&sensor_change_requires_restart)) return ESP_ERR_INVALID_STATE;
+        if (!therm_setpoint_valid(value, limits & 0xffffu, limits >> 16u)) {
+            atomic_store(&therm_local_pending, THERM_NONE);
+            return ESP_ERR_INVALID_ARG;
+        }
+        atomic_store(&therm_local_pending, value);
+        return 0;
+    }
     if ((atomic_load(&sensor_mask_active) & THERM_PROFILE) && command == 14)
         return atomic_load(&state) == JOINED && atomic_load(&therm_heat_held);
     if ((atomic_load(&sensor_mask_active) & THERM_PROFILE) && command >= 11 && command <= 13) {
