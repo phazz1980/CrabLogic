@@ -61,7 +61,7 @@ pub fn is_screen_kind(kind: &str) -> bool {
 pub const RADIO_KINDS: [&str; 3] = ["lora_e220", "lora_point", "lora_centre"];
 
 /// Zigbee blocks are managed in the network tree on ESP32-C6.
-pub const ZIGBEE_KINDS: [&str; 2] = ["zigbee_join", "zigbee_on_off"];
+pub const ZIGBEE_KINDS: [&str; 3] = ["zigbee_join", "zigbee_on_off", "zigbee_sensor_probe"];
 
 /// UART blocks of exchange: added from the В«UARTВ» folder of the left panel (they wait in the tree
 /// until they are dragged onto a sheet) and stay in the tree when taken off a sheet.

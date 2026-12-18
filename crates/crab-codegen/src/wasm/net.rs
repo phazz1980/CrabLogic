@@ -74,14 +74,14 @@ impl Emitter<'_, '_> {
             "wifi" => self.wifi_block(inst)?,
             "ethernet" => self.ethernet_block(inst)?,
             "ntp" => self.ntp_block(inst)?,
-            "zigbee_join" | "zigbee_on_off" => {
+            "zigbee_join" | "zigbee_on_off" | "zigbee_sensor_probe" => {
                 if !self.program.project.zigbee_enabled() {
                     return Ok(true);
                 }
                 if !self.program.project.has_zigbee_controller() {
                     return Err(self.unsupported(inst, "Zigbee requires ESP32-C6"));
                 }
-                if inst.block.kind == "zigbee_on_off"
+                if inst.block.kind != "zigbee_join"
                     && !self
                         .program
                         .blocks
@@ -89,7 +89,7 @@ impl Emitter<'_, '_> {
                         .any(|b| b.block.kind == "zigbee_join")
                 {
                     return Err(
-                        self.unsupported(inst, "Zigbee On/Off requires the Zigbee network block")
+                        self.unsupported(inst, "Zigbee channels require the Zigbee network block")
                     );
                 }
                 self.zigbee_block(inst)?;
@@ -131,6 +131,23 @@ impl Emitter<'_, '_> {
                 self.net_call(34, command, A::C(0), A::C(0));
                 self.set_named(inst, name, Ty::I);
             }
+        } else if inst.block.kind == "zigbee_sensor_probe" {
+            self.extras.insert("zbsensorprobe1");
+            let profile = self.named_param(inst, "profile")?;
+            let slot = self.named_param(inst, "slot")?;
+            if !(0..=1).contains(&profile) || !(1..=2).contains(&slot) {
+                return Err(self.unsupported(inst, "Invalid Zigbee sensor profile or slot"));
+            }
+            let command = 7 + 2 * profile + slot - 1;
+            let value = self.tmp_i();
+            if profile == 0 {
+                self.input_as(inst, Self::in_pos(inst, "temp_centi"), Ty::I);
+            } else {
+                self.flag(inst, Self::in_pos(inst, "open"));
+            }
+            self.op(I::LocalSet(value));
+            self.net_call(34, command, A::L(value), A::C(0));
+            self.op(I::Drop);
         } else {
             let prev = self.state_i();
             self.rising_edge(inst, Self::in_pos(inst, "set"), prev);

@@ -1,0 +1,98 @@
+#include <stdio.h>
+#include <string.h>
+#include "../sensor_probe.h"
+
+static int stub, reports[4], statuses[4], measurements[4];
+static uint8_t state[4], id[4], cie_ep[4];
+static esp_zb_ieee_addr_t cie[4];
+static esp_zb_zcl_attr_t attr;
+static unsigned slot(uint8_t ep) { assert(ep >= 11 && ep <= 14); return ep - 11; }
+esp_zb_cluster_list_t *esp_zb_zcl_cluster_list_create(void) { return &stub; }
+esp_zb_attribute_list_t *esp_zb_basic_cluster_create(void *cfg) { assert(!cfg); return &stub; }
+esp_zb_attribute_list_t *esp_zb_identify_cluster_create(void *cfg) { assert(!cfg); return &stub; }
+esp_zb_attribute_list_t *esp_zb_temperature_meas_cluster_create(esp_zb_temperature_meas_cluster_cfg_t *cfg) {
+    assert(cfg->measured_value == INT16_MIN && cfg->min_value == -4000 && cfg->max_value == 12500);
+    return &stub;
+}
+esp_zb_attribute_list_t *esp_zb_ias_zone_cluster_create(esp_zb_ias_zone_cluster_cfg_t *cfg) {
+    assert(cfg->zone_type == 0x15 && !cfg->zone_state && cfg->zone_id == UINT8_MAX);
+    return &stub;
+}
+#define ADD(name) esp_err_t esp_zb_cluster_list_add_ ## name ## _cluster(esp_zb_cluster_list_t *c, esp_zb_attribute_list_t *a, uint8_t role) { \
+    assert(c && a && role == ESP_ZB_ZCL_CLUSTER_SERVER_ROLE); return ESP_OK; \
+}
+ADD(basic) ADD(identify) ADD(temperature_meas) ADD(ias_zone)
+esp_err_t esp_zb_ep_list_add_ep(esp_zb_ep_list_t *e, esp_zb_cluster_list_t *c, esp_zb_endpoint_config_t desc) {
+    assert(c && e->count < 5);
+    e->info[e->count++] = desc;
+    return ESP_OK;
+}
+esp_zb_zcl_attr_t *esp_zb_zcl_get_attribute(uint8_t ep, int cluster, int role, int key) {
+    const unsigned s = slot(ep);
+    assert(cluster == 0x0500 && role == 1 && s >= 2);
+    switch (key) {
+        case ESP_ZB_ZCL_ATTR_IAS_ZONE_ZONESTATE_ID: attr.data_p = &state[s]; break;
+        case ESP_ZB_ZCL_ATTR_IAS_ZONE_ZONEID_ID: attr.data_p = &id[s]; break;
+        case ESP_ZB_ZCL_ATTR_IAS_ZONE_IAS_CIE_ADDRESS_ID: attr.data_p = cie[s]; break;
+        case ESP_ZB_ZCL_ATTR_CUSTOM_CIE_EP: attr.data_p = &cie_ep[s]; break;
+        default: assert(false);
+    }
+    return &attr;
+}
+int esp_zb_zcl_set_attribute_val(uint8_t ep, int cluster, int role, int key, void *value, bool check) {
+    const unsigned s = slot(ep);
+    assert(role == 1 && !check);
+    if (cluster == 0x0402) {
+        assert(s < 2 && key == 0);
+        measurements[s] = *(int16_t *)value;
+    } else {
+        assert(s >= 2 && cluster == 0x0500 && key == 2);
+        statuses[s] = *(uint16_t *)value;
+    }
+    return 0;
+}
+esp_err_t esp_zb_zcl_report_attr_cmd_req(esp_zb_zcl_report_attr_cmd_t *cmd) {
+    const unsigned s = slot(cmd->zcl_basic_cmd.src_endpoint);
+    assert(s < 2 && cmd->clusterID == 0x0402 && cmd->attributeID == 0);
+    ++reports[s];
+    return ESP_OK;
+}
+uint8_t esp_zb_zcl_ias_zone_status_change_notif_cmd_req(esp_zb_zcl_ias_zone_status_change_notif_cmd_t *cmd) {
+    const unsigned s = slot(cmd->zcl_basic_cmd.src_endpoint);
+    assert(s >= 2 && cmd->zone_id == id[s] && cmd->zcl_basic_cmd.dst_endpoint == cie_ep[s]);
+    assert(!memcmp(cmd->zcl_basic_cmd.dst_addr_u.addr_long, cie[s], sizeof(cie[s])));
+    assert(cmd->zone_status == statuses[s]);
+    return (uint8_t)++reports[s];
+}
+
+int main(void) {
+    esp_zb_ep_list_t eps = { .count = 1, .info[0].endpoint = 10 };
+    assert(crab_sensor_add_endpoints(&eps) == ESP_OK && eps.count == 5);
+    assert(eps.info[0].endpoint == 10);
+    for (unsigned s = 0; s < 4; ++s) {
+        assert(eps.info[s+1].endpoint == 11+s && eps.info[s+1].app_profile_id == 0x0104);
+        assert(eps.info[s+1].app_device_id == (s < 2 ? 0x0302 : 0x0402));
+    }
+    assert(crab_sensor_request(4, 1) == -1);
+    crab_sensor_request(0, -401);
+    crab_sensor_request(1, 13000);
+    crab_sensor_request(2, 1);
+    crab_sensor_request(3, 0);
+    crab_sensor_tick(false);
+    assert(measurements[0] == -401 && measurements[1] == INT16_MIN);
+    assert(statuses[2] == 33 && statuses[3] == 32);
+    for (unsigned i = 0; i < 4; ++i) assert(reports[i] == 0);
+    crab_sensor_tick(true);
+    assert(reports[0] == 1 && reports[1] == 1 && reports[2] == 0 && reports[3] == 0);
+    state[2] = 1; id[2] = 3; cie[2][0] = 42; cie_ep[2] = 1;
+    crab_sensor_tick(true);
+    assert(reports[2] == 1 && reports[3] == 0);
+    state[3] = 1; id[3] = 9; cie[3][0] = 43; cie_ep[3] = 2;
+    crab_sensor_tick(true);
+    assert(reports[2] == 1 && reports[3] == 1);
+    crab_sensor_request(2, 0);
+    crab_sensor_tick(true);
+    assert(reports[2] == 2 && reports[3] == 1 && statuses[2] == 32 && statuses[3] == 32);
+    puts("Sensor probe: distinct HA endpoints, values, enrollment and status delivery passed");
+    return 0;
+}

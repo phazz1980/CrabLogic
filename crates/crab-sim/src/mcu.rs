@@ -209,6 +209,7 @@ pub struct StubIo {
     pub zigbee_error: i32,
     pub zigbee_joins: u32,
     pub zigbee_resets: u32,
+    pub zigbee_sensors: [Option<i32>; 4],
     /// Milliseconds since the module started; advances with every step.
     pub now_ms: u32,
 }
@@ -699,6 +700,17 @@ impl StubIo {
                         if b != 0 {
                             self.zigbee_resets += 1;
                         }
+                        0
+                    }
+                    7..=10 => {
+                        let slot = (a - 7) as usize;
+                        self.zigbee_sensors[slot] = Some(if slot >= 2 {
+                            i32::from(b != 0)
+                        } else if (-4000..=12500).contains(&b) {
+                            b
+                        } else {
+                            i32::from(i16::MIN)
+                        });
                         0
                     }
                     1 => i32::from(self.zigbee_joined),

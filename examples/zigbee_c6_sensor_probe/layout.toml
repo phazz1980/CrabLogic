@@ -1,0 +1,39 @@
+[block.network]
+x = 50.0
+y = 45.0
+
+[block.light]
+x = 320.0
+y = 45.0
+
+[block.source0]
+x = 50.0
+y = 180.0
+
+[block.sensor0]
+x = 320.0
+y = 180.0
+
+[block.source1]
+x = 50.0
+y = 305.0
+
+[block.sensor1]
+x = 320.0
+y = 305.0
+
+[block.source2]
+x = 50.0
+y = 430.0
+
+[block.sensor2]
+x = 320.0
+y = 430.0
+
+[block.source3]
+x = 50.0
+y = 555.0
+
+[block.sensor3]
+x = 320.0
+y = 555.0

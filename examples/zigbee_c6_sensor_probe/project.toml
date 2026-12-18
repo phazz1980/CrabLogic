@@ -1,0 +1,8 @@
+[project]
+name = "Zigbee sensor probe"
+
+[board]
+fqbn = "esp32:esp32:esp32c6"
+
+[run]
+zigbee_enabled = true

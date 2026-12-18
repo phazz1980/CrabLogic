@@ -50,6 +50,7 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
     let model = project.config.board.model.as_deref();
     let chip = Chip::of_board(&project.config.board);
     let has_zigbee_join = project.logic.blocks.iter().any(|b| b.kind == "zigbee_join");
+    let mut zigbee_slots = std::collections::BTreeMap::new();
     for block in &project.logic.blocks {
         if project.zigbee_enabled() && crate::project::ZIGBEE_KINDS.contains(&block.kind.as_str()) {
             if chip != Some(Chip::Esp32C6) {
@@ -58,12 +59,37 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
                     &block.id,
                     "Zigbee blocks require ESP32-C6".to_owned(),
                 );
-            } else if block.kind == "zigbee_on_off" && !has_zigbee_join {
+            } else if block.kind != "zigbee_join" && !has_zigbee_join {
                 report.block_error(
                     DiagKind::BoardBlock,
                     &block.id,
-                    "Add the Zigbee network block before using On/Off".to_owned(),
+                    "Add the Zigbee network block before using Zigbee channels".to_owned(),
                 );
+            } else if block.kind == "zigbee_sensor_probe" {
+                let get = |key, default| match block.params.get(key) {
+                    None => Some(default),
+                    Some(ParamValue::Int(n)) => Some(*n),
+                    _ => None,
+                };
+                match (get("profile", 0), get("slot", 1)) {
+                    (Some(profile @ 0..=1), Some(slot @ 1..=2)) => {
+                        if let Some(other) = zigbee_slots.insert((profile, slot), &block.id) {
+                            report.block_error(
+                                DiagKind::BoardBlock,
+                                &block.id,
+                                format!(
+                                    "Zigbee endpoint {} is already used by {other}",
+                                    10 + 2 * profile + slot
+                                ),
+                            );
+                        }
+                    }
+                    _ => report.block_error(
+                        DiagKind::BoardBlock,
+                        &block.id,
+                        "Sensor profile and slot must be fixed: profile 0..1, slot 1..2".to_owned(),
+                    ),
+                }
             }
         }
         let Some(owner) = lib

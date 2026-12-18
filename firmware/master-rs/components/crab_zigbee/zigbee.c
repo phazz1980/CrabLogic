@@ -9,6 +9,9 @@
 #include "esp_zigbee_endpoint.h"
 #include "ha/esp_zigbee_ha_standard.h"
 #include "join_window.h"
+#ifdef CRAB_ZIGBEE_SENSOR_PROBE
+#include "sensor_probe.h"
+#endif
 
 enum { ENDPOINT = 10, BOARD_TICK_MS = 100 };
 enum state { OFFLINE, STARTING, READY, JOINED, START_FAILED, RETRY_TASK, RESETTING };
@@ -176,6 +179,9 @@ static void tick(uint8_t unused) {
             atomic_store(&cluster_value, value);
         }
     }
+#ifdef CRAB_ZIGBEE_SENSOR_PROBE
+    crab_sensor_tick(atomic_load(&state) == JOINED);
+#endif
     esp_zb_scheduler_alarm(tick, 0, BOARD_TICK_MS);
 }
 
@@ -263,6 +269,9 @@ static void zigbee_task(void *unused) {
         if (!ep) err = ESP_ERR_NO_MEM;
         else {
             err = add_basic_identity(ep);
+#ifdef CRAB_ZIGBEE_SENSOR_PROBE
+            if (err == ESP_OK) err = crab_sensor_add_endpoints(ep);
+#endif
             if (err == ESP_OK) err = esp_zb_device_register(ep);
             if (err == ESP_OK) {
                 esp_zb_core_action_handler_register(on_action);
@@ -283,6 +292,10 @@ static void zigbee_task(void *unused) {
 
 /* net(34, command, value, 0, 0), C6 only. */
 int32_t crab_zigbee_call(int32_t command, int32_t value) {
+#ifdef CRAB_ZIGBEE_SENSOR_PROBE
+    if (command >= SENSOR_FIRST_COMMAND && command < SENSOR_FIRST_COMMAND + SENSOR_SLOTS)
+        return crab_sensor_request((unsigned)(command - SENSOR_FIRST_COMMAND), value);
+#endif
     if (command == 6) {
         if (value && atomic_load(&state) != START_FAILED) atomic_store(&reset_request, true);
         return 0;

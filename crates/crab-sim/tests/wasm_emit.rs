@@ -2389,3 +2389,52 @@ to = "zb_net.reset"
         assert_eq!(module.io().zigbee_resets, expected_resets);
     }
 }
+
+#[test]
+fn zigbee_sensor_probe_keeps_four_sensor_instances_independent() {
+    let lib = library();
+    let project = Project::load(repo_path("examples/zigbee_c6_sensor_probe")).unwrap();
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module(1)
+        .unwrap();
+    assert!(built.needs.iter().any(|name| name == "zbsensorprobe1"));
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
+    module.io_mut().adc_in.insert(0, 2345);
+    module.io_mut().adc_in.insert(1, 982);
+    module.io_mut().gpio_in.insert(3, 1);
+    module.io_mut().gpio_in.insert(4, 0);
+    module.step(20).unwrap();
+    assert_eq!(
+        module.io().zigbee_sensors,
+        [Some(2345), Some(982), Some(1), Some(0)]
+    );
+    module.io_mut().adc_in.insert(1, 1500);
+    module.io_mut().gpio_in.insert(4, 1);
+    module.step(20).unwrap();
+    assert_eq!(
+        module.io().zigbee_sensors,
+        [Some(2345), Some(1500), Some(1), Some(1)]
+    );
+}
+
+#[test]
+fn zigbee_sensor_probe_rejects_duplicate_endpoint() {
+    let lib = library();
+    let folder = repo_path("examples/zigbee_c6_sensor_probe");
+    let toml = std::fs::read_to_string(folder.join("project.toml")).unwrap();
+    let logic = std::fs::read_to_string(folder.join("logic.toml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let logic = logic.replace(
+        "id = \"sensor1\"\ntype = \"zigbee_sensor_probe\"\nprofile = 0\nslot = 2",
+        "id = \"sensor1\"\ntype = \"zigbee_sensor_probe\"\nprofile = 0\nslot = 1",
+    );
+    let project = Project::from_sources("duplicate", &toml, &logic, "").unwrap();
+    let report = crab_core::check::check_project(&project, &lib);
+    assert!(
+        format!("{report:?}").contains("Zigbee endpoint 11 is already used"),
+        "{report:?}"
+    );
+}

@@ -1,0 +1,42 @@
+[block]
+type = "zigbee_sensor_probe"
+name = "Zigbee: датчик (эксперимент)"
+symbol = "ZB Sensor"
+group = "Эксперимент Zigbee"
+description = "Тестовый датчик ESP32-C6. Нужен экспериментальный мастер; совместимость со Станцией Миди не проверена."
+
+[[input]]
+name = "temp_centi"
+type = "int"
+label = "Температура ×100"
+default = 0
+
+[[input]]
+name = "open"
+type = "bool"
+label = "Открыто"
+default = false
+
+[[param]]
+name = "profile"
+label = "Тип датчика"
+type = "int"
+default = 0
+min = 0
+max = 1
+
+[[param.choice]]
+value = 0
+label = "Температура"
+
+[[param.choice]]
+value = 1
+label = "Открытие двери/окна"
+
+[[param]]
+name = "slot"
+label = "Номер датчика этого типа"
+type = "int"
+default = 1
+min = 1
+max = 2

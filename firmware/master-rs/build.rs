@@ -25,6 +25,8 @@ fn main() {
         "cargo:rustc-check-cfg=cfg(chip, values(\"esp32\", \"esp32c3\", \"esp32c6\", \"esp32s3\"))"
     );
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-check-cfg=cfg(zigbee_sensor_probe)");
+    println!("cargo:rerun-if-env-changed=CRAB_ZIGBEE_SENSOR_PROBE");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("espidf") {
         return;
     }
@@ -35,6 +37,11 @@ fn main() {
         "xtensa-esp32-espidf" => println!("cargo:rustc-cfg=chip=\"esp32\""),
         "xtensa-esp32s3-espidf" => println!("cargo:rustc-cfg=chip=\"esp32s3\""),
         _ => panic!("unsupported target: {target}"),
+    }
+    if target == "riscv32imac-esp-espidf"
+        && env::var("CRAB_ZIGBEE_SENSOR_PROBE").as_deref() == Ok("1")
+    {
+        println!("cargo:rustc-cfg=zigbee_sensor_probe");
     }
     embuild::espidf::sysenv::output();
 

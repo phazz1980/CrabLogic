@@ -58,7 +58,8 @@ fn every_library_block_builds_a_module() {
                 && kind != "menu"
                 && !matches!(kind, "lora_e220" | "lora_point" | "lora_centre")
                 // A Modbus tag or device needs its master and owner: `modbus_tags_and_devices_build_modules`.
-                && !matches!(kind, "modbus_tag" | "modbus_device" | "zigbee_join" | "zigbee_on_off")
+                && !matches!(kind, "modbus_tag" | "modbus_device")
+                && !crab_core::project::ZIGBEE_KINDS.contains(&kind)
         })
         .collect();
     blocks.sort_by(|a, b| a.def.info.kind.cmp(&b.def.info.kind));

@@ -1,0 +1,67 @@
+[[block]]
+id = "network"
+type = "zigbee_join"
+
+[[block]]
+id = "light"
+type = "zigbee_on_off"
+
+[[block]]
+id = "source0"
+type = "analog_in"
+pin = 0
+
+[[block]]
+id = "sensor0"
+type = "zigbee_sensor_probe"
+profile = 0
+slot = 1
+
+[[link]]
+from = "source0.out"
+to = "sensor0.temp_centi"
+
+[[block]]
+id = "source1"
+type = "analog_in"
+pin = 1
+
+[[block]]
+id = "sensor1"
+type = "zigbee_sensor_probe"
+profile = 0
+slot = 2
+
+[[link]]
+from = "source1.out"
+to = "sensor1.temp_centi"
+
+[[block]]
+id = "source2"
+type = "digital_in"
+pin = 3
+
+[[block]]
+id = "sensor2"
+type = "zigbee_sensor_probe"
+profile = 1
+slot = 1
+
+[[link]]
+from = "source2.out"
+to = "sensor2.open"
+
+[[block]]
+id = "source3"
+type = "digital_in"
+pin = 4
+
+[[block]]
+id = "sensor3"
+type = "zigbee_sensor_probe"
+profile = 1
+slot = 2
+
+[[link]]
+from = "source3.out"
+to = "sensor3.open"
