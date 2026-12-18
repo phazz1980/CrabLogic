@@ -983,7 +983,7 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                     .iter()
                     .any(|b| matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe"))
             {
-                return Err("Сначала удали зависимый блок Zigbee «Вкл/выкл»".into());
+                return Err("Сначала удали зависимые блоки Zigbee: Вкл/Выкл и датчики".into());
             }
             if p.logic.block(id).is_none() {
                 return Err(format!("нет блока «{id}»"));
