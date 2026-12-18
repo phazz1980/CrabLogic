@@ -894,12 +894,13 @@ fn web_page_goes_through_the_master() {
     assert!(io.web_layout.contains("\"k\":\"textin\""));
     assert!(io.web_layout.contains("\"y\":1"));
     assert!(io.web_layout.contains("\"k\":\"chart\""));
+    assert!(io.web_layout.contains("\"k\":\"select\""));
     // An image of a widget (`tank_2`) is not a widget of its own. The shape and the image (layer -1)
     // go first, under the rest: the other widgets follow them.
     let kinds: Vec<u8> = io.web_items.iter().map(|i| i.kind).collect();
     assert_eq!(
         kinds,
-        [0, 0, 0, 0, 2, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1]
+        [0, 0, 0, 0, 2, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]
     );
     // The network form: defaults from the block, one widget of the table; the saved ssid is shown.
     assert_eq!(io.web_net.len(), 10);
