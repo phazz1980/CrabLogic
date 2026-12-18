@@ -65,6 +65,20 @@ pub fn reset_stats(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns the incremental board diagnostic records without opening another port.
+pub fn diagnostic_journal(app: &AppHandle, open: bool) -> Result<Vec<String>, String> {
+    let slot = app.state::<DebugSlot>();
+    let guard = slot
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match guard.as_ref() {
+        Some(running) => running.session.diagnostic_journal(open),
+        None if !open => Ok(Vec::new()),
+        None => Err("Подключите отладку платы".into()),
+    }
+}
+
 /// Sends typed bytes (line ending included) to the console of the running session.
 pub fn console_input(app: &AppHandle, bytes: Vec<u8>) -> Result<(), String> {
     let slot = app.state::<DebugSlot>();

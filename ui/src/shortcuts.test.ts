@@ -74,6 +74,12 @@ describe("matchAppShortcut", () => {
     ).toBe("undo");
   });
 
+  it("opens the hidden diagnostic window only with the journal shortcut", () => {
+    expect(matchAppShortcut(keyEvent({ key: "F9", code: "F9", shiftKey: true }))).toBe("journal");
+    expect(matchAppShortcut(keyEvent({ key: "F9", code: "F9" }))).toBeNull();
+    expect(matchAppShortcut(keyEvent({ key: "F9", code: "F9", shiftKey: true, altKey: true }))).toBeNull();
+  });
+
   it("ignores AltGr combinations", () => {
     expect(matchAppShortcut(keyEvent({ key: "z", code: "KeyZ", altKey: true }))).toBeNull();
   });

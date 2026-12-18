@@ -936,6 +936,11 @@ fn debug_reset_stats(app: AppHandle) -> Result<(), String> {
     debug::reset_stats(&app)
 }
 
+#[tauri::command]
+fn debug_journal(app: AppHandle, open: bool) -> Result<Vec<String>, String> {
+    debug::diagnostic_journal(&app, open)
+}
+
 /// Writes, forces or releases a row of the values window (`set`, `force`, `release`).
 #[tauri::command]
 fn debug_set_value(
@@ -1154,6 +1159,7 @@ pub fn run() {
             board_delete,
             monitor_start,
             debug_reset_stats,
+            debug_journal,
             debug_set_value,
             debug_params,
             debug_set_param,

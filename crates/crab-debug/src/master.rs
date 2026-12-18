@@ -2,7 +2,7 @@
 //! of every watched signal of each module with `out <module> <n>` and shows them like
 //! the binary session does. The board keeps running its modules; nothing is flashed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -35,6 +35,8 @@ pub struct Live {
     pub console: Vec<String>,
     /// Console lines received since the start, dropped ones included.
     pub console_total: u64,
+    journal_open: bool,
+    journal_lines: VecDeque<String>,
     /// Problems to show to the user (connection lost, wrong schema).
     pub status: String,
     pub frames: u64,
@@ -103,6 +105,7 @@ pub enum Command {
     ReleaseAll,
     /// Reset the cycle time maxima on the board.
     ResetStats,
+    Journal(bool),
     /// Bytes typed in the debug console (line ending included).
     TextIn(Vec<u8>),
     /// A new password for a locked firmware (after "needs password" or "wrong password").
@@ -240,6 +243,29 @@ impl MasterSession {
 
     pub fn send(&self, command: Command) {
         let _ = self.tx.send(command);
+    }
+
+    /// Refreshes capture and drains only rows received since the previous refresh.
+    pub fn diagnostic_journal(&self, open: bool) -> Result<Vec<String>, String> {
+        let mut live = self.live.lock().expect("live state");
+        if !open {
+            if std::mem::take(&mut live.journal_open) {
+                live.journal_lines.clear();
+                let _ = self.tx.send(Command::Journal(false));
+            }
+            return Ok(Vec::new());
+        }
+        if !live.connected || live.needs_password {
+            return Err("Подключите отладку платы".into());
+        }
+        if !live.modcaps.iter().any(|cap| cap == "journal1") {
+            return Err("Журнал требует обновлённой мастер-прошивки".into());
+        }
+        live.journal_open = true;
+        self.tx
+            .send(Command::Journal(true))
+            .map_err(|_| "Сеанс отладки завершён".to_owned())?;
+        Ok(live.journal_lines.drain(..).collect())
     }
 
     pub fn tune_epoch(&self) -> Result<u64, String> {
@@ -439,7 +465,13 @@ fn serve(
         }
         loop {
             match rx.try_recv() {
-                Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return Ok(true),
+                Ok(Command::Stop) | Err(TryRecvError::Disconnected) => {
+                    if live.lock().expect("live state").journal_open {
+                        // Try to stop capture immediately; the board's lease covers a lost link.
+                        let _ = port.write_all(b"journal off\n");
+                    }
+                    return Ok(true);
+                }
                 Ok(Command::Tune(req)) => {
                     if tuning.is_some() {
                         let _ = req
@@ -531,6 +563,16 @@ fn serve(
             }
             let text = String::from_utf8_lossy(&line).trim().to_owned();
             line.clear();
+            if let Some(row) = text.strip_prefix("journal> ") {
+                let mut l = live.lock().expect("live state");
+                if l.journal_open {
+                    if l.journal_lines.len() == CONSOLE {
+                        l.journal_lines.pop_front();
+                    }
+                    l.journal_lines.push_back(row.to_owned());
+                }
+                continue;
+            }
             if let Some((id, reply)) = parse_reply(&text) {
                 if tuning.as_ref().is_some_and(|p| p.id == id) {
                     if let Some(p) = tuning.take() {
@@ -1045,6 +1087,13 @@ fn send_command(
             b"rmax
 ",
         ),
+        Command::Journal(true) => {
+            if live.lock().expect("live state").journal_open {
+                port.write_all(b"journal on\n")?;
+            }
+            Ok(())
+        }
+        Command::Journal(false) => port.write_all(b"journal off\n"),
         // Console input for a `uart_read` block on USB: hex lines of at most `MAX_CHUNK` bytes.
         Command::TextIn(bytes) => {
             for chunk in bytes.chunks(TIN_CHUNK) {
@@ -1109,6 +1158,9 @@ fn set_status(live: &Arc<Mutex<Live>>, connected: bool, status: String) {
     l.status = status;
     if !connected {
         l.module_crcs.clear();
+        l.modcaps.clear();
+        l.journal_open = false;
+        l.journal_lines.clear();
         l.texts.fill(None);
         l.schema_matches = None;
         l.master_id = None;
@@ -1133,6 +1185,40 @@ mod tests {
     use crab_core::{PortRef, SignalType};
 
     use crate::table::{Entry, Source};
+
+    #[test]
+    fn diagnostic_journal_requires_capability_and_stops_when_closed() {
+        let (tx, rx) = mpsc::channel();
+        let session = MasterSession {
+            live: Arc::new(Mutex::new(Live {
+                connected: true,
+                ..Live::default()
+            })),
+            tx,
+            thread: None,
+        };
+
+        assert!(session.diagnostic_journal(true).is_err());
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        session.live.lock().unwrap().modcaps.push("journal1".into());
+        assert!(session.diagnostic_journal(true).unwrap().is_empty());
+        assert!(matches!(rx.try_recv(), Ok(Command::Journal(true))));
+        session
+            .live
+            .lock()
+            .unwrap()
+            .journal_lines
+            .push_back("10 [zigbee] on".into());
+        assert_eq!(
+            session.diagnostic_journal(true).unwrap(),
+            ["10 [zigbee] on"]
+        );
+        assert!(matches!(rx.try_recv(), Ok(Command::Journal(true))));
+        assert!(session.diagnostic_journal(false).unwrap().is_empty());
+        assert!(matches!(rx.try_recv(), Ok(Command::Journal(false))));
+        assert!(session.diagnostic_journal(false).unwrap().is_empty());
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
 
     fn entry(name: &str, ty: SignalType) -> Entry {
         Entry {

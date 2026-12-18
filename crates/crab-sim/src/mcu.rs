@@ -208,6 +208,7 @@ pub struct StubIo {
     pub zigbee_busy: bool,
     pub zigbee_error: i32,
     pub zigbee_joins: u32,
+    pub zigbee_resets: u32,
     /// Milliseconds since the module started; advances with every step.
     pub now_ms: u32,
 }
@@ -691,6 +692,12 @@ impl StubIo {
                     0 => {
                         if b != 0 {
                             self.zigbee_joins += 1;
+                        }
+                        0
+                    }
+                    6 => {
+                        if b != 0 {
+                            self.zigbee_resets += 1;
                         }
                         0
                     }

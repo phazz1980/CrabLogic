@@ -4,10 +4,12 @@
 //! debugger, a busy snapshot is published one step later.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crab_kernel::host::OutputEvent;
 use crab_master_rs::boot_guard;
 use crab_master_rs::cycle::Cycle;
+use crab_master_rs::journal_lease::active;
 use crab_master_rs::protocol::{format_debug_text, format_events, format_outputs};
 use esp_idf_svc::sys;
 
@@ -107,7 +109,76 @@ fn snap() -> Guard<'static, Snapshot> {
     SNAP.lock_wait()
 }
 
+static TRACE_REFRESH: AtomicU32 = AtomicU32::new(0);
+static TRACE: Spin<VecDeque<(u32, String)>> = Spin::new(VecDeque::new());
+static TRACE_LOST: AtomicU32 = AtomicU32::new(0);
+
+fn trace_now() -> u32 {
+    devices::uptime_ms() as u32 | 1
+}
+
+pub fn trace_active() -> bool {
+    let last = TRACE_REFRESH.load(Ordering::Acquire);
+    if last == 0 {
+        return false;
+    }
+    if active(trace_now(), last) {
+        return true;
+    }
+    let _ = TRACE_REFRESH.compare_exchange(last, 0, Ordering::AcqRel, Ordering::Relaxed);
+    false
+}
+
+pub fn trace(ms: u32, text: &str) {
+    if !trace_active() {
+        return;
+    }
+    let Some(mut queue) = TRACE.try_lock() else {
+        TRACE_LOST.fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    if !trace_active() {
+        return;
+    }
+    if queue.len() == JOURNAL_LINES {
+        queue.pop_front();
+        TRACE_LOST.fetch_add(1, Ordering::Relaxed);
+    }
+    // A text record cannot inject a line into the debug protocol or grow without bound.
+    let end = text.char_indices().nth(256).map_or(text.len(), |(i, _)| i);
+    queue.push_back((ms, text[..end].replace(['\r', '\n'], " ")));
+}
+
+pub fn answer_trace(on: bool) {
+    // Use a non-waiting lock: this command may also be executed by the scan.
+    let Some(mut queue) = TRACE.try_lock() else {
+        if !on {
+            TRACE_REFRESH.store(0, Ordering::Release);
+        }
+        return;
+    };
+    if !on || !trace_active() {
+        *queue = VecDeque::new();
+        TRACE_LOST.store(0, Ordering::Relaxed);
+    }
+    if !on {
+        TRACE_REFRESH.store(0, Ordering::Release);
+        return;
+    }
+    TRACE_REFRESH.store(trace_now(), Ordering::Release);
+    let entries = std::mem::take(&mut *queue);
+    let lost = TRACE_LOST.swap(0, Ordering::Relaxed);
+    drop(queue);
+    for (ms, text) in entries {
+        println!("journal> {ms} {text}");
+    }
+    if lost > 0 {
+        println!("journal> {} [journal] lost={lost}", trace_now());
+    }
+}
+
 pub fn log(ms: u32, line: String) {
+    trace(ms, &line);
     let mut j = JOURNAL.lock_scan();
     if j.len() == JOURNAL_LINES {
         j.pop_front();

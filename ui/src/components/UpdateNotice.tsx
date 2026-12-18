@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Button } from "@/components/ui/button";
+import { isSkippedUpdate, skipUpdate } from "@/components/updateSkip";
 
 /** Bytes of the archive downloaded so far; `total` is null when the server does not say. */
 interface DownloadProgress {
@@ -10,6 +11,7 @@ interface DownloadProgress {
 }
 
 const mb = (bytes: number) => (bytes / 1048576).toFixed(1);
+const compactButton = "h-7 px-2 text-xs";
 
 /** Fired by «Справка → Проверить обновления»: the check runs and always answers. */
 export const CHECK_UPDATE_EVENT = "crab-check-update";
@@ -49,7 +51,9 @@ export function UpdateNotice() {
     try {
       const info = await invoke<UpdateInfo>("check_update");
       if (info.newer) {
-        if (manual || postponed.current !== info.latest) setShown({ kind: "newer", info });
+        if (manual || (postponed.current !== info.latest && !isSkippedUpdate(info.latest))) {
+          setShown({ kind: "newer", info });
+        }
       }
       else setShown(manual ? { kind: "same", version: info.current } : null);
     } catch (e) {
@@ -122,10 +126,11 @@ export function UpdateNotice() {
               ))}
             </ul>
           )}
-          <div className="mt-3 flex flex-wrap justify-end gap-2">
+          <div className="mt-2 flex flex-wrap justify-end gap-1.5">
             <Button
               type="button"
               size="sm"
+              className={compactButton}
               variant="outline"
               onClick={() => {
                 postponed.current = shown.info.latest;
@@ -137,6 +142,20 @@ export function UpdateNotice() {
             <Button
               type="button"
               size="sm"
+              className={compactButton}
+              variant="outline"
+              onClick={() => {
+                postponed.current = shown.info.latest;
+                skipUpdate(shown.info.latest);
+                close();
+              }}
+            >
+              Больше не показывать
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className={compactButton}
               variant={shown.info.asset_url ? "outline" : "default"}
               onClick={() => {
                 void invoke("open_release_page", { tag: `v${shown.info.latest}` });
@@ -146,7 +165,7 @@ export function UpdateNotice() {
               Открыть страницу
             </Button>
             {shown.info.asset_url && (
-              <Button type="button" size="sm" onClick={() => void install(shown.info.asset_url!)}>
+              <Button type="button" size="sm" className={compactButton} onClick={() => void install(shown.info.asset_url!)}>
                 Скачать и установить
               </Button>
             )}
@@ -157,7 +176,7 @@ export function UpdateNotice() {
         <>
           <div className="font-medium">Установлена последняя версия ({shown.version})</div>
           <div className="mt-3 flex justify-end">
-            <Button type="button" size="sm" onClick={close}>
+            <Button type="button" size="sm" className={compactButton} onClick={close}>
               Закрыть
             </Button>
           </div>
@@ -168,7 +187,7 @@ export function UpdateNotice() {
           <div className="font-medium text-destructive">Не удалось проверить обновления</div>
           <div className="mt-1 text-xs">{shown.text}</div>
           <div className="mt-3 flex justify-end">
-            <Button type="button" size="sm" onClick={close}>
+            <Button type="button" size="sm" className={compactButton} onClick={close}>
               Закрыть
             </Button>
           </div>

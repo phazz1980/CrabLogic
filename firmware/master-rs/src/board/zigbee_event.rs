@@ -39,6 +39,8 @@ impl Event {
                 "Steering cancelled: status={status}, joined={}",
                 membership(detail)
             ),
+            5 => format!("OnOff callback: value={detail}"),
+            6 => format!("Set from logic: value={detail}, status={status}"),
             _ => return None,
         })
     }
@@ -55,6 +57,15 @@ mod tests {
             detail,
         }
         .text()
+    }
+
+    #[test]
+    fn on_off_capture_distinguishes_radio_callback_from_logic_write() {
+        assert_eq!(text(5, 0, 1).as_deref(), Some("OnOff callback: value=1"));
+        assert_eq!(
+            text(6, 0, 0).as_deref(),
+            Some("Set from logic: value=0, status=0")
+        );
     }
 
     #[test]

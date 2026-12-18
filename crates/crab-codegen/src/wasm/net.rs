@@ -106,6 +106,25 @@ impl Emitter<'_, '_> {
             let trigger = self.tmp_i();
             self.rising_edge(inst, Self::in_pos(inst, "join"), prev);
             self.op(I::LocalSet(trigger));
+            if let Some(reset) = inst.lib.def.inputs.iter().position(|p| p.name == "reset") {
+                let armed = self.state_i();
+                self.flag(inst, reset);
+                self.op(I::If(BlockType::Empty));
+                self.op(I::GlobalGet(armed));
+                self.op(I::If(BlockType::Empty));
+                self.net_call(34, 6, A::C(1), A::C(0));
+                self.op(I::Drop);
+                self.op(I::End);
+                self.op(I::I32Const(0));
+                self.op(I::GlobalSet(armed));
+                // A simultaneous Join edge is discarded, never deferred until after Reset.
+                self.op(I::I32Const(0));
+                self.op(I::LocalSet(trigger));
+                self.op(I::Else);
+                self.op(I::I32Const(1));
+                self.op(I::GlobalSet(armed));
+                self.op(I::End);
+            }
             self.net_call(34, 0, A::L(trigger), A::C(0));
             self.op(I::Drop);
             for (name, command) in [("joined", 1), ("busy", 2), ("error", 3)] {

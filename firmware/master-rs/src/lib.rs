@@ -14,6 +14,7 @@ pub mod bus_cfg;
 pub mod console_in;
 pub mod cycle;
 pub mod eth_cfg;
+pub mod journal_lease;
 pub mod modbus;
 pub mod netauth;
 pub mod pbkdf2;

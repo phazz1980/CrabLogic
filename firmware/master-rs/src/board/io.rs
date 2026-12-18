@@ -172,6 +172,7 @@ fn handle(event: Event, from_net: bool) {
             }
             Ok(Command::Events { name }) => return snapshot::answer_events(&name),
             Ok(Command::Log) => return snapshot::answer_log(),
+            Ok(Command::Journal(on)) => return snapshot::answer_trace(on),
             Ok(Command::CoreInfo) => return super::coredump::answer_info(),
             Ok(Command::CoreRead { offset }) => return super::coredump::answer_read(offset),
             Ok(Command::CoreErase) => return super::coredump::answer_erase(),

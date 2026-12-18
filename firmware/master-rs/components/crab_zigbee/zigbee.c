@@ -10,7 +10,7 @@
 #include "ha/esp_zigbee_ha_standard.h"
 
 enum { ENDPOINT = 10, BOARD_TICK_MS = 100 };
-enum state { OFFLINE, STARTING, READY, JOINING, JOINED, JOIN_FAILED, START_FAILED, RETRY_TASK };
+enum state { OFFLINE, STARTING, READY, JOINING, JOINED, JOIN_FAILED, START_FAILED, RETRY_TASK, RESETTING };
 /* ZCL character strings start with the payload length. This product identity is
  * stable across firmware versions so a coordinator may use it during discovery. */
 static char manufacturer[] = "\x09" "CrabLogic";
@@ -37,6 +37,7 @@ static atomic_int state = ATOMIC_VAR_INIT(OFFLINE);
 static atomic_int failure = ATOMIC_VAR_INIT(0);
 static atomic_bool stack_active = ATOMIC_VAR_INIT(false);
 static atomic_bool join_request = ATOMIC_VAR_INIT(false);
+static atomic_bool reset_request = ATOMIC_VAR_INIT(false);
 static atomic_int pending_value = ATOMIC_VAR_INIT(-1);
 static atomic_bool cluster_value = ATOMIC_VAR_INIT(false);
 
@@ -48,6 +49,11 @@ static void fail(enum state phase, esp_err_t reason) {
     atomic_store(&state, phase);
 }
 
+/* Only the window's active diagnostic lease enables verbose records. */
+extern void crab_zigbee_note(int32_t kind, int32_t status, int32_t detail);
+extern int32_t crab_zigbee_trace_active(void);
+static bool writing_local;
+
 static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg) {
     if (id != ESP_ZB_CORE_SET_ATTR_VALUE_CB_ID) return ESP_OK;
     const esp_zb_zcl_set_attr_value_message_t *m = msg;
@@ -56,7 +62,10 @@ static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg)
         m->attribute.id == ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID &&
         m->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_BOOL &&
         m->attribute.data.size >= 1 && m->attribute.data.value) {
-        atomic_store(&cluster_value, *(const uint8_t *)m->attribute.data.value != 0);
+        const bool value = *(const uint8_t *)m->attribute.data.value != 0;
+        atomic_store(&cluster_value, value);
+        if (!writing_local && crab_zigbee_trace_active())
+            crab_zigbee_note(5, 0, value);
     }
     return ESP_OK;
 }
@@ -65,6 +74,16 @@ static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg)
 static void tick(uint8_t unused) {
     (void) unused;
     const int st = atomic_load(&state);
+    if (st == RESETTING) return;
+    if ((st == READY || st == JOIN_FAILED || st == JOINING || st == JOINED) &&
+        atomic_load(&reset_request)) {
+        atomic_store(&state, RESETTING);
+        atomic_store(&join_request, false);
+        atomic_store(&pending_value, -1);
+        // Only the Zigbee SDK's storage is cleared, followed by its scheduled reboot.
+        esp_zb_factory_reset();
+        return;
+    }
     if ((st == READY || st == JOIN_FAILED || st == JOINED) && atomic_exchange(&join_request, false)) {
         if (st != JOINED) {
             atomic_store(&failure, 0);
@@ -76,9 +95,14 @@ static void tick(uint8_t unused) {
     const int pending = atomic_exchange(&pending_value, -1);
     if (pending >= 0 && atomic_load(&state) == JOINED) {
         bool value = pending != 0;
-        if (esp_zb_zcl_set_attribute_val(ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_ON_OFF,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID,
-            &value, false) == ESP_ZB_ZCL_STATUS_SUCCESS) {
+        writing_local = true;
+        const int result = esp_zb_zcl_set_attribute_val(
+            ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_ON_OFF, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
+            ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, &value, false);
+        writing_local = false;
+        if (crab_zigbee_trace_active())
+            crab_zigbee_note(6, result, value);
+        if (result == ESP_ZB_ZCL_STATUS_SUCCESS) {
             atomic_store(&cluster_value, value);
         }
     }
@@ -87,8 +111,6 @@ static void tick(uint8_t unused) {
 
 /* Diagnostic events are bounded, non-blocking and carry no PAN, MAC or key.
  * Keep numeric tags in sync with board/zigbee_event.rs. */
-extern void crab_zigbee_note(int32_t kind, int32_t status, int32_t detail);
-
 static void note_signal(esp_zb_app_signal_t *signal) {
     const esp_err_t status = signal->esp_err_status;
     switch (*signal->p_app_signal) {
@@ -115,6 +137,10 @@ static void note_signal(esp_zb_app_signal_t *signal) {
 }
 
 void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
+    if (atomic_load(&state) == RESETTING) {
+        note_signal(signal);
+        return;
+    }
     const esp_err_t result = signal->esp_err_status;
     switch (*signal->p_app_signal) {
         case ESP_ZB_ZDO_SIGNAL_SKIP_STARTUP: {
@@ -180,12 +206,17 @@ static void zigbee_task(void *unused) {
         err = ESP_FAIL;
     }
     atomic_store(&join_request, false);
+    atomic_store(&reset_request, false);
     fail(START_FAILED, err);
     vTaskDelete(NULL);
 }
 
 /* net(34, command, value, 0, 0), C6 only. */
 int32_t crab_zigbee_call(int32_t command, int32_t value) {
+    if (command == 6) {
+        if (value && atomic_load(&state) != START_FAILED) atomic_store(&reset_request, true);
+        return 0;
+    }
     if (command == 0) {
         int expected = atomic_load(&state);
         // Only xTaskCreate failure guarantees that no Zigbee SDK resources exist.
@@ -200,7 +231,8 @@ int32_t crab_zigbee_call(int32_t command, int32_t value) {
             }
         }
         const int st = atomic_load(&state);
-        if (value && st != START_FAILED && (st == STARTING || atomic_load(&stack_active))) {
+        if (value && !atomic_load(&reset_request) && st != START_FAILED &&
+            (st == STARTING || atomic_load(&stack_active))) {
             atomic_store(&join_request, true);
         } else if (st == START_FAILED) {
             atomic_store(&join_request, false);
@@ -210,7 +242,8 @@ int32_t crab_zigbee_call(int32_t command, int32_t value) {
     if (command == 1) return atomic_load(&state) == JOINED;
     if (command == 2) {
         const int st = atomic_load(&state);
-        return st == STARTING || st == JOINING || atomic_load(&join_request);
+        return st == STARTING || st == JOINING || st == RESETTING ||
+            (st != START_FAILED && atomic_load(&reset_request)) || atomic_load(&join_request);
     }
     if (command == 3) return atomic_load(&failure);
     if (command == 4) return atomic_load(&state) == JOINED && atomic_load(&cluster_value);

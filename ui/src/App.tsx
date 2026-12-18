@@ -10,6 +10,7 @@ import { AppBar } from "@/components/AppBar";
 import { createSidebarSections, SidebarSectionScope } from "@/components/collapseGroups";
 import { BoardEditorDialog } from "@/components/BoardEditorDialog";
 import { BottomPanel, type LogEntry } from "@/components/BottomPanel";
+import { DiagnosticJournal } from "@/components/DiagnosticJournal";
 import { DiagnosticsWindow } from "@/components/DiagnosticsWindow";
 import { DebugParamsDialog } from "@/components/DebugParamsDialog";
 import { DebugMuted, DebugReadPanel } from "@/components/DebugMuted";
@@ -336,6 +337,7 @@ export default function App() {
   const [debugConnecting, setDebugConnecting] = useState(false);
   const debugActionPending = useRef(false);
   /** The diagnostics window of the debug link: open flag and the latest figures of the board. */
+  const [journalOpen, setJournalOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
   const [debugDiag, setDebugDiag] = useState<DiagInfo | null>(null);
   /** The values window: open flag and the rows of the board. */
@@ -944,6 +946,13 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       const action = matchAppShortcut(e);
       if (!action) return;
+      if (action === "journal") {
+        if (!demoMode && api.isTauri()) {
+          e.preventDefault();
+          if (!e.repeat) setJournalOpen((open) => !open);
+        }
+        return;
+      }
       e.preventDefault();
       if (debugOnRef.current && action !== "pinLeft" && action !== "pinRight") return;
       switch (action) {
@@ -1150,6 +1159,7 @@ export default function App() {
         />
       )}
 
+      {journalOpen && <DiagnosticJournal editorMessages={logEntries} onClose={() => setJournalOpen(false)} />}
       {debugOn && diagOpen && (
         <DiagnosticsWindow diag={debugDiag} onClose={() => setDiagOpen(false)} onError={showError} />
       )}

@@ -2339,3 +2339,53 @@ fn counter_modes_match_the_simulation() {
         90,
     );
 }
+
+#[test]
+fn zigbee_reset_requires_low_and_wins_over_join() {
+    let lib = library();
+    let board = "[project]\nname = \"zigbee\"\n\n[board]\nfqbn = \"esp32:esp32:esp32c6\"\n";
+    let logic = r#"
+[[block]]
+id = "zb_net"
+type = "zigbee_join"
+[[block]]
+id = "join_input"
+type = "digital_in"
+pin = 3
+[[block]]
+id = "reset_input"
+type = "digital_in"
+pin = 4
+[[link]]
+from = "join_input.out"
+to = "zb_net.join"
+[[link]]
+from = "reset_input.out"
+to = "zb_net.reset"
+"#;
+    let project = Project::from_sources("zigbee", board, logic, "").unwrap();
+    let prepared = crab_codegen::prepare(&project, &lib);
+    let built = Program::build(&prepared, &lib)
+        .unwrap()
+        .wasm_module(1)
+        .unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
+    for (join, reset, expected_joins, expected_resets) in [
+        (1, 1, 0, 0),
+        (1, 1, 0, 0),
+        (0, 0, 0, 0),
+        (1, 1, 0, 1),
+        (1, 1, 0, 1),
+        (1, 0, 0, 1),
+        (0, 0, 0, 1),
+        (1, 0, 1, 1),
+        (0, 1, 1, 2),
+    ] {
+        module.io_mut().gpio_in.insert(3, join);
+        module.io_mut().gpio_in.insert(4, reset);
+        module.step(20).unwrap();
+        assert_eq!(module.io().zigbee_joins, expected_joins);
+        assert_eq!(module.io().zigbee_resets, expected_resets);
+    }
+}

@@ -9,7 +9,8 @@ export type AppShortcut =
   | "pinLeft"
   | "pinRight"
   | "undo"
-  | "redo";
+  | "redo"
+  | "journal";
 
 const NON_TEXT_INPUT_TYPES = new Set([
   "checkbox",
@@ -73,6 +74,7 @@ export function matchAppShortcut(e: ShortcutEventLike): AppShortcut | null {
   const is = (expectedCode: string, expectedKey: string) =>
     code ? code === expectedCode : key === expectedKey;
 
+  if (e.key === "F9" && e.shiftKey) return "journal";
   if (is("KeyS", "s") && e.shiftKey) return "saveAs";
   if (is("KeyS", "s")) return "save";
   if (is("KeyN", "n")) return "new";

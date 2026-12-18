@@ -12,6 +12,13 @@ type = "bool"
 label = "Join"
 default = false
 
+[[input]]
+name = "reset"
+type = "bool"
+label = "Reset Zigbee"
+default = false
+description = "После низкого уровня фронт стирает только сохранённую привязку Zigbee и перезапускает плату."
+
 [[output]]
 name = "joined"
 type = "bool"

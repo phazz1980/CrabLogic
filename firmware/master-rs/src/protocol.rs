@@ -59,6 +59,8 @@ pub enum Command {
     ResetMax,
     /// The journal of module errors.
     Log,
+    /// Refresh the diagnostic capture lease or stop it.
+    Journal(bool),
     /// Sets input `index` of a module to the raw 32-bit `word`.
     SetInput {
         name: String,
@@ -459,6 +461,11 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
         "info" => Command::Info,
         "rmax" => Command::ResetMax,
         "log" => Command::Log,
+        "journal" => match one(&mut args)? {
+            "on" => Command::Journal(true),
+            "off" => Command::Journal(false),
+            _ => return Err(ParseError::UnknownCommand),
+        },
         "tick" => Command::Tick {
             name: name(one(&mut args)?)?,
             count: number(&mut args)?,
@@ -1063,6 +1070,10 @@ mod tests {
         assert_eq!(parse_command("info"), Ok(Command::Info));
         assert_eq!(parse_command("rmax"), Ok(Command::ResetMax));
         assert_eq!(parse_command("log"), Ok(Command::Log));
+        assert_eq!(parse_command("journal on"), Ok(Command::Journal(true)));
+        assert_eq!(parse_command("journal off"), Ok(Command::Journal(false)));
+        assert!(parse_command("journal on extra").is_err());
+        assert!(parse_command("journal invalid").is_err());
         assert_eq!(
             parse_command("tick sheet_1 3 20"),
             Ok(Command::Tick {
