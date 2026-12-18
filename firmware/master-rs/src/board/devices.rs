@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 #[cfg(chip = "esp32c6")]
 extern "C" {
     fn crab_zigbee_call(command: i32, value: i32) -> i32;
+    fn crab_zigbee_close_pairing();
 }
 
 #[cfg(chip = "esp32c6")]
@@ -219,6 +220,15 @@ impl Hal for BoardHal {
 #[derive(Debug, Default)]
 pub struct BoardDevices {
     bus: Bus,
+    #[cfg(chip = "esp32c6")]
+    owns_zigbee_window: bool,
+}
+
+#[cfg(chip = "esp32c6")]
+impl Drop for BoardDevices {
+    fn drop(&mut self) {
+        self.stop_zigbee_pairing();
+    }
 }
 
 impl Devices for BoardDevices {
@@ -246,10 +256,20 @@ impl Devices for BoardDevices {
     }
     fn fault(&mut self) {
         self.bus.release_outputs();
+        #[cfg(chip = "esp32c6")]
+        self.stop_zigbee_pairing();
     }
 }
 
 impl BoardDevices {
+    #[cfg(chip = "esp32c6")]
+    fn stop_zigbee_pairing(&mut self) {
+        if std::mem::take(&mut self.owns_zigbee_window) {
+            // SAFETY: the shim only closes the window under its lock; it does not call the SDK.
+            unsafe { crab_zigbee_close_pairing() };
+        }
+    }
+
     /// The calls of [`Devices::call`] that are not on its fast path.
     #[inline(never)]
     fn call_rest(&mut self, import: usize, args: &[Val], mem: Mem<'_>) -> Option<Val> {
@@ -332,6 +352,9 @@ impl BoardDevices {
                 } else if op == 34 {
                     #[cfg(chip = "esp32c6")]
                     {
+                        if a(1) == 0 {
+                            self.owns_zigbee_window = true;
+                        }
                         zigbee_call(a(1), a(2))
                     }
                     #[cfg(not(chip = "esp32c6"))]

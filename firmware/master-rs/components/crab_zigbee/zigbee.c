@@ -8,9 +8,10 @@
 #include "esp_zigbee_core.h"
 #include "esp_zigbee_endpoint.h"
 #include "ha/esp_zigbee_ha_standard.h"
+#include "join_window.h"
 
 enum { ENDPOINT = 10, BOARD_TICK_MS = 100 };
-enum state { OFFLINE, STARTING, READY, JOINING, JOINED, JOIN_FAILED, START_FAILED, RETRY_TASK, RESETTING };
+enum state { OFFLINE, STARTING, READY, JOINED, START_FAILED, RETRY_TASK, RESETTING };
 /* ZCL character strings start with the payload length. This product identity is
  * stable across firmware versions so a coordinator may use it during discovery. */
 static char manufacturer[] = "\x09" "CrabLogic";
@@ -35,18 +36,94 @@ static esp_err_t add_basic_identity(esp_zb_ep_list_t *ep) {
 
 static atomic_int state = ATOMIC_VAR_INIT(OFFLINE);
 static atomic_int failure = ATOMIC_VAR_INIT(0);
-static atomic_bool stack_active = ATOMIC_VAR_INIT(false);
-static atomic_bool join_request = ATOMIC_VAR_INIT(false);
+static atomic_bool pairing_busy = ATOMIC_VAR_INIT(false);
 static atomic_bool reset_request = ATOMIC_VAR_INIT(false);
+/* Share the small state machine only. Never hold this lock while calling the SDK. */
+static portMUX_TYPE pairing_lock = portMUX_INITIALIZER_UNLOCKED;
+static struct join_window pairing;
+_Static_assert(sizeof(TickType_t) >= sizeof(uint32_t), "pairing needs a 32-bit tick clock");
 static atomic_int pending_value = ATOMIC_VAR_INIT(-1);
 static atomic_bool cluster_value = ATOMIC_VAR_INIT(false);
 
 static atomic_uint retry_tick;
 static atomic_uint attempts;
 
+static void pairing_publish(void) {
+    atomic_store(&pairing_busy, join_window_busy(&pairing));
+}
+
+static void pairing_expire(uint32_t now) {
+    if (join_window_expire(&pairing, now, pdMS_TO_TICKS(JOIN_WINDOW_MS))) {
+        atomic_store(&failure, ESP_ERR_TIMEOUT);
+    }
+}
+
 static void fail(enum state phase, esp_err_t reason) {
+    portENTER_CRITICAL(&pairing_lock);
+    pairing = (struct join_window){0};
     atomic_store(&failure, reason ? reason : ESP_FAIL);
     atomic_store(&state, phase);
+    pairing_publish();
+    portEXIT_CRITICAL(&pairing_lock);
+}
+
+static void joined(void) {
+    portENTER_CRITICAL(&pairing_lock);
+    join_window_joined(&pairing);
+    atomic_store(&failure, 0);
+    atomic_store(&state, JOINED);
+    pairing_publish();
+    portEXIT_CRITICAL(&pairing_lock);
+}
+
+static void steering_failed(void) {
+    portENTER_CRITICAL(&pairing_lock);
+    const uint32_t now = xTaskGetTickCount();
+    pairing_expire(now);
+    join_window_failed(&pairing, now);
+    pairing_publish();
+    portEXIT_CRITICAL(&pairing_lock);
+}
+
+static void steering_cancelled(bool stopped) {
+    portENTER_CRITICAL(&pairing_lock);
+    join_window_cancelled(&pairing, stopped);
+    pairing_publish();
+    portEXIT_CRITICAL(&pairing_lock);
+}
+
+/* When the Join module faults or is unloaded, stop its pairing window.
+ * The stack remains up and a network association, if any, is not cleared. */
+void crab_zigbee_close_pairing(void) {
+    portENTER_CRITICAL(&pairing_lock);
+    join_window_close(&pairing);
+    pairing_publish();
+    portEXIT_CRITICAL(&pairing_lock);
+}
+
+static void pairing_tick(void) {
+    if (!atomic_load(&pairing_busy)) return;
+    if (atomic_load(&state) == READY && esp_zb_bdb_dev_joined()) {
+        joined();
+        return;
+    }
+
+    portENTER_CRITICAL(&pairing_lock);
+    const uint32_t now = xTaskGetTickCount();
+    pairing_expire(now);
+    const enum join_action action = join_window_next(
+        &pairing, now, pdMS_TO_TICKS(JOIN_RETRY_MS), atomic_load(&state) == READY);
+    pairing_publish();
+    portEXIT_CRITICAL(&pairing_lock);
+
+    if (action == JOIN_START_STEERING) {
+        if (esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_NETWORK_STEERING) != ESP_OK) {
+            steering_failed();
+        }
+    } else if (action == JOIN_CANCEL_STEERING) {
+        // ESP_OK means the request was queued. Keep busy until the SDK confirms a terminal result.
+        if (esp_zb_bdb_cancel_steering() != ESP_OK) steering_cancelled(false);
+    }
 }
 
 /* Only the window's active diagnostic lease enables verbose records. */
@@ -75,23 +152,16 @@ static void tick(uint8_t unused) {
     (void) unused;
     const int st = atomic_load(&state);
     if (st == RESETTING) return;
-    if ((st == READY || st == JOIN_FAILED || st == JOINING || st == JOINED) &&
+    if ((st == READY || st == JOINED) &&
         atomic_load(&reset_request)) {
         atomic_store(&state, RESETTING);
-        atomic_store(&join_request, false);
+        crab_zigbee_close_pairing();
         atomic_store(&pending_value, -1);
         // Only the Zigbee SDK's storage is cleared, followed by its scheduled reboot.
         esp_zb_factory_reset();
         return;
     }
-    if ((st == READY || st == JOIN_FAILED || st == JOINED) && atomic_exchange(&join_request, false)) {
-        if (st != JOINED) {
-            atomic_store(&failure, 0);
-            atomic_store(&state, JOINING);
-            const esp_err_t result = esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_NETWORK_STEERING);
-            if (result != ESP_OK) fail(JOIN_FAILED, result);
-        }
-    }
+    pairing_tick();
     const int pending = atomic_exchange(&pending_value, -1);
     if (pending >= 0 && atomic_load(&state) == JOINED) {
         bool value = pending != 0;
@@ -151,17 +221,20 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
         case ESP_ZB_BDB_SIGNAL_DEVICE_FIRST_START:
         case ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT:
             if (result != ESP_OK) fail(START_FAILED, result);
-            else atomic_store(&state, esp_zb_bdb_is_factory_new() ? READY : JOINED);
+            else if (!esp_zb_bdb_is_factory_new()) joined();
+            else atomic_store(&state, READY);
             break;
         case ESP_ZB_BDB_SIGNAL_STEERING:
-            if (result != ESP_OK) fail(JOIN_FAILED, result);
-            else {
-                atomic_store(&failure, 0);
-                atomic_store(&state, JOINED);
-            }
+            if (result == ESP_OK || esp_zb_bdb_dev_joined()) joined();
+            else steering_failed();
+            break;
+        case ESP_ZB_BDB_SIGNAL_STEERING_CANCELLED:
+            if (esp_zb_bdb_dev_joined()) joined();
+            steering_cancelled(result == ESP_OK || result == ESP_ERR_INVALID_STATE);
             break;
         case ESP_ZB_ZDO_SIGNAL_LEAVE:
             if (result == ESP_OK) {
+                crab_zigbee_close_pairing();
                 atomic_store(&cluster_value, false);
                 atomic_store(&state, READY);
             }
@@ -199,13 +272,10 @@ static void zigbee_task(void *unused) {
         }
     }
     if (err == ESP_OK) {
-        atomic_store(&stack_active, true);
         esp_zb_scheduler_alarm(tick, 0, BOARD_TICK_MS);
         esp_zb_stack_main_loop();
-        atomic_store(&stack_active, false);
         err = ESP_FAIL;
     }
-    atomic_store(&join_request, false);
     atomic_store(&reset_request, false);
     fail(START_FAILED, err);
     vTaskDelete(NULL);
@@ -230,20 +300,25 @@ int32_t crab_zigbee_call(int32_t command, int32_t value) {
                 fail(atomic_fetch_add(&attempts, 1) < 2 ? RETRY_TASK : START_FAILED, ESP_ERR_NO_MEM);
             }
         }
-        const int st = atomic_load(&state);
-        if (value && !atomic_load(&reset_request) && st != START_FAILED &&
-            (st == STARTING || atomic_load(&stack_active))) {
-            atomic_store(&join_request, true);
-        } else if (st == START_FAILED) {
-            atomic_store(&join_request, false);
+        if (value) {
+            portENTER_CRITICAL(&pairing_lock);
+            const uint32_t now = xTaskGetTickCount();
+            const int st = atomic_load(&state);
+            if (!atomic_load(&reset_request) && (st == STARTING || st == READY) &&
+                join_window_begin(&pairing, now)) {
+                atomic_store(&failure, 0);
+                pairing_publish();
+            }
+            portEXIT_CRITICAL(&pairing_lock);
         }
         return 0;
     }
     if (command == 1) return atomic_load(&state) == JOINED;
     if (command == 2) {
         const int st = atomic_load(&state);
-        return st == STARTING || st == JOINING || st == RESETTING ||
-            (st != START_FAILED && atomic_load(&reset_request)) || atomic_load(&join_request);
+        return st == STARTING || st == RESETTING ||
+            (st != START_FAILED && atomic_load(&reset_request)) ||
+            (st == READY && atomic_load(&pairing_busy));
     }
     if (command == 3) return atomic_load(&failure);
     if (command == 4) return atomic_load(&state) == JOINED && atomic_load(&cluster_value);
