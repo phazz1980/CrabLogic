@@ -66,6 +66,7 @@ pub fn error_anchor(kind: DiagKind) -> &'static str {
         DiagKind::NetworkOff => crate::i18n::tr("сеть-выключена"),
         DiagKind::NtpNet => crate::i18n::tr("часы-без-своей-сети"),
         DiagKind::NetworkKey => crate::i18n::tr("ключ-сети"),
+        DiagKind::SparkplugMetricName => crate::i18n::tr("повтор-имени-метрики-sparkplug"),
         DiagKind::Panel => crate::i18n::tr("щит"),
         DiagKind::Geometry => crate::i18n::tr("тесно-на-листе"),
         DiagKind::OrderAmbiguous => crate::i18n::tr("порядок-задан-только-порядком-строк"),

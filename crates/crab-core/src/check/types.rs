@@ -84,6 +84,8 @@ pub enum DiagKind {
     OrderAmbiguous,
     /// A Wi-Fi or Ethernet block with no project password, or an open network without one.
     NetworkKey,
+    /// Two publishing blocks declare the same name on one Sparkplug node.
+    SparkplugMetricName,
 }
 
 impl DiagKind {
@@ -138,6 +140,7 @@ impl DiagKind {
         DiagKind::Geometry,
         DiagKind::OrderAmbiguous,
         DiagKind::NetworkKey,
+        DiagKind::SparkplugMetricName,
     ];
 
     /// Stable machine-readable id, kebab-case.
@@ -193,6 +196,7 @@ impl DiagKind {
             DiagKind::Geometry => "geometry",
             DiagKind::OrderAmbiguous => "order-ambiguous",
             DiagKind::NetworkKey => "network-key",
+            DiagKind::SparkplugMetricName => "sparkplug-metric-name",
         }
     }
 }

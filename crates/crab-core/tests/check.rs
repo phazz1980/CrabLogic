@@ -1309,3 +1309,71 @@ fn an_input_fed_by_a_left_out_widget_says_why() {
     project.add_block(&lib, "wifi", pos).unwrap();
     assert_eq!(said(&project), None);
 }
+
+#[test]
+fn sparkplug_duplicate_metric_names_report_both_sheets() {
+    let mut project = Project::load(repo_path("examples/sparkplug")).unwrap();
+    // Two default names are a duplicate too, even when omitted from the project.
+    for block in &mut project.logic.blocks {
+        if block.kind == "sparkplug_metric" {
+            block.params.remove("name");
+        }
+    }
+    project.layout.blocks.get_mut("m_hot").unwrap().sheet = 2;
+    project.layout.sheets = toml::from_str::<crab_core::Layout>(
+        "[[sheet]]\nnumber = 1\nname = 'Котельная'\n\
+         [[sheet]]\nnumber = 2\nname = 'Склад'\n",
+    )
+    .unwrap()
+    .sheets;
+    let lib = library();
+    let report = crab_core::check_project(&project, &lib);
+    let errors: Vec<_> = report
+        .errors()
+        .filter(|d| d.kind == DiagKind::SparkplugMetricName)
+        .collect();
+    assert_eq!(errors.len(), 1, "{:#?}", report.diagnostics);
+    assert_eq!(errors[0].block.as_deref(), Some("m_hot"));
+    for expected in [
+        "«metric»",
+        "«m_temp»",
+        "лист 1 «Котельная»",
+        "«m_hot»",
+        "лист 2 «Склад»",
+    ] {
+        assert!(errors[0].message.contains(expected), "{:#?}", errors[0]);
+    }
+
+    // A disabled sheet never participates in either the project check or code generation.
+    project.layout.sheets[1].disabled = true;
+    assert!(!crab_core::check_project(&project, &lib)
+        .errors()
+        .any(|d| d.kind == DiagKind::SparkplugMetricName));
+}
+
+#[test]
+fn sparkplug_metric_names_are_case_and_space_sensitive() {
+    let report = check_src(
+        r#"
+        [[block]]
+        id = "a"
+        type = "sparkplug_metric"
+        name = "Температура"
+        [block.const]
+        value = 1
+        [[block]]
+        id = "b"
+        type = "sparkplug_metric"
+        name = "температура"
+        [block.const]
+        value = 2
+        [[block]]
+        id = "c"
+        type = "sparkplug_metric"
+        name = "Температура "
+        [block.const]
+        value = 3
+    "#,
+    );
+    assert!(!report.has_errors(), "{:#?}", report.diagnostics);
+}

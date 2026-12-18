@@ -25,6 +25,7 @@ mod modbus;
 mod network;
 mod panel;
 mod retain;
+mod sparkplug;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -46,6 +47,7 @@ pub use self::types::*;
 pub fn check(logic: &Logic, lib: &Library, layout: Option<&Layout>) -> Report {
     let mut report = Report::default();
     let defs = check_blocks(logic, lib, &mut report);
+    sparkplug::check_metric_names(logic, &defs, layout, &mut report);
     let mut edges = check_links(logic, &defs, &mut report);
     edges.extend(check_vars(logic, &defs, &mut report));
     edges.extend(check_tags(logic, &defs, &mut report));
