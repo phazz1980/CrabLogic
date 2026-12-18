@@ -125,14 +125,33 @@ impl Emitter<'_, '_> {
                 self.op(I::GlobalSet(armed));
                 self.op(I::End);
             }
-            self.net_call(34, 0, A::L(trigger), A::C(0));
+            // The network block can be in another module. Pass the project-wide inventory
+            // atomically with startup so legacy modules never change their descriptor.
+            let mut sensor_mask = 0;
+            for block in self
+                .program
+                .blocks
+                .iter()
+                .filter(|b| b.block.kind == "zigbee_sensor_probe")
+            {
+                let profile = self.named_param(block, "profile")?;
+                let slot = self.named_param(block, "slot")?;
+                if !(0..=1).contains(&profile) || !(1..=2).contains(&slot) {
+                    return Err(self.unsupported(block, "Invalid Zigbee sensor profile or slot"));
+                }
+                sensor_mask |= 1 << (2 * profile + slot - 1);
+            }
+            if sensor_mask != 0 {
+                self.extras.insert("zbsensorcfg1");
+            }
+            self.net_call(34, 0, A::L(trigger), A::C(sensor_mask));
             self.op(I::Drop);
             for (name, command) in [("joined", 1), ("busy", 2), ("error", 3)] {
                 self.net_call(34, command, A::C(0), A::C(0));
                 self.set_named(inst, name, Ty::I);
             }
         } else if inst.block.kind == "zigbee_sensor_probe" {
-            self.extras.insert("zbsensorprobe1");
+            self.extras.insert("zbsensorcfg1");
             let profile = self.named_param(inst, "profile")?;
             let slot = self.named_param(inst, "slot")?;
             if !(0..=1).contains(&profile) || !(1..=2).contains(&slot) {

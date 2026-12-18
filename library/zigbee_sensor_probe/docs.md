@@ -1,6 +1,6 @@
 # Zigbee sensor probe (experimental)
 
-Requires ESP32-C6 and master capability **zbsensorprobe1**. This capability identifies the experimental firmware, not validated compatibility with any hub. The stock On/Off service is still endpoint 10.
+Requires ESP32-C6 and master capability **zbsensorcfg1**. This capability identifies the experimental firmware, not validated compatibility with any hub. The stock On/Off service is still endpoint 10.
 
 | Sensor type | Slot 1 | Slot 2 | Active input |
 | --- | --- | --- | --- |

@@ -53,8 +53,9 @@ static esp_err_t add_one(esp_zb_ep_list_t *list, unsigned slot) {
     });
 }
 
-esp_err_t crab_sensor_add_endpoints(esp_zb_ep_list_t *list) {
+esp_err_t crab_sensor_add_endpoints(esp_zb_ep_list_t *list, unsigned mask) {
     for (unsigned slot = 0; slot < SENSOR_SLOTS; ++slot) {
+        if (!(mask & (1u << slot))) continue;
         esp_err_t err = add_one(list, slot);
         if (err != ESP_OK) return err;
     }
@@ -98,8 +99,9 @@ static bool notify_contact(unsigned slot, uint16_t status, bool changed) {
 }
 
 // Called only by the Zigbee task, once per firmware tick (~100 ms).
-void crab_sensor_tick(bool joined) {
+void crab_sensor_tick(bool joined, unsigned mask) {
     for (unsigned slot = 0; slot < SENSOR_SLOTS; ++slot) {
+        if (!(mask & (1u << slot))) continue;
         if (!joined || !was_joined) presented[slot] = false;
         const int32_t pending = atomic_load_explicit(&desired[slot], memory_order_relaxed);
         if (pending == SENSOR_UNSET) continue;

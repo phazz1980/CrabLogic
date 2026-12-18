@@ -2,7 +2,7 @@
 #define CRAB_ZIGBEE_SENSOR_SLOTS_H
 #include <stdbool.h>
 #include <stdint.h>
-enum { SENSOR_SLOTS = 4, SENSOR_FIRST_EP = 11, SENSOR_FIRST_COMMAND = 7 };
+enum { SENSOR_SLOTS = 4, SENSOR_FIRST_EP = 11, SENSOR_FIRST_COMMAND = 7, SENSOR_ALL = (1 << SENSOR_SLOTS) - 1 };
 enum { SENSOR_UNSET = INT32_MIN, SENSOR_TEMP_UNKNOWN = INT16_MIN };
 static inline uint8_t sensor_endpoint(unsigned slot) { return SENSOR_FIRST_EP + slot; }
 static inline bool sensor_is_contact(unsigned slot) { return slot >= 2; }

@@ -67,7 +67,11 @@ uint8_t esp_zb_zcl_ias_zone_status_change_notif_cmd_req(esp_zb_zcl_ias_zone_stat
 
 int main(void) {
     esp_zb_ep_list_t eps = { .count = 1, .info[0].endpoint = 10 };
-    assert(crab_sensor_add_endpoints(&eps) == ESP_OK && eps.count == 5);
+    assert(crab_sensor_add_endpoints(&eps, 0) == ESP_OK && eps.count == 1);
+    esp_zb_ep_list_t subset = eps;
+    assert(crab_sensor_add_endpoints(&subset, 0b0101) == ESP_OK && subset.count == 3);
+    assert(subset.info[0].endpoint == 10 && subset.info[1].endpoint == 11 && subset.info[2].endpoint == 13);
+    assert(crab_sensor_add_endpoints(&eps, SENSOR_ALL) == ESP_OK && eps.count == 5);
     assert(eps.info[0].endpoint == 10);
     for (unsigned s = 0; s < 4; ++s) {
         assert(eps.info[s+1].endpoint == 11+s && eps.info[s+1].app_profile_id == 0x0104);
@@ -78,20 +82,20 @@ int main(void) {
     crab_sensor_request(1, 13000);
     crab_sensor_request(2, 1);
     crab_sensor_request(3, 0);
-    crab_sensor_tick(false);
+    crab_sensor_tick(false, SENSOR_ALL);
     assert(measurements[0] == -401 && measurements[1] == INT16_MIN);
     assert(statuses[2] == 33 && statuses[3] == 32);
     for (unsigned i = 0; i < 4; ++i) assert(reports[i] == 0);
-    crab_sensor_tick(true);
+    crab_sensor_tick(true, SENSOR_ALL);
     assert(reports[0] == 1 && reports[1] == 1 && reports[2] == 0 && reports[3] == 0);
     state[2] = 1; id[2] = 3; cie[2][0] = 42; cie_ep[2] = 1;
-    crab_sensor_tick(true);
+    crab_sensor_tick(true, SENSOR_ALL);
     assert(reports[2] == 1 && reports[3] == 0);
     state[3] = 1; id[3] = 9; cie[3][0] = 43; cie_ep[3] = 2;
-    crab_sensor_tick(true);
+    crab_sensor_tick(true, SENSOR_ALL);
     assert(reports[2] == 1 && reports[3] == 1);
     crab_sensor_request(2, 0);
-    crab_sensor_tick(true);
+    crab_sensor_tick(true, SENSOR_ALL);
     assert(reports[2] == 2 && reports[3] == 1 && statuses[2] == 32 && statuses[3] == 32);
     puts("Sensor probe: distinct HA endpoints, values, enrollment and status delivery passed");
     return 0;

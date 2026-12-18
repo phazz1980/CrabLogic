@@ -213,6 +213,7 @@ pub struct StubIo {
     pub zigbee_error: i32,
     pub zigbee_joins: u32,
     pub zigbee_resets: u32,
+    pub zigbee_sensor_mask: i32,
     pub zigbee_sensors: [Option<i32>; 4],
     /// Milliseconds since the module started; advances with every step.
     pub now_ms: u32,
@@ -751,6 +752,7 @@ impl StubIo {
             34 => {
                 return match a {
                     0 => {
+                        self.zigbee_sensor_mask = len;
                         if b != 0 {
                             self.zigbee_joins += 1;
                         }

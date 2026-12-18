@@ -12,12 +12,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(chip = "esp32c6")]
 extern "C" {
-    fn crab_zigbee_call(command: i32, value: i32) -> i32;
+    fn crab_zigbee_call(command: i32, value: i32, sensor_mask: i32) -> i32;
     fn crab_zigbee_close_pairing();
 }
 
 #[cfg(chip = "esp32c6")]
-fn zigbee_call(command: i32, value: i32) -> i32 {
+fn zigbee_call(command: i32, value: i32, sensor_mask: i32) -> i32 {
     static HAS_PARTITIONS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let ready = *HAS_PARTITIONS.get_or_init(|| {
         [c"zb_storage", c"zb_fct"].into_iter().all(|name| {
@@ -40,7 +40,7 @@ fn zigbee_call(command: i32, value: i32) -> i32 {
         };
     }
     // SAFETY: the shim accepts integers and communicates with the Zigbee task by atomics.
-    unsafe { crab_zigbee_call(command, value) }
+    unsafe { crab_zigbee_call(command, value, sensor_mask) }
 }
 
 /// Pins a module may drive on the C3: 11–17 are the SPI flash, 18–19 the USB console.
@@ -361,7 +361,7 @@ impl BoardDevices {
                         if a(1) == 0 {
                             self.owns_zigbee_window = true;
                         }
-                        zigbee_call(a(1), a(2))
+                        zigbee_call(a(1), a(2), a(3))
                     }
                     #[cfg(not(chip = "esp32c6"))]
                     {

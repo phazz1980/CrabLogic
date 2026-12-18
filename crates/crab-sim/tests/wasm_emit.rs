@@ -2405,7 +2405,7 @@ fn zigbee_sensor_probe_keeps_four_sensor_instances_independent() {
         .unwrap()
         .wasm_module(1)
         .unwrap();
-    assert!(built.needs.iter().any(|name| name == "zbsensorprobe1"));
+    assert!(built.needs.iter().any(|name| name == "zbsensorcfg1"));
     let manifest = Manifest::parse(&built.manifest).unwrap();
     let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
     module.io_mut().adc_in.insert(0, 2345);
@@ -2417,6 +2417,7 @@ fn zigbee_sensor_probe_keeps_four_sensor_instances_independent() {
         module.io().zigbee_sensors,
         [Some(2345), Some(982), Some(1), Some(0)]
     );
+    assert_eq!(module.io().zigbee_sensor_mask, 15);
     module.io_mut().adc_in.insert(1, 1500);
     module.io_mut().gpio_in.insert(4, 1);
     module.step(20).unwrap();
@@ -2499,4 +2500,23 @@ fn sparkplug_ncmd_output_is_invalid_until_receive_and_pulses_once() {
     module.step(10).unwrap();
     assert_eq!(at(&module, "mode.received"), Word::int(1));
     assert_eq!(at(&module, "len.out"), Word::int(0));
+}
+
+#[test]
+fn zigbee_sensor_inventory_preserves_legacy_and_only_declares_configured_endpoints() {
+    let lib = library();
+    let folder = repo_path("examples/zigbee_c6_sensor_probe");
+    let config = std::fs::read_to_string(folder.join("project.toml")).unwrap();
+    for (logic, mask) in [
+        ("[[block]]\nid = \"network\"\ntype = \"zigbee_join\"\n", 0),
+        ("[[block]]\nid = \"network\"\ntype = \"zigbee_join\"\n[[block]]\nid = \"contact\"\ntype = \"zigbee_sensor_probe\"\nprofile = 1\nslot = 2\n", 8),
+    ] {
+        let project = Project::from_sources("sensor-inventory", &config, logic, "").unwrap();
+        let built = Program::build(&project, &lib).unwrap().wasm_module(1).unwrap();
+        assert_eq!(built.needs.iter().any(|cap| cap == "zbsensorcfg1"), mask != 0);
+        let manifest = Manifest::parse(&built.manifest).unwrap();
+        let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
+        module.step(20).unwrap();
+        assert_eq!(module.io().zigbee_sensor_mask, mask);
+    }
 }

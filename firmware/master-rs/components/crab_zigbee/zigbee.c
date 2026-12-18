@@ -50,6 +50,11 @@ static atomic_bool cluster_value = ATOMIC_VAR_INIT(false);
 
 static atomic_uint retry_tick;
 static atomic_uint attempts;
+static atomic_uint sensor_mask_active;
+static atomic_bool sensor_change_requires_restart;
+/* Numeric startup stages are consumed by board/zigbee_event.rs. */
+enum startup_stage { ST_PLATFORM = 1, ST_LIGHT, ST_IDENTITY, ST_SENSORS,
+                     ST_REGISTER, ST_CHANNEL, ST_START, ST_LOOP, ST_BDB_REQUEST, ST_TASK };
 
 static void pairing_publish(void) {
     atomic_store(&pairing_busy, join_window_busy(&pairing));
@@ -180,7 +185,7 @@ static void tick(uint8_t unused) {
         }
     }
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
-    crab_sensor_tick(atomic_load(&state) == JOINED);
+    crab_sensor_tick(atomic_load(&state) == JOINED, atomic_load(&sensor_mask_active));
 #endif
     esp_zb_scheduler_alarm(tick, 0, BOARD_TICK_MS);
 }
@@ -193,6 +198,8 @@ static void note_signal(esp_zb_app_signal_t *signal) {
         case ESP_ZB_BDB_SIGNAL_DEVICE_FIRST_START:
         case ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT:
             crab_zigbee_note(1, status, status == ESP_OK ? !esp_zb_bdb_is_factory_new() : -1);
+            crab_zigbee_note(9, status, *signal->p_app_signal == ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT);
+
             break;
         case ESP_ZB_BDB_SIGNAL_STEERING:
             crab_zigbee_note(2, status, esp_zb_bdb_dev_joined());
@@ -221,7 +228,10 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
     switch (*signal->p_app_signal) {
         case ESP_ZB_ZDO_SIGNAL_SKIP_STARTUP: {
             const esp_err_t err = esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_INITIALIZATION);
-            if (err != ESP_OK) fail(START_FAILED, err);
+            if (err != ESP_OK) {
+                crab_zigbee_note(7, err, ST_BDB_REQUEST);
+                fail(START_FAILED, err);
+            }
             break;
         }
         case ESP_ZB_BDB_SIGNAL_DEVICE_FIRST_START:
@@ -257,6 +267,9 @@ static void zigbee_task(void *unused) {
         .radio_config = { .radio_mode = ZB_RADIO_MODE_NATIVE },
         .host_config = { .host_connection_mode = ZB_HOST_CONNECTION_MODE_NONE },
     };
+    const unsigned sensor_mask = atomic_load(&sensor_mask_active);
+    crab_zigbee_note(8, ESP_OK, sensor_mask);
+    enum startup_stage stage = ST_PLATFORM;
     esp_err_t err = esp_zb_platform_config(&platform);
     if (err == ESP_OK) {
         const esp_zb_cfg_t config = {
@@ -264,34 +277,48 @@ static void zigbee_task(void *unused) {
             .nwk_cfg.zed_cfg = { .ed_timeout = ESP_ZB_ED_AGING_TIMEOUT_64MIN, .keep_alive = 3000 },
         };
         esp_zb_init(&config);
+        stage = ST_LIGHT;
         esp_zb_on_off_light_cfg_t light = ESP_ZB_DEFAULT_ON_OFF_LIGHT_CONFIG();
         esp_zb_ep_list_t *ep = esp_zb_on_off_light_ep_create(ENDPOINT, &light);
         if (!ep) err = ESP_ERR_NO_MEM;
         else {
+            stage = ST_IDENTITY;
             err = add_basic_identity(ep);
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
-            if (err == ESP_OK) err = crab_sensor_add_endpoints(ep);
+            if (err == ESP_OK && sensor_mask) {
+                stage = ST_SENSORS;
+                err = crab_sensor_add_endpoints(ep, sensor_mask);
+            }
 #endif
-            if (err == ESP_OK) err = esp_zb_device_register(ep);
             if (err == ESP_OK) {
+                stage = ST_REGISTER;
+                err = esp_zb_device_register(ep);
+            }
+            if (err == ESP_OK) {
+                stage = ST_CHANNEL;
                 esp_zb_core_action_handler_register(on_action);
                 err = esp_zb_set_primary_network_channel_set(ESP_ZB_TRANSCEIVER_ALL_CHANNELS_MASK);
             }
-            if (err == ESP_OK) err = esp_zb_start(false);
+            if (err == ESP_OK) {
+                stage = ST_START;
+                err = esp_zb_start(false);
+            }
         }
     }
     if (err == ESP_OK) {
         esp_zb_scheduler_alarm(tick, 0, BOARD_TICK_MS);
+        stage = ST_LOOP;
         esp_zb_stack_main_loop();
         err = ESP_FAIL;
     }
     atomic_store(&reset_request, false);
+    crab_zigbee_note(7, err, stage);
     fail(START_FAILED, err);
     vTaskDelete(NULL);
 }
 
-/* net(34, command, value, 0, 0), C6 only. */
-int32_t crab_zigbee_call(int32_t command, int32_t value) {
+/* net(34, command, value, sensor_mask, 0), C6 only. */
+int32_t crab_zigbee_call(int32_t command, int32_t value, int32_t sensor_mask) {
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
     if (command >= SENSOR_FIRST_COMMAND && command < SENSOR_FIRST_COMMAND + SENSOR_SLOTS)
         return crab_sensor_request((unsigned)(command - SENSOR_FIRST_COMMAND), value);
@@ -301,6 +328,11 @@ int32_t crab_zigbee_call(int32_t command, int32_t value) {
         return 0;
     }
     if (command == 0) {
+#ifdef CRAB_ZIGBEE_SENSOR_PROBE
+        if (sensor_mask < 0 || sensor_mask > SENSOR_ALL) return ESP_ERR_INVALID_ARG;
+#else
+        if (sensor_mask != 0) return ESP_ERR_NOT_SUPPORTED;
+#endif
         int expected = atomic_load(&state);
         // Only xTaskCreate failure guarantees that no Zigbee SDK resources exist.
         // A partial SDK startup requires a reboot. Never start a second stack.
@@ -308,10 +340,20 @@ int32_t crab_zigbee_call(int32_t command, int32_t value) {
              (TickType_t)(xTaskGetTickCount() - atomic_load(&retry_tick)) >= pdMS_TO_TICKS(5000))) &&
             atomic_compare_exchange_strong(&state, &expected, STARTING)) {
             atomic_store(&failure, 0);
+            atomic_store(&sensor_mask_active, (unsigned)sensor_mask);
+            atomic_store(&sensor_change_requires_restart, false);
             if (xTaskCreate(zigbee_task, "crab-zigbee", 6144, NULL, 4, NULL) != pdPASS) {
+                crab_zigbee_note(7, ESP_ERR_NO_MEM, ST_TASK);
                 atomic_store(&retry_tick, xTaskGetTickCount());
                 fail(atomic_fetch_add(&attempts, 1) < 2 ? RETRY_TASK : START_FAILED, ESP_ERR_NO_MEM);
             }
+        }
+        const bool changed = (unsigned)sensor_mask != atomic_load(&sensor_mask_active);
+        const int phase = atomic_load(&state);
+        if (phase != OFFLINE && phase != RETRY_TASK && phase != START_FAILED) {
+            if (atomic_exchange(&sensor_change_requires_restart, changed) != changed && changed)
+                crab_zigbee_note(10, ESP_ERR_INVALID_STATE, sensor_mask);
+            if (changed) return ESP_ERR_INVALID_STATE;
         }
         if (value) {
             portENTER_CRITICAL(&pairing_lock);
@@ -333,7 +375,10 @@ int32_t crab_zigbee_call(int32_t command, int32_t value) {
             (st != START_FAILED && atomic_load(&reset_request)) ||
             (st == READY && atomic_load(&pairing_busy));
     }
-    if (command == 3) return atomic_load(&failure);
+    if (command == 3) {
+        const int previous = atomic_load(&failure);
+        return previous != 0 ? previous : atomic_load(&sensor_change_requires_restart) ? ESP_ERR_INVALID_STATE : 0;
+    }
     if (command == 4) return atomic_load(&state) == JOINED && atomic_load(&cluster_value);
     if (command == 5 && atomic_load(&state) == JOINED) atomic_store(&pending_value, value != 0);
     return 0;

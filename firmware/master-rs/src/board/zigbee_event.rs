@@ -41,6 +41,29 @@ impl Event {
             ),
             5 => format!("OnOff callback: value={detail}"),
             6 => format!("Set from logic: value={detail}, status={status}"),
+            7 => {
+                let phase = match detail {
+                    1 => "platform",
+                    2 => "on-off-descriptor",
+                    3 => "basic-identity",
+                    4 => "sensor-descriptors",
+                    5 => "register-endpoints",
+                    6 => "radio-channels",
+                    7 => "start-sdk",
+                    8 => "sdk-loop-returned",
+                    9 => "request-bdb-init",
+                    10 => "create-task",
+                    _ => "unknown",
+                };
+                format!("Startup setup: phase={phase}, status={status}")
+            }
+            8 => format!("Startup endpoints: OnOff=10, sensor_mask=0x{detail:x}"),
+            9 => format!("Startup BDB: phase={}, status={status}", match detail {
+                0 => "first-start",
+                1 => "reboot",
+                _ => "unknown",
+            }),
+            10 => format!("Sensor layout change requires controller restart: requested_mask=0x{detail:x}, status={status}"),
             _ => return None,
         })
     }
