@@ -59,6 +59,7 @@ static atomic_uint attempts;
 static atomic_uint sensor_mask_active;
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
 static atomic_int therm_measured = ATOMIC_VAR_INIT(INT16_MIN);
+static atomic_bool therm_heat_held;
 static atomic_int therm_mode_request = ATOMIC_VAR_INIT(THERM_NONE);
 static atomic_int therm_setpoint_request = ATOMIC_VAR_INIT(THERM_NONE);
 static bool therm_restore_mode, therm_restore_setpoint, therm_writing_local;
@@ -93,6 +94,9 @@ static void fail(enum state phase, esp_err_t reason) {
     portENTER_CRITICAL(&pairing_lock);
     pairing = (struct join_window){0};
     atomic_store(&failure, reason ? reason : ESP_FAIL);
+#ifdef CRAB_ZIGBEE_SENSOR_PROBE
+    atomic_store(&therm_heat_held, false);
+#endif
     atomic_store(&state, phase);
     pairing_publish();
     portEXIT_CRITICAL(&pairing_lock);
@@ -102,6 +106,12 @@ static void joined(void) {
     portENTER_CRITICAL(&pairing_lock);
     join_window_joined(&pairing);
     atomic_store(&failure, 0);
+#ifdef CRAB_ZIGBEE_SENSOR_PROBE
+    if (atomic_load(&state) != JOINED) {
+        atomic_store(&therm_heat_held, false);
+        atomic_store(&therm_mode_request, THERM_NONE);
+    }
+#endif
     atomic_store(&state, JOINED);
     pairing_publish();
     portEXIT_CRITICAL(&pairing_lock);
@@ -213,6 +223,7 @@ static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg)
                 return ESP_ERR_INVALID_ARG;
             }
             therm_mode = *(const uint8_t *)m->attribute.data.value;
+            atomic_store(&therm_heat_held, therm_mode == ESP_ZB_ZCL_THERMOSTAT_SYSTEM_MODE_HEAT && esp_zb_bdb_dev_joined());
             atomic_store(&therm_mode_request, therm_mode);
             crab_zigbee_note(22, ESP_OK, therm_mode);
         } else if (m->attribute.id == ESP_ZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID) {
@@ -281,6 +292,7 @@ static void tick(uint8_t unused) {
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
     const unsigned profile = atomic_load(&sensor_mask_active);
     if (profile & THERM_PROFILE) {
+        if (!esp_zb_bdb_dev_joined()) atomic_store(&therm_heat_held, false);
         if (atomic_load(&state) != JOINED) {
             atomic_store(&therm_mode_request, THERM_NONE);
             atomic_store(&therm_setpoint_request, THERM_NONE);
@@ -404,6 +416,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal) {
                 atomic_store(&cluster_value, false);
                 atomic_store(&state, READY);
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
+                atomic_store(&therm_heat_held, false);
                 atomic_store(&therm_mode_request, THERM_NONE);
                 atomic_store(&therm_setpoint_request, THERM_NONE);
 #endif
@@ -536,6 +549,8 @@ int32_t crab_zigbee_call(int32_t command, int32_t value, int32_t sensor_mask, in
         return crab_sensor_request((unsigned)(command - SENSOR_FIRST_COMMAND), value);
 #endif
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
+    if ((atomic_load(&sensor_mask_active) & THERM_PROFILE) && command == 14)
+        return atomic_load(&state) == JOINED && atomic_load(&therm_heat_held);
     if ((atomic_load(&sensor_mask_active) & THERM_PROFILE) && command >= 11 && command <= 13) {
         if (command == 11) {
             atomic_store(&therm_measured, therm_measurement(value));

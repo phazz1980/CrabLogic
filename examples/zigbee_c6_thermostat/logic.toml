@@ -8,6 +8,7 @@ in = 2345.0
 id = "network"
 type = "zigbee_join"
 device_profile = 2
+therm_held_mode = 1
 
 [[link]]
 from = "temperature.out"

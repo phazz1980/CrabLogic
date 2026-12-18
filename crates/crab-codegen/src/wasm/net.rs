@@ -216,6 +216,11 @@ impl Emitter<'_, '_> {
                 }
                 self.net_call(34, 13, A::C(0), A::C(0));
                 self.set_named(inst, "therm_setpoint", Ty::I);
+                if self.named_param(inst, "therm_held_mode")? == 1 {
+                    self.extras.insert("zbthermhold1");
+                    self.net_call(34, 14, A::C(0), A::C(0));
+                    self.set_named(inst, "therm_heat_state", Ty::I);
+                }
             }
             for (name, command) in [("joined", 1), ("busy", 2), ("error", 3)] {
                 self.net_call(34, command, A::C(0), A::C(0));

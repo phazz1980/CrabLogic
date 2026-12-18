@@ -95,7 +95,7 @@ const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text
 #[cfg(all(chip = "esp32c6", not(zigbee_sensor_probe)))]
 const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbjoin60,zbreset1,tune1,journal1,esp32c6";
 #[cfg(all(chip = "esp32c6", zigbee_sensor_probe))]
-const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbsensorcfg1,zbprofile1,zbtherm1,zbjoin60,zbreset1,tune1,journal1,esp32c6";
+const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbsensorcfg1,zbprofile1,zbtherm1,zbthermhold1,zbjoin60,zbreset1,tune1,journal1,esp32c6";
 /// Classic ESP32: AOT images from a wamrc built with Espressif's LLVM, pre-linked by the editor
 /// (`crab-build/src/aot_xtensa.rs`) and run from flash through the instruction bus (`shim.c`).
 #[cfg(chip = "esp32")]

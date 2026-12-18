@@ -98,3 +98,27 @@ default = 3000
 min = 500
 max = 6500
 when = "device_profile == 2"
+
+[[param]]
+name = "therm_held_mode"
+label = "Дополнительный выход «Режим нагрева»"
+type = "int"
+default = 0
+min = 0
+max = 1
+when = "device_profile == 2"
+
+[[param.choice]]
+value = 0
+label = "Не добавлять"
+
+[[param.choice]]
+value = 1
+label = "Добавить удерживаемый режим"
+
+[[output]]
+name = "therm_heat_state"
+type = "bool"
+label = "Режим нагрева"
+description = "Последний Heat/Off; при выходе из сети сбрасывается. Не фактическое состояние нагревателя."
+when = "device_profile == 2 and therm_held_mode == 1"

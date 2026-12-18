@@ -2652,3 +2652,60 @@ fn zigbee_thermostat_6000_requires_explicit_upper_bound() {
         assert_eq!(m.outputs()[slot], Word::int(want));
     }
 }
+
+#[test]
+fn zigbee_thermostat_held_is_opt_in_and_requires_fresh_heat_after_leave() {
+    let lib = library();
+    let dir = repo_path("examples/zigbee_c6_thermostat");
+    let project = Project::load(&dir).unwrap();
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    assert!(built.needs.iter().any(|cap| cap == "zbthermhold1"));
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut m = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    let held = built
+        .watched
+        .iter()
+        .position(|l| l == "network.therm_heat_state")
+        .unwrap();
+    let pulse = built
+        .watched
+        .iter()
+        .position(|l| l == "network.therm_mode_received")
+        .unwrap();
+    for (joined, request, want_held, want_pulse) in [
+        (true, None, false, false),
+        (true, Some(4), true, true),
+        (true, None, true, false),
+        (false, None, false, false),
+        (true, None, false, false),
+        (true, Some(4), true, true),
+        (true, Some(0), false, true),
+    ] {
+        m.io_mut().zigbee_joined = joined;
+        m.io_mut().therm_mode_request = request;
+        m.step(20).unwrap();
+        assert_eq!(m.outputs()[held], Word::int(i32::from(want_held)));
+        assert_eq!(m.outputs()[pulse], Word::int(i32::from(want_pulse)));
+    }
+    let config = std::fs::read_to_string(dir.join("project.toml")).unwrap();
+    let logic = std::fs::read_to_string(dir.join("logic.toml"))
+        .unwrap()
+        .replace("therm_held_mode = 1", "");
+    let old = Project::from_sources("legacy-thermostat", &config, &logic, "").unwrap();
+    let old = Program::build(&old, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    assert!(!old.needs.iter().any(|cap| cap == "zbthermhold1"));
+    assert!(!old
+        .watched
+        .iter()
+        .any(|port| port.ends_with("therm_heat_state")));
+    assert!(old
+        .watched
+        .iter()
+        .any(|port| port.ends_with("therm_mode_received")));
+}

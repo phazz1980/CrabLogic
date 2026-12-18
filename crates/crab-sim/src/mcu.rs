@@ -215,6 +215,7 @@ pub struct StubIo {
     pub zigbee_resets: u32,
     pub zigbee_sensor_mask: i32,
     pub therm_bounds: i32,
+    pub therm_heat_held: bool,
     pub therm_measured: i32,
     pub therm_mode_request: Option<i32>,
     pub therm_setpoint_request: Option<i32>,
@@ -775,11 +776,19 @@ impl StubIo {
                         self.therm_measured = b;
                         0
                     }
-                    12 => self
-                        .therm_mode_request
-                        .take()
-                        .filter(|v| matches!(v, 0 | 4))
-                        .unwrap_or(-1),
+                    12 => {
+                        let mode = self
+                            .therm_mode_request
+                            .take()
+                            .filter(|v| matches!(v, 0 | 4));
+                        if !self.zigbee_joined {
+                            self.therm_heat_held = false;
+                        } else if let Some(value) = mode {
+                            self.therm_heat_held = value == 4;
+                        }
+                        mode.unwrap_or(-1)
+                    }
+                    14 => i32::from(self.zigbee_joined && self.therm_heat_held),
                     13 => self
                         .therm_setpoint_request
                         .take()
