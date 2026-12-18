@@ -143,6 +143,8 @@ impl Emitter<'_, '_> {
             3 => {
                 if let Some(out) = out {
                     self.op(I::LocalGet(n));
+                    self.c_i(1);
+                    self.op(I::I32Sub);
                     self.op(I::GlobalSet(out.len));
                 }
             }
