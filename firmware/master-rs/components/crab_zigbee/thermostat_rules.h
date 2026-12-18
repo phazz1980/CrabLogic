@@ -9,4 +9,9 @@ static inline bool therm_setpoint_valid(int32_t t, int32_t lo, int32_t hi) {
     return therm_bounds_valid(lo, hi) && t >= lo && t <= hi;
 }
 static inline int16_t therm_measurement(int32_t t) { return t >= -4000 && t <= 12500 ? (int16_t)t : INT16_MIN; }
+// SDK 1.6.9 reports the absolute result after applying the delta. A heat-only
+// server accepts the heat result in Heat and Both, never a Cool-only request.
+static inline bool therm_raise_lower_valid(unsigned mode, int32_t heat, int32_t lo, int32_t hi) {
+    return (mode == 0 || mode == 2) && therm_setpoint_valid(heat, lo, hi);
+}
 #endif

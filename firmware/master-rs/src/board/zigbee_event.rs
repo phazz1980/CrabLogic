@@ -74,6 +74,8 @@ impl Event {
             25 => format!("Thermostat update while offline: attr=0x{detail:04x}"),
             26 => format!("Thermostat invalid setpoint encoding: type=0x{detail:02x}"),
             27 => format!("Thermostat SDK attribute status: attr=0x{detail:04x}, status={status}"),
+            28 => format!("Thermostat Raise/Lower accepted: centi_c={detail}"),
+            29 => format!("Thermostat Raise/Lower rejected: status={status}, mode={detail}"),
             _ => return None,
         })
     }

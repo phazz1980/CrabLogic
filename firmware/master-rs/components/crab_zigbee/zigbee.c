@@ -163,6 +163,29 @@ extern int32_t crab_zigbee_trace_active(void);
 static bool writing_local;
 
 static esp_err_t on_action(esp_zb_core_action_callback_id_t id, const void *msg) {
+#ifdef CRAB_ZIGBEE_SENSOR_PROBE
+    if (id == ESP_ZB_CORE_THERMOSTAT_VALUE_CB_ID &&
+        (atomic_load(&sensor_mask_active) & THERM_PROFILE)) {
+        const esp_zb_zcl_thermostat_value_message_t *m = msg;
+        if (!m || m->info.dst_endpoint != ENDPOINT ||
+            m->info.cluster != ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT) return ESP_ERR_INVALID_ARG;
+        if (m->info.status != ESP_ZB_ZCL_STATUS_SUCCESS) {
+            crab_zigbee_note(29, m->info.status, m->mode);
+            return ESP_OK;
+        }
+        const int32_t value = m->heat_setpoint;
+        if (atomic_load(&state) != JOINED ||
+            !therm_raise_lower_valid(m->mode, value, therm_lo, therm_hi)) {
+            therm_restore_setpoint = true;
+            crab_zigbee_note(29, ESP_ERR_INVALID_ARG, m->mode);
+            return ESP_ERR_INVALID_ARG;
+        }
+        therm_setpoint = (int16_t)value;
+        atomic_store(&therm_setpoint_request, value);
+        crab_zigbee_note(28, ESP_OK, value);
+        return ESP_OK;
+    }
+#endif
     if (id != ESP_ZB_CORE_SET_ATTR_VALUE_CB_ID) return ESP_OK;
     const esp_zb_zcl_set_attr_value_message_t *m = msg;
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
