@@ -1051,6 +1051,45 @@ impl Project {
         }
         // Parameters of a copy are its tag's.
         let index = self.block_index(self.logic.tag_of(id))?;
+        let block = &self.logic.blocks[index];
+        if name == "integer" && matches!(block.kind.as_str(), "web_input" | "web_select") {
+            let is_integer = |v: Option<&ParamValue>| matches!(v, Some(ParamValue::Bool(true)));
+            let was_integer = is_integer(block.params.get(name));
+            let next_integer = is_integer(value.as_ref());
+            if was_integer != next_integer {
+                let (old, new) = if next_integer {
+                    ("out", "out_i")
+                } else {
+                    ("out_i", "out")
+                };
+                let mut next = block.params.clone();
+                next.insert(name.to_owned(), ParamValue::Bool(next_integer));
+                let new_port = def
+                    .output(new)
+                    .filter(|p| def.enabled(p.when.as_deref(), &next).unwrap_or(true));
+                let tag = block.id.as_str();
+                let mut migrate = Vec::new();
+                for (i, link) in self.logic.links.iter().enumerate() {
+                    if link.from.port != old || self.logic.tag_of(&link.from.block) != tag {
+                        continue;
+                    }
+                    let from = PortRef::new(&link.from.block, new);
+                    let to = &link.to;
+                    let dest = self.block_def(lib, &to.block)?;
+                    if !matches!((new_port, dest.input(&to.port)), (Some(a), Some(b)) if a.ty.can_feed(b.ty))
+                    {
+                        return Err(EditError::TypeMismatch {
+                            from,
+                            to: to.clone(),
+                        });
+                    }
+                    migrate.push((i, from));
+                }
+                for (i, from) in migrate {
+                    self.logic.links[i].from = from;
+                }
+            }
+        }
         let params = &mut self.logic.blocks[index].params;
         match value {
             Some(v) => params.insert(name.to_owned(), v),
@@ -1660,6 +1699,60 @@ group = \"Тест\"
             .is_err());
         assert!(p.disconnect(&input));
         assert!(!p.disconnect(&input));
+    }
+
+    #[test]
+    fn integer_widget_change_keeps_compatible_wires_and_rejects_narrowing() {
+        let (lib, _) = Library::load("../../library").unwrap();
+        let mut p = project();
+        let widget = p.add_block(&lib, "web_input", POS).unwrap();
+        let copy = p.add_tag_copy(&widget, POS).unwrap();
+        let sink = p.add_block(&lib, "web_value", POS).unwrap();
+        let to = PortRef::new(&sink, "in");
+        p.connect(&lib, PortRef::new(&copy, "out"), to.clone())
+            .unwrap();
+        p.set_wire_bend(&to, Some(40.0));
+        p.set_param(&lib, &copy, "integer", Some(ParamValue::Bool(true)))
+            .unwrap();
+        assert_eq!(p.logic.links[0].from.port, "out_i");
+        assert_eq!(
+            p.logic.block(&copy).unwrap().params["integer"],
+            ParamValue::Bool(true)
+        );
+        p.set_param(&lib, &widget, "integer", None).unwrap();
+        assert_eq!(p.logic.links[0].from.port, "out");
+        assert_eq!(p.layout.wires[&Layout::wire_key(&to)].bend, Some(40.0));
+
+        p.set_param(&lib, &widget, "integer", Some(ParamValue::Bool(true)))
+            .unwrap();
+        p.add_var(Var {
+            name: "target".into(),
+            ty: crate::VarType::Int,
+            init: None,
+            description: String::new(),
+            retain: false,
+            service: false,
+            settle_s: None,
+            period_s: None,
+        })
+        .unwrap();
+        let dst = p.add_var_block("target", true, POS).unwrap();
+        let target = PortRef::new(&dst, "in");
+        assert!(matches!(
+            p.connect(&lib, PortRef::new(&copy, "out"), target.clone()),
+            Err(EditError::TypeMismatch { .. })
+        ));
+        p.connect(&lib, PortRef::new(&copy, "out_i"), target)
+            .unwrap();
+        assert!(matches!(
+            p.set_param(&lib, &widget, "integer", Some(ParamValue::Bool(false))),
+            Err(EditError::TypeMismatch { .. })
+        ));
+        assert!(p.logic.links.iter().all(|link| link.from.port == "out_i"));
+        assert_eq!(
+            p.logic.block(&widget).unwrap().params["integer"],
+            ParamValue::Bool(true)
+        );
     }
 
     #[test]

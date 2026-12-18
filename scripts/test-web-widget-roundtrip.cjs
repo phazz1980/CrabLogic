@@ -133,5 +133,25 @@ async function roundtrip(type) {
     assert.equal(d.messages[2]?.ok, true);
     console.log('Immediate switching, queued edits and failed save retry OK');
   } catch(e) { failed++; console.error(e); }
+  try {
+    for (const [type, blockType] of [['setpoint', 'web_input'], ['select', 'web_select']]) {
+      if (!allowed.includes(type)) continue;
+      for (const integer of [true, false]) {
+        const errors = [];
+        const project = {
+          logic: {block: [{ id:'setpoint_mode', type:blockType, integer }]},
+          dashboard: { widgets:[{ id:'setpoint_mode', type, placed:true, x:3, y:4, w:6, h:3, props:{integer:!integer, label:'Keep this label'} }] }
+        };
+        const d = designer(project, () => assert.fail('Opening the web editor must not write to the project'), errors);
+        await flush();
+        const widget = d.panel().widgets.find(w => w.id === 'setpoint_mode');
+        assert.equal(widget.props.integer, integer);
+        assert.equal(widget.props.label, 'Keep this label');
+        assert.equal(widget.x, 3);
+        assert.equal(errors.length, 0);
+      }
+    }
+    console.log('Stale dashboard integer mode reconciles in both directions without changing layout');
+  } catch(e) { failed++; console.error(e); }
   if (failed) process.exitCode = 1;
 })();

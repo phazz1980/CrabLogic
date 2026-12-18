@@ -1074,6 +1074,7 @@
     var def = CL.widgets[w.type];
     $('propsTitle').textContent = def ? def.title : w.type;
     var singleIdTag = !!CL.singleIdTag;
+    var schemaOwnsNumberType = singleIdTag && w.type === 'setpoint';
     $('propsDlg').classList.toggle('is-single-id', singleIdTag);
     $('propsClose').hidden = singleIdTag;
     var idIn = $('propsId');
@@ -1161,7 +1162,7 @@
           body.appendChild(field('Тип сигнала', typeSel));
         }
 
-        if (tagObj && tagObj.type === 'number') {
+        if (!schemaOwnsNumberType && tagObj && tagObj.type === 'number') {
           var cTypeSel = el('select');
           [['float', 'Дробное (float)'], ['int', 'Целое (int)']].forEach(function (pair) {
             var o = el('option', '', pair[1]);
@@ -1190,9 +1191,33 @@
       });
     }
 
+    if (schemaOwnsNumberType) {
+      // CrabLogic compiles the widget's real output port from props.integer.
+      // The generic dashboard tag's cType alone does not change it.
+      var numberType = el('select');
+      [['float', 'Дробное (float)'], ['int', 'Целое (int)']].forEach(function (pair) {
+        var option = el('option', '', pair[1]);
+        option.value = pair[0];
+        numberType.appendChild(option);
+      });
+      numberType.value = w.props.integer === true ? 'int' : 'float';
+      numberType.addEventListener('change', function () {
+        change(function () {
+          w.props.integer = numberType.value === 'int';
+          var tag = w.bind.value === w.id ? findTag(w.id) : null;
+          var shared = model.widgets.some(function (other) {
+            return other !== w && Object.values(other.bind || {}).indexOf(w.id) !== -1;
+          });
+          if (tag && tag.type === 'number' && !shared) tag.cType = numberType.value;
+        }, null, { tags: true, check: true });
+      });
+      body.appendChild(field('Тип числа', numberType));
+    }
+
     if (def.props.length) {
       body.appendChild(el('div', 'ed-sec', 'Свойства'));
       def.props.forEach(function (p) {
+        if (schemaOwnsNumberType && p.key === 'integer') return;
         var cur = w.props[p.key] !== undefined ? w.props[p.key] : p.default;
         var input;
         if (p.type === 'bool') {

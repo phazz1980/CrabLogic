@@ -176,6 +176,22 @@ fn module_tells_the_memory_it_needs() {
     assert_eq!(mem % 16, 0);
 }
 
+#[test]
+fn deployed_dashboard_uses_the_schema_numeric_mode() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/web_wasm")).unwrap();
+    for integer in [true, false] {
+        project.set_param(&lib, "inp", "integer", Some(ParamValue::Bool(integer))).unwrap();
+        project.dashboard = Some(serde_json::json!({
+            "widgets": [{ "id": "inp", "type": "setpoint", "props": {"integer": !integer, "label": "Keep"} }]
+        }).to_string());
+        let program = Program::build(&project, &lib).unwrap();
+        let wasm = program.wasm_module(1).unwrap().wasm;
+        let expected = format!(r#""props":{{"integer":{integer},"label":"Keep"}}"#);
+        assert!(wasm.windows(expected.len()).any(|bytes| bytes == expected.as_bytes()));
+    }
+}
+
 /// ABI 4: `step` and the back edge of every loop spend fuel and call `crab.yield` when it runs
 /// out. The module of `examples/text_wasm` (reading a UART line loops) is kept as a WAT snapshot;
 /// to accept changes run `UPDATE_SNAPSHOTS=1 cargo test` and review the diff in git.

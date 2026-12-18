@@ -215,6 +215,7 @@
           outputOnly: WRITABLE_TYPES[clType] ? b.output_only === true : false
         };
         if (tagType === 'number') {
+          if (clType === 'setpoint') tagObj.cType = props.integer === true ? 'int' : 'float';
           if (numOrNull(props.min) !== null) tagObj.min = props.min;
           if (numOrNull(props.max) !== null) tagObj.max = props.max;
         }
@@ -499,7 +500,14 @@
     (fallbackPanel.widgets || []).forEach(function (w) { byId[w.id] = w; });
     var keptIds = {};
     m.widgets = (m.widgets || []).filter(function (w) {
-      if (!byId[w.id]) return false;
+      var schemaWidget = byId[w.id];
+      if (!schemaWidget) return false;
+      // The integer flag selects a real schema port, not just a dashboard style.
+      // Keep local layout and presentation, but never restore a stale port type.
+      if ((w.type === 'setpoint' || w.type === 'select') && w.type === schemaWidget.type &&
+          typeof schemaWidget.props.integer === 'boolean') {
+        w.props.integer = schemaWidget.props.integer;
+      }
       keptIds[w.id] = true;
       return true;
     });
@@ -523,6 +531,13 @@
           m.tags.push(t);
         } else if (t.writable) {
           existing[t.name].outputOnly = !!t.outputOnly;
+          var owner = byId[t.name];
+          if (owner && owner.type === 'setpoint' && existing[t.name].type === 'number' &&
+              !m.widgets.some(function (other) {
+                return other.id !== owner.id && Object.values(other.bind || {}).indexOf(t.name) !== -1;
+              })) {
+            existing[t.name].cType = t.cType;
+          }
         }
       });
     }

@@ -352,6 +352,18 @@ impl Emitter<'_, '_> {
                             if let Some(id) = obj.get("id").and_then(|v| v.as_str()) {
                                 if let Some(&idx) = id_to_idx.get(id) {
                                     obj.insert("i".to_owned(), serde_json::json!(idx));
+                                    let inst = widgets[idx];
+                                    if matches!(inst.block.kind.as_str(), "web_input" | "web_select") {
+                                        // Dashboard presentation may predate a schema-port edit.
+                                        let integer = self.web_num(inst, "integer") != 0.0;
+                                        if let Some(props) = obj
+                                            .entry("props")
+                                            .or_insert_with(|| serde_json::json!({}))
+                                            .as_object_mut()
+                                        {
+                                            props.insert("integer".to_owned(), integer.into());
+                                        }
+                                    }
                                 }
                             }
                         }
