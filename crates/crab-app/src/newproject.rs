@@ -822,6 +822,35 @@ mod tests {
     }
 
     #[test]
+    fn zigbee_sensor_example_opens_with_four_placed_c6_channels() {
+        let dir = TempDir::new("zigbee-sensor-example");
+        let lib = library();
+        let samples = examples_path();
+        let mut state = AppState::new();
+        let opened = open_example_copy_at(
+            &mut state,
+            &lib,
+            "zigbee_c6_sensor_probe",
+            &samples,
+            dir.path(),
+        )
+        .unwrap();
+        let copy = PathBuf::from(opened.path.expect("safe test copy"));
+        let project = Project::load(copy).expect("read the example copy");
+        assert_eq!(project.config.board.fqbn, "esp32:esp32:esp32c6");
+        assert!(project.config.board.port.is_none());
+        let tree = state.tree().unwrap().network.zigbee.unwrap();
+        assert!(tree.enabled);
+        assert_eq!(tree.sensors.len(), 4);
+        assert!(tree.sensors.iter().all(|r| r.placed));
+        for i in 0..4 {
+            let src = &project.layout.blocks[&format!("source{i}")];
+            let sensor = &project.layout.blocks[&format!("sensor{i}")];
+            assert!(src.x < sensor.x && src.y == sensor.y);
+        }
+    }
+
+    #[test]
     fn example_list_names_pump() {
         let items = examples_list(&examples_path());
         let pump = items.iter().find(|e| e.id == "pump").expect("pump listed");
