@@ -30,7 +30,6 @@ import {
   DisplaysFolder,
   I2cFolder,
   ModbusFolder,
-  ZigbeeFolder,
   RadioFolder,
   UartFolder,
   type BusActions,
@@ -688,7 +687,6 @@ export function ProjectPanel({
       <NetworkTree
         modbus={<ModbusFolder groups={t.modbus} actions={busActions} enabled={t.network.modbus_enabled} tcpAvailable={t.network.services.some((s) => (s.kind === "wifi" || s.kind === "ethernet") && s.on)} />}
         modbusUsed={t.modbus.some((g) => g.blocks.length > 0)}
-        zigbee={<ZigbeeFolder zigbee={t.network.zigbee} actions={busActions} />}
         network={t.network}
         webControls={widgetFolder("Виджеты веб", widgets.web)}
         onFind={(id) => onFocus({ kind: "block", id })}
@@ -752,7 +750,7 @@ export function ProjectPanel({
           ))
         )}
       </SubGroup>
-      <RadioFolder groups={t.radio} actions={busActions} />
+      <RadioFolder groups={t.radio} zigbee={t.network.zigbee} actions={busActions} />
       {widgetFolder("Виджеты экрана", widgets.screen)}
     </div>
   );

@@ -285,6 +285,14 @@ export default function App() {
     setLogEntries((prev) => [...prev, { id: logId.current++, level, text }].slice(-500));
   }, []);
   const clearLog = useCallback(() => setLogEntries([]), []);
+  const [associationWarning, setAssociationWarning] = useState<"missing" | "other" | null>(null);
+  useEffect(() => {
+    let active = true;
+    void api.projectFileAssociation().then((status) => {
+      if (active && (status === "missing" || status === "other")) setAssociationWarning(status);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
 
   const showInfo = useCallback(
     (text: string) => {
@@ -1025,10 +1033,8 @@ export default function App() {
         onUndo={undo}
         onRedo={redo}
         onOpenSettings={(tab) => setSettingsTab(tab)}
-        onNewBoard={() => setBoardEditorId(null)}
         onToggleFullscreen={() => void api.toggleFullscreen()}
         onOpenWeb={() => changeMode("web")}
-        onReload={() => void reload()}
         onOpenHelp={setHelpPage}
         busy={busy}
         onCheck={check}
@@ -1045,6 +1051,18 @@ export default function App() {
         onToggleDebug={activateDebug}
         onReleaseDebug={releaseDebug}
       />
+
+      {associationWarning && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-foreground">
+          <span role="status" className="flex-1">
+            {associationWarning === "missing"
+              ? "Windows не нашла программу для открытия файлов .crab."
+              : "Файлы .crab открываются другой программой или другой копией CrabLogic."}
+          </span>
+          <button type="button" className="rounded border px-2 py-0.5" onClick={() => { setAssociationWarning(null); setSettingsTab("editor"); }}>Настройки</button>
+          <button type="button" className="rounded px-2 py-0.5" onClick={() => setAssociationWarning(null)}>Скрыть</button>
+        </div>
+      )}
 
       {debugInfo?.connected && (debugInfo.firmware_mismatch || debugInfo.safe_mode || debugInfo.text_debug_unavailable) && (
         <div role="status" className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm text-foreground">

@@ -695,6 +695,12 @@ mod tests {
         }
     }
 
+    fn test_live(configure: impl FnOnce(&mut Live)) -> Live {
+        let mut live = Live::default();
+        configure(&mut live);
+        live
+    }
+
     #[test]
     fn string_output_shows_its_text() {
         use crab_debug::table::TextEntry;
@@ -707,11 +713,10 @@ mod tests {
         };
         let outputs = watched_outputs(&table);
         assert_eq!(outputs.len(), 1);
-        let live = Live {
-            connected: true,
-            texts: vec![Some("abc".to_owned())],
-            ..Default::default()
-        };
+        let live = test_live(|live| {
+            live.connected = true;
+            live.texts = vec![Some("abc".to_owned())];
+        });
         assert_eq!(
             frame_of(&live, &outputs).ports["name.out"].value,
             json!("abc")
@@ -748,14 +753,13 @@ mod tests {
         };
         let outputs = watched_outputs(&table);
         assert_eq!(outputs.len(), 2);
-        let live = Live {
-            connected: true,
-            schema_matches: Some(true),
-            status: "ok".to_owned(),
-            values: vec![Some(Value::Bool(true)), None, Some(Value::Float(f32::NAN))],
-            forced: vec![None, None, Some(Value::Float(2.5))],
-            ..Default::default()
-        };
+        let live = test_live(|live| {
+            live.connected = true;
+            live.schema_matches = Some(true);
+            live.status = "ok".to_owned();
+            live.values = vec![Some(Value::Bool(true)), None, Some(Value::Float(f32::NAN))];
+            live.forced = vec![None, None, Some(Value::Float(2.5))];
+        });
         let frame = frame_of(&live, &outputs);
         assert!(frame.connected && frame.online);
         assert_eq!(frame.forced, 1);
@@ -777,11 +781,10 @@ mod tests {
 
     #[test]
     fn foreign_firmware_is_connected_but_not_online() {
-        let live = Live {
-            connected: true,
-            schema_matches: Some(false),
-            ..Default::default()
-        };
+        let live = test_live(|live| {
+            live.connected = true;
+            live.schema_matches = Some(false);
+        });
         let frame = frame_of(&live, &[]);
         assert!(frame.connected);
         assert!(!frame.online);
@@ -791,11 +794,10 @@ mod tests {
     #[test]
     fn matching_or_unknown_modules_are_not_stale() {
         for schema_matches in [Some(true), None] {
-            let live = Live {
-                connected: true,
-                schema_matches,
-                ..Default::default()
-            };
+            let live = test_live(|live| {
+                live.connected = true;
+                live.schema_matches = schema_matches;
+            });
             assert!(!frame_of(&live, &[]).stale);
         }
     }

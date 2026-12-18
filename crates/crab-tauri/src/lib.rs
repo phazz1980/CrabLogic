@@ -1,6 +1,7 @@
 //! Tauri shell of CrabLogic: commands for the front end over the shared project model and the
 //! AI command set. The front end is in `ui/`.
 
+mod association;
 mod debug;
 mod diag;
 mod jobs;
@@ -770,6 +771,11 @@ async fn pick_wamrc_file() -> Option<String> {
     None
 }
 
+#[tauri::command]
+fn project_file_association() -> association::Association {
+    association::status()
+}
+
 #[cfg(windows)]
 #[tauri::command]
 fn register_file_assoc() -> Result<(), String> {
@@ -1147,6 +1153,7 @@ pub fn run() {
             help_pages,
             help_page,
             pick_wamrc_file,
+            project_file_association,
             register_file_assoc,
             is_fullscreen,
             toggle_fullscreen,

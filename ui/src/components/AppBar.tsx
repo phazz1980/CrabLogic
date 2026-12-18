@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils";
 import type { ThemeControls } from "@/theme/useTheme";
 import type { SettingsTab } from "@/components/SettingsDialog";
 
-type MenuGroupId = "file" | "examples" | "view" | "edit" | "project" | "tags" | "library" | "help";
+type MenuGroupId = "file" | "examples" | "view" | "edit" | "project" | "tags" | "help";
 
 interface BurgerMenuProps {
   demoMode?: boolean;
@@ -55,9 +55,7 @@ interface BurgerMenuProps {
   onToggleSim: () => void;
   onToggleFullscreen: () => void;
   onOpenSettings: (tab: SettingsTab) => void;
-  onNewBoard: () => void;
   onOpenWeb: () => void;
-  onReload: () => void;
   onOpenHelp: (page: string) => void;
 }
 
@@ -106,9 +104,7 @@ function BurgerMenu({
   onToggleSim,
   onToggleFullscreen,
   onOpenSettings,
-  onNewBoard,
   onOpenWeb,
-  onReload,
   onOpenHelp,
 }: BurgerMenuProps) {
   const [open, setOpen] = useState(false);
@@ -173,7 +169,6 @@ function BurgerMenu({
     { id: "edit", label: "Правка" },
     { id: "project", label: "Проект" },
     { id: "tags", label: "Теги" },
-    { id: "library", label: "Библиотека" },
     { id: "help", label: "Справка" },
   ];
 
@@ -203,12 +198,6 @@ function BurgerMenu({
                   label="Выгрузить из контроллера…"
                   disabled={!idle}
                   onClick={() => pick(() => onPull(selectedPort))}
-                />
-                <Separator className="my-1" />
-                <MenuAction label="Автосохранение…" onClick={() => pick(() => onOpenSettings("editor"))} />
-                <MenuAction
-                  label="Открывать .crab двойным щелчком…"
-                  onClick={() => pick(() => onOpenSettings("editor"))}
                 />
               </>
             )}
@@ -291,18 +280,6 @@ function BurgerMenu({
           <div title="Функция появится позже">
             <MenuAction label="Перенести из проекта… (скоро)" disabled onClick={() => {}} />
           </div>
-        );
-      case "library":
-        return (
-          <>
-            {!demoMode && (
-              <>
-                <MenuAction label="Новая плата…" onClick={() => pick(onNewBoard)} />
-                <Separator className="my-1" />
-              </>
-            )}
-            <MenuAction label="Перечитать блоки" onClick={() => pick(onReload)} />
-          </>
         );
       case "help":
         return (
@@ -428,10 +405,8 @@ export interface AppBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onOpenSettings: (tab: SettingsTab) => void;
-  onNewBoard: () => void;
   onToggleFullscreen: () => void;
   onOpenWeb: () => void;
-  onReload: () => void;
   /** Opens the built-in help on the page with this id. */
   onOpenHelp: (page: string) => void;
   /** A job (upload or flash) runs: the action buttons are off. */
@@ -480,10 +455,8 @@ export function AppBar({
   onUndo,
   onRedo,
   onOpenSettings,
-  onNewBoard,
   onToggleFullscreen,
   onOpenWeb,
-  onReload,
   onOpenHelp,
   busy,
   onCheck,
@@ -558,9 +531,7 @@ export function AppBar({
         onToggleSim={onToggleSim}
         onToggleFullscreen={onToggleFullscreen}
         onOpenSettings={onOpenSettings}
-        onNewBoard={onNewBoard}
         onOpenWeb={onOpenWeb}
-        onReload={onReload}
         onOpenHelp={onOpenHelp}
       />
 

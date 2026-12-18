@@ -217,8 +217,8 @@ export function ModbusFolder({ groups, actions, enabled, tcpAvailable = false }:
   );
 }
 
-/** «Радио → LoRa E220». */
-export function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusActions }) {
+/** «Радио → Zigbee» (ESP32-C6). */
+function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusActions }) {
   const bus = useBus(actions);
   if (!zigbee) return null;
   const toggle = async (on: boolean) => {
@@ -248,10 +248,12 @@ export function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions
   );
 }
 
-export function RadioFolder({ groups, actions }: { groups: RoleGroup[]; actions: BusActions }) {
+/** Wireless protocols share one card but keep their own settings. */
+export function RadioFolder({ groups, zigbee, actions }: { groups: RoleGroup[]; zigbee?: ZigbeeTree; actions: BusActions }) {
   const used = groups.some((g) => g.blocks.length > 0);
   return (
     <SubGroup card title="Радио" defaultOpen={used}>
+      <ZigbeeFolder zigbee={zigbee} actions={actions} />
       <SubGroup title="LoRa E220" defaultOpen={used}>
         <Roles groups={groups} actions={actions} />
       </SubGroup>

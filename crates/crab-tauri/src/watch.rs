@@ -199,6 +199,12 @@ mod tests {
         }
     }
 
+    fn test_live(configure: impl FnOnce(&mut Live)) -> Live {
+        let mut live = Live::default();
+        configure(&mut live);
+        live
+    }
+
     #[test]
     fn rows_are_inputs_then_variables_then_arrays() {
         let watch = watch_of(&table(), &[1]);
@@ -221,12 +227,11 @@ mod tests {
     #[test]
     fn values_carry_force_and_missing_ones_are_null() {
         let watch = watch_of(&table(), &[1]);
-        let live = Live {
-            values: vec![None, Some(Value::Float(2.5)), None, Some(Value::Int(7))],
-            forced: vec![None, Some(Value::Float(2.5)), None, None],
-            texts: vec![Some("abc".to_owned())],
-            ..Default::default()
-        };
+        let live = test_live(|live| {
+            live.values = vec![None, Some(Value::Float(2.5)), None, Some(Value::Int(7))];
+            live.forced = vec![None, Some(Value::Float(2.5)), None, None];
+            live.texts = vec![Some("abc".to_owned())];
+        });
         let (values, texts) = values_of(&live, &watch);
         assert_eq!(values[0].value, serde_json::json!(2.5));
         assert!(values[0].forced);

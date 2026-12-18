@@ -131,7 +131,9 @@ export function SettingsDialog({
     setEditorError(null);
     try {
       await api.registerFileAssoc();
-      onNotice("Файлы .crab теперь открываются этим редактором");
+      const status = await api.projectFileAssociation();
+      if (status === "current") onNotice("Файлы .crab открываются этим редактором");
+      else setEditorError("Редактор зарегистрирован. Чтобы сделать его программой по умолчанию, выбери его в Windows: Открыть с помощью → Выбрать другое приложение → Всегда.");
     } catch (e) {
       setEditorError(errorText(e));
     } finally {

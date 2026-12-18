@@ -69,13 +69,12 @@ describe("chain button debug activation", () => {
     expect(effects.upload).toHaveBeenCalledWith(null, true);
   });
 
-  it("asks before manually disconnecting from debug", async () => {
-    const accepted = scenario();
-    const denied = scenario(match, false);
-    await runDebugActivation(null, { ...idle, connected: true }, accepted.effects);
-    await runDebugActivation(null, { ...idle, connected: true }, denied.effects);
-    expect(accepted.calls).toEqual(["confirm", "disconnect"]);
-    expect(denied.calls).toEqual(["confirm"]);
+  it("disconnects immediately on an ordinary click without asking or replacing anything", async () => {
+    const { calls, effects } = scenario(match, false);
+    await runDebugActivation(null, { ...idle, connected: true }, effects);
+    expect(calls).toEqual(["disconnect"]);
+    expect(effects.confirm).not.toHaveBeenCalled();
+    expect(effects.upload).not.toHaveBeenCalled();
   });
 
   it("asks before closing simulation to try a normal connection", async () => {

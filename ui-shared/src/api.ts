@@ -1930,6 +1930,13 @@ export function pickWamrcFile(): Promise<string | null> {
   return invoke<string | null>("pick_wamrc_file");
 }
 
+export type ProjectFileAssociation = "current" | "missing" | "other" | "unavailable";
+
+export function projectFileAssociation(): Promise<ProjectFileAssociation> {
+  if (!isTauri()) return mockCall("unavailable");
+  return invoke<ProjectFileAssociation>("project_file_association");
+}
+
 export function registerFileAssoc(): Promise<void> {
   if (!isTauri()) return mockCall(undefined);
   return invoke<void>("register_file_assoc");

@@ -23,7 +23,6 @@ export interface NetworkTreeProps {
   onError: (e: unknown) => void;
   /** The «Modbus» folder, at the end of «Сеть» as in egui. */
   modbus?: ReactNode;
-  zigbee?: ReactNode;
   /** Some Modbus block exists: the folder opens. */
   modbusUsed?: boolean;
   /** Controls shown directly beneath the web-interface switch, only while enabled. */
@@ -44,7 +43,6 @@ export function NetworkTree({
   onNotice,
   onError,
   modbus,
-  zigbee,
   modbusUsed,
   webControls,
 }: NetworkTreeProps) {
@@ -173,7 +171,6 @@ export function NetworkTree({
     <SubGroup card title="Сеть" defaultOpen={modbusUsed || network.services.some((s) => s.on)}>
       {network.services.map(serviceRow)}
       {modbus}
-      {zigbee}
     </SubGroup>
   );
 }

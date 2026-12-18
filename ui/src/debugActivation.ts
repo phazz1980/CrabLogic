@@ -37,7 +37,7 @@ export async function runDebugActivation(
   }
 
   if (connected) {
-    if (confirm("Отключиться от отладки?")) await disconnect();
+    await disconnect();
     return;
   }
 

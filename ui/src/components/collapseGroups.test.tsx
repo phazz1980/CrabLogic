@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ModbusFolder, UartFolder, ZigbeeFolder } from "./BusesTree";
+import { ModbusFolder, RadioFolder, UartFolder } from "./BusesTree";
+import { NetworkTree } from "./NetworkTree";
 import { createSidebarSections, SidebarSectionScope } from "./collapseGroups";
 import { SubGroup } from "./treeParts";
 
@@ -66,19 +67,27 @@ describe("project groups", () => {
     expect(changed).toHaveBeenCalledTimes(5);
   });
 
-  it("shows the managed Zigbee connection directly below the switch on C6", () => {
+  it("shows the managed Zigbee connection only under Radio on C6", () => {
     const actions = {
       onFind() {}, onSettings() {}, onMenu() {}, onReload: async () => {}, onNotice() {}, onError() {},
     };
-    expect(renderToStaticMarkup(<ZigbeeFolder actions={actions} />)).toBe("");
-    const render = (enabled: boolean) => renderToStaticMarkup(<ZigbeeFolder
-      zigbee={{ enabled, join: [{ id: "join", caption: "join", ty: "", placed: false }], on_off: [] }} actions={actions} />);
+    const zigbee = { enabled: true, join: [{ id: "join", caption: "join", ty: "", placed: false }], on_off: [] };
+    const store = createSidebarSections();
+    store.toggle("left/logic/" + encodeURIComponent("Радио") + "/", false);
+    store.toggle("left/logic/" + encodeURIComponent("Сеть") + "/", false);
+    const scoped = (child: React.ReactNode) => renderToStaticMarkup(
+      <SidebarSectionScope store={store} side="left" mode="logic">{child}</SidebarSectionScope>,
+    );
+    expect(scoped(<RadioFolder groups={[]} actions={actions} />)).not.toContain("Zigbee");
+    const render = (enabled: boolean) => scoped(<RadioFolder groups={[]} zigbee={{ ...zigbee, enabled }} actions={actions} />);
     expect(render(false)).toContain('aria-checked="false"');
-    expect(render(false)).not.toContain("Блоки Zigbee");
-    expect(render(true)).not.toContain("Блоки Zigbee");
-    expect(render(true)).toContain('aria-expanded="false"');
+    expect(render(false)).not.toContain("Подключение к сети");
+    expect(render(true)).toContain("Радио");
     expect(render(true)).toContain("Подключение к сети");
     expect(render(true)).not.toContain("Добавить подключение к сети Zigbee");
+    const network = scoped(<NetworkTree network={{ services: [], topics: [], pages: [], zigbee }} {...actions} />);
+    expect(network).toContain("Сеть");
+    expect(network).not.toContain("Zigbee");
   });
 
   it("shows role groups only while Modbus is enabled and needs a network for TCP", () => {
