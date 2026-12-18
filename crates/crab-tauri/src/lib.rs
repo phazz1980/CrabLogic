@@ -9,6 +9,7 @@ mod netfind;
 mod preview;
 mod recent;
 mod scheme;
+mod startup;
 mod stats;
 mod update;
 mod watch;
@@ -64,7 +65,11 @@ struct NewRequest {
 
 #[tauri::command]
 fn new_request() -> Option<NewRequest> {
-    request_of(std::env::args().skip(1))
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if startup::project_arg(args.iter().cloned()).is_some() {
+        return None;
+    }
+    request_of(args.into_iter().filter_map(|arg| arg.into_string().ok()))
 }
 
 fn request_of(args: impl Iterator<Item = String>) -> Option<NewRequest> {
@@ -1032,10 +1037,14 @@ mod window_title_tests {
 /// Starts the application window with the project that was open at closing.
 pub fn run() {
     let mut state = AppState::new();
-    // A window opened for a new project starts empty.
-    if let Some(path) = recent::last_project().filter(|_| new_request().is_none()) {
-        // A project that no longer opens: start empty, the user picks another.
-        let _ = state.open(&path);
+    let args = std::env::args_os().skip(1);
+    if let Some(path) =
+        startup::initial_project(args, new_request().is_some(), recent::last_project)
+    {
+        if let Err(error) = state.open(&path) {
+            // An invalid explicit project must never open the last project instead.
+            eprintln!("Cannot open {}: {error}", path.display());
+        }
     }
     stats::startup();
     update::clean_old_files();
