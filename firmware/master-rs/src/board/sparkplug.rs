@@ -489,6 +489,30 @@ static COMMAND_OWNER: AtomicU32 = AtomicU32::new(0);
 static OWNER_SEQ: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn release(token: &mut u32) {
+    if *token == 0 {
+        return;
+    }
+    let mut sp = SP.lock_scan();
+    if sp.owner == std::mem::take(token) {
+        let next = sp.cfg.version.wrapping_add(1);
+        sp.cfg = Cfg::new();
+        sp.cfg.version = next;
+        sp.owner = 0;
+        COMMAND_OWNER.store(0, Ordering::Release);
+        sp.command_version = None;
+        sp.inbox.clear();
+        for text in &mut sp.text {
+            text.len = 0;
+        }
+        sp.table_changed();
+        for x in &BITS {
+            x.store(0, Ordering::Release);
+        }
+        ONLINE.store(false, Ordering::Release);
+    }
+}
+
+pub fn call(token: &mut u32, op: i32, a: i32, b: i32, c: i32, mem: &mut Mem<'_>) -> i32 {
     // Legacy publish-only programs never claim the command facility and keep their behavior.
     // NCMD config and mailbox belong to the single module that claimed them.
     if op == 30 && a == 62 {
