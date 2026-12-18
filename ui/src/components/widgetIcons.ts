@@ -34,6 +34,7 @@ const ICONS: Record<string, LucideIcon> = {
   label: Heading,
   led: Circle,
   net: Wifi,
+  select: List,
   shape: Shapes,
   slider: SlidersHorizontal,
   switch: ToggleRight,

@@ -213,7 +213,7 @@ impl Node {
         }
         if !matches!(
             self.def.info.kind.as_str(),
-            "web_switch" | "web_slider" | "web_input"
+            "web_switch" | "web_slider" | "web_input" | "web_select"
         ) {
             return;
         }
@@ -1331,6 +1331,6 @@ impl Simulation {
 fn is_held_control(node: &Node) -> bool {
     matches!(
         node.def.info.kind.as_str(),
-        "web_button" | "web_switch" | "web_slider" | "web_input"
+        "web_button" | "web_switch" | "web_slider" | "web_input" | "web_select"
     ) && matches!(node.sources.first(), Some(Source::Link { .. }))
 }

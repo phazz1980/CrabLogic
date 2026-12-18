@@ -5,8 +5,8 @@ const definitions = import.meta.glob<string>("../../../library/web_*/block.toml"
 
 describe("web widget documentation", () => {
   it("uses a distinct non-empty catalog document for every allowed type, including the decorations", () => {
-    expect(CRAB_ALLOWED_WIDGETS).toHaveLength(18);
-    expect(new Set(Object.values(WEB_WIDGET_BLOCKS)).size).toBe(18);
+    expect(CRAB_ALLOWED_WIDGETS).toHaveLength(19);
+    expect(new Set(Object.values(WEB_WIDGET_BLOCKS)).size).toBe(19);
     const docs = CRAB_ALLOWED_WIDGETS.map(type => {
       const block = WEB_WIDGET_BLOCKS[type];
       const definition = definitions["../../../library/" + block + "/block.toml"];
@@ -15,7 +15,7 @@ describe("web widget documentation", () => {
       expect(markdown, type).toMatch(/^#\s+[^\n]+/m);
       return markdown;
     });
-    expect(new Set(docs).size).toBe(18);
+    expect(new Set(docs).size).toBe(19);
     expect(WEB_WIDGET_BLOCKS).toMatchObject({lamp:"web_led", number:"web_value", setpoint:"web_input", trend:"web_chart", shape:"web_shape"});
     expect(webWidgetDocs("web_ui")).toBeUndefined();
   });

@@ -264,6 +264,11 @@ type = "web_slider"
 initial = 40
 
 [[block]]
+id = "mode"
+type = "web_select"
+initial = 1
+
+[[block]]
 id = "led"
 type = "web_led"
 
@@ -314,7 +319,10 @@ to = "pub.value"
     let mut s = Simulation::new(&project.logic, &lib).unwrap();
     assert!(on(&s, "sw", "out"));
     assert_eq!(s.output("sl", "out"), Some(40.0));
+    assert_eq!(s.output("mode", "out"), Some(1.0));
+    assert!(s.set_output("mode", "out", 2.0));
     s.step(10).unwrap();
+    assert_eq!(s.output("mode", "out"), Some(2.0));
     assert_eq!(s.input("led", "in"), Some(1.0));
     assert!(!on(&s, "held", "out"), "an input high at start is no pulse");
     assert!(on(&s, "btn", "out"));

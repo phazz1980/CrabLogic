@@ -42,3 +42,5 @@ __pycache__/
 /ui/dist-artifact/
 # Local VPS publish settings
 /deploy/vps.local.toml
+
+/.tmp.driveupload/

@@ -161,11 +161,11 @@ impl Emitter<'_, '_> {
                 w.unit = unit;
                 w.dec = self.web_num(inst, "decimals").clamp(0.0, 9.0) as u8;
             }
-            "web_slider" | "web_input" => {
-                w.kind = if kind == "web_slider" {
-                    "slider"
-                } else {
-                    "input"
+            "web_slider" | "web_input" | "web_select" => {
+                w.kind = match kind {
+                    "web_slider" => "slider",
+                    "web_select" => "select",
+                    _ => "input",
                 };
                 w.unit = unit;
                 w.rw = self.web_num(inst, "can_write") != 0.0;
@@ -294,6 +294,10 @@ impl Emitter<'_, '_> {
             json_text(&mut layout, &self.text_param(inst, "caption"));
             layout.push_str("\",\"u\":\"");
             json_text(&mut layout, &w.unit);
+            if w.kind == "select" {
+                layout.push_str("\",\"options\":\"");
+                json_text(&mut layout, &self.text_param(inst, "options"));
+            }
             layout.push_str(&format!(
                 "\",\"c\":{},\"r\":{},\"w\":{},\"h\":{},\"g\":{},\"d\":{},\"a\":{:.3},\"b\":{:.3},\"s\":{:.3},\"o\":\"",
                 self.web_num(inst, "col") as i32,
@@ -353,7 +357,10 @@ impl Emitter<'_, '_> {
                                 if let Some(&idx) = id_to_idx.get(id) {
                                     obj.insert("i".to_owned(), serde_json::json!(idx));
                                     let inst = widgets[idx];
-                                    if matches!(inst.block.kind.as_str(), "web_input" | "web_select") {
+                                    if matches!(
+                                        inst.block.kind.as_str(),
+                                        "web_input" | "web_select"
+                                    ) {
                                         // Dashboard presentation may predate a schema-port edit.
                                         let integer = self.web_num(inst, "integer") != 0.0;
                                         if let Some(props) = obj
@@ -651,7 +658,7 @@ impl Emitter<'_, '_> {
                 self.op(I::F32Ne);
                 self.set_named(inst, "out", Ty::I);
             }
-            "web_slider" | "web_input" => {
+            "web_slider" | "web_input" | "web_select" => {
                 self.web_hold(inst, idx, true);
                 let x = self.tmp_f();
                 self.net_call4(21, [A::C(idx), A::C(0), A::C(0), A::C(0)]);

@@ -117,6 +117,31 @@ fn linked_web_switch_builds_a_valid_module() {
 }
 
 #[test]
+fn web_select_exports_options() {
+    let lib = library();
+    let mut project = Project::load(repo("examples/web_wasm")).unwrap();
+    project.logic.blocks.push(crab_core::Block {
+        id: "mode".into(),
+        kind: "web_select".into(),
+        params: [(
+            "options".into(),
+            crab_core::ParamValue::Text("0=Off; 1=On".into()),
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    });
+    let project = crab_codegen::prepare(&project, &lib);
+    let program = Program::build(&project, &lib).unwrap();
+    assert!(program.sheets().into_iter().any(|s| {
+        let wasm = program.wasm_module(s).unwrap().wasm;
+        wasmparser::validate(&wasm).unwrap();
+        let needle = br#""options":"0=Off; 1=On""#;
+        wasm.windows(needle.len()).any(|w| w == needle)
+    }));
+}
+
+#[test]
 fn linked_web_button_and_text_input_build_valid_modules() {
     let lib = library();
     let mut project = Project::load(repo("examples/web_wasm")).unwrap();

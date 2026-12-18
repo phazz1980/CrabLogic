@@ -1,9 +1,10 @@
-/** The 18 supported dashboard types and their actual catalogue entries, including decoration. */
+/** The 19 supported dashboard types and their actual catalogue entries, including decoration. */
 export const WEB_WIDGET_BLOCKS = {
   lamp: "web_led",
   button: "web_button",
   number: "web_value",
   setpoint: "web_input",
+  select: "web_select",
   trend: "web_chart",
   switch: "web_switch",
   slider: "web_slider",

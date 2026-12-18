@@ -1085,7 +1085,7 @@
     reportWidgetHelp(def ? w.type : null);
     $('propsTitle').textContent = def ? def.title : w.type;
     var singleIdTag = !!CL.singleIdTag;
-    var schemaOwnsNumberType = singleIdTag && w.type === 'setpoint';
+    var schemaOwnsNumberType = singleIdTag && (w.type === 'setpoint' || w.type === 'select');
     $('propsDlg').classList.toggle('is-single-id', singleIdTag);
     $('propsClose').hidden = singleIdTag;
     var idIn = $('propsId');

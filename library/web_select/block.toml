@@ -1,0 +1,137 @@
+[block]
+type = "web_select"
+name = "Выпадающий список"
+symbol = "SEL"
+group = "Веб-интерфейс"
+shared = "network"
+description = "Выбор пункта на веб-странице. На выходе — числовой код выбранного пункта."
+memory = true
+
+[[input]]
+name = "in"
+type = "float"
+optional = true
+when = "not output_only"
+description = "Пока вход подключён, каждое его изменение записывается в виджет и на выход; значение, выставленное на странице, держится до следующего изменения входа"
+
+[[output]]
+name = "out"
+type = "float"
+when = "can_write and not integer"
+
+[[output]]
+name = "out_i"
+type = "int"
+when = "can_write and integer"
+
+[[param]]
+name = "can_write"
+type = "bool"
+label = "Разрешить запись"
+default = true
+description = "Пользователь может менять значение на странице; выключено — виджет только показывает значение входа"
+
+[[param]]
+name = "output_only"
+type = "bool"
+show = "hidden"
+label = "Только выход"
+default = false
+description = "Убирает вход блока на схеме — виджет работает только как выход"
+
+[[param]]
+name = "integer"
+type = "bool"
+label = "Целое число"
+default = false
+description = "Выход целый (int), значение на странице округляется до целого"
+
+[[param]]
+name = "caption"
+type = "string"
+show = "value"
+label = "Подпись"
+default = "Выпадающий список"
+description = "Подпись виджета на странице"
+
+[[param]]
+name = "options"
+type = "string"
+label = "Пункты"
+default = "0=Выкл; 1=Авто; 2=Ручной"
+description = "Числовой код и подпись через знак равенства, пункты разделяются точкой с запятой"
+
+[[param]]
+name = "font_size"
+type = "int"
+label = "Размер шрифта, px"
+default = 0
+
+[[param]]
+name = "initial"
+type = "float"
+label = "Начальное"
+default = 0.0
+description = "Значение после включения питания"
+
+[[param]]
+name = "col"
+show = "hidden"
+type = "int"
+label = "Колонка"
+default = 1
+description = "Левая колонка сетки страницы (1–24)"
+
+[[param]]
+name = "row"
+show = "hidden"
+type = "int"
+label = "Строка"
+default = 0
+description = "Верхняя строка сетки страницы (1, 2, …); 0 — виджет ещё не размещён в конструкторе"
+
+[[param]]
+name = "w"
+show = "hidden"
+type = "int"
+label = "Ширина"
+default = 12
+description = "Ширина в колонках сетки (1–24)"
+
+[[param]]
+name = "h"
+show = "hidden"
+type = "int"
+label = "Высота"
+default = 4
+description = "Высота в строках сетки (строка — 24 px)"
+
+[[param]]
+name = "page"
+show = "hidden"
+type = "int"
+label = "Страница"
+default = 1
+description = "Номер страницы веб-интерфейса (1, 2, …); названия страниц задаются в блоке «Веб-интерфейс»"
+
+[[param]]
+name = "layer"
+show = "hidden"
+type = "int"
+label = "Слой"
+default = 0
+description = "Порядок наложения на странице: виджет с большим слоем рисуется поверх; при равных — тот, что идёт позже. Фигура и картинка по умолчанию лежат под остальными (-1)"
+
+[[param]]
+name = "color"
+type = "string"
+label = "Цвет"
+default = ""
+description = "Основной цвет виджета (шкала, линия графика, включённое состояние): #rrggbb или название, например red. Пусто — цвет страницы по умолчанию"
+
+[[param]]
+name = "back"
+type = "string"
+label = "Цвет фона"
+default = ""
+description = "Цвет фона плитки виджета: #rrggbb или название. Пусто — по умолчанию"

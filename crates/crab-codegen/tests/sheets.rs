@@ -181,14 +181,18 @@ fn deployed_dashboard_uses_the_schema_numeric_mode() {
     let lib = library();
     let mut project = Project::load(repo_path("examples/web_wasm")).unwrap();
     for integer in [true, false] {
-        project.set_param(&lib, "inp", "integer", Some(ParamValue::Bool(integer))).unwrap();
+        project
+            .set_param(&lib, "inp", "integer", Some(ParamValue::Bool(integer)))
+            .unwrap();
         project.dashboard = Some(serde_json::json!({
             "widgets": [{ "id": "inp", "type": "setpoint", "props": {"integer": !integer, "label": "Keep"} }]
         }).to_string());
         let program = Program::build(&project, &lib).unwrap();
         let wasm = program.wasm_module(1).unwrap().wasm;
         let expected = format!(r#""props":{{"integer":{integer},"label":"Keep"}}"#);
-        assert!(wasm.windows(expected.len()).any(|bytes| bytes == expected.as_bytes()));
+        assert!(wasm
+            .windows(expected.len())
+            .any(|bytes| bytes == expected.as_bytes()));
     }
 }
 

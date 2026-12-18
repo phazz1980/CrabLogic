@@ -257,3 +257,26 @@ col = 1
 [[link]]
 from = "netform.ssid"
 to = "ssid_shown.in"
+
+[[var]]
+name = "mode_setting"
+type = "int16_t"
+init = 0
+
+[[block]]
+id = "mode_selector"
+type = "web_select"
+caption = "Mode"
+options = "0=Off; 1=Auto; 2=Manual"
+integer = true
+row = 43
+col = 1
+
+[[block]]
+id = "save_mode"
+type = "var_set"
+var = "mode_setting"
+
+[[link]]
+from = "mode_selector.out_i"
+to = "save_mode.in"

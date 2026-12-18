@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "check:widgets": "node check-widgets.mjs",
+    "predev": "node check-widgets.mjs --warn",
+    "prebuild": "node check-widgets.mjs --warn",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",

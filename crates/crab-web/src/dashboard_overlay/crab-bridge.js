@@ -36,6 +36,7 @@
     button: true,
     number: true,
     setpoint: true,
+    select: true,
     trend: true,
     switch: true,
     slider: true,
@@ -56,6 +57,7 @@
     switch: true,
     slider: true,
     setpoint: true,
+    select: true,
     text_input: true
   };
   var ICON_LIST = ['power', 'fan', 'valve', 'drop', 'heater', 'alert', 'temp', 'lock', 'temp', 'pump'];
@@ -145,12 +147,14 @@
     } else if (typeof b.caption === 'string') {
       props.label = b.caption;
     }
+    if (clType === 'select' && typeof b.options === 'string') props.options = b.options;
     if (typeof b.unit === 'string' && 'units' in props) props.units = b.unit;
     if (numOrNull(b.decimals) !== null && 'decimals' in props) props.decimals = b.decimals | 0;
     if (numOrNull(b.min) !== null && 'min' in props) props.min = b.min;
     if (numOrNull(b.max) !== null && 'max' in props) props.max = b.max;
     if (numOrNull(b.step) !== null && 'step' in props) props.step = b.step;
-    if (typeof b.integer === 'boolean' && 'integer' in props) props.integer = b.integer;
+    if (clType === 'select') props.integer = b.integer === true;
+    else if (typeof b.integer === 'boolean' && 'integer' in props) props.integer = b.integer;
     if (typeof b.secret === 'boolean' && 'secret' in props) props.secret = b.secret;
     if (typeof b.url === 'string' && 'url' in props) props.url = b.url;
     if (numOrNull(b.thickness) !== null && 'thickness' in props) props.thickness = b.thickness | 0;
@@ -215,7 +219,7 @@
           outputOnly: WRITABLE_TYPES[clType] ? b.output_only === true : false
         };
         if (tagType === 'number') {
-          if (clType === 'setpoint') tagObj.cType = props.integer === true ? 'int' : 'float';
+          if (clType === 'setpoint' || clType === 'select') tagObj.cType = props.integer === true ? 'int' : 'float';
           if (numOrNull(props.min) !== null) tagObj.min = props.min;
           if (numOrNull(props.max) !== null) tagObj.max = props.max;
         }
@@ -319,6 +323,7 @@
     } else if (typeof p.label === 'string') {
       out.caption = p.label;
     }
+    if (clType === 'select' && typeof p.options === 'string') out.options = p.options;
     if ('units' in p && typeof p.units === 'string') out.unit = p.units;
     if ('decimals' in p && numOrNull(p.decimals) !== null) out.decimals = p.decimals | 0;
     if ('min' in p && numOrNull(p.min) !== null) out.min = p.min;
