@@ -108,6 +108,23 @@ pub struct ProjectConfig {
     /// The I2C bus of the board shared by its blocks and expanders (`[i2c]`).
     #[serde(default, skip_serializing_if = "I2cConfig::is_default")]
     pub i2c: I2cConfig,
+    /// Virtual Zigbee devices on ESP32-C6 (`[[zigbee_device]]`), each owning its own
+    /// `zigbee-rs` stack slot, EUI-64 address, and flash storage region.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zigbee_device: Vec<ZigbeeVirtualDevice>,
+}
+
+/// One independent virtual Zigbee device inside an ESP32-C6 project (`[[zigbee_device]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZigbeeVirtualDevice {
+    /// Stable identifier (e.g. `zb_dev_1`).
+    pub id: String,
+    /// User-visible name (e.g. `Свет`, `Розетки`, `Климат`).
+    pub name: String,
+    /// Radio/storage slot index (`0..=3`).
+    pub slot: u8,
+    /// Category: `"light"` (`0x0100`), `"plug"` (`0x0051`), or `"temp"` (`0x0302`).
+    pub kind: String,
 }
 
 /// The shared I2C bus: its SDA and SCL pins (`[i2c]`). `-1` means not set.

@@ -5,6 +5,7 @@ import type { MenuItem } from "@/components/ContextMenu";
 import { Switch } from "@/components/Switch";
 import { Empty, SubGroup, TreeRow } from "@/components/treeParts";
 import { SettingsIcon } from "@/components/SettingsIcon";
+import { ZigbeeDeviceDialog } from "@/components/ZigbeeDeviceDialog";
 import { UartDialog } from "@/components/UartDialog";
 import { UartReadDialog } from "@/components/UartReadDialog";
 import { I2cDialog } from "@/components/I2cDialog";
@@ -220,8 +221,10 @@ export function ModbusFolder({ groups, actions, enabled, tcpAvailable = false }:
 /** «Радио → Zigbee» (ESP32-C6). */
 function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusActions }) {
   const bus = useBus(actions);
+  const [dialogOpen, setDialogOpen] = useState(false);
   if (!zigbee) return null;
   const sensors = zigbee.sensors ?? [];
+  const devices = zigbee.devices ?? [];
   const toggle = async (on: boolean) => {
     try {
       await api.serviceEdit({ action: "toggle", kind: "zigbee", on });
@@ -233,19 +236,53 @@ function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusAc
   };
   return (
     <div>
+      {dialogOpen && (
+        <ZigbeeDeviceDialog
+          onClose={() => setDialogOpen(false)}
+          onSaved={actions.onReload}
+        />
+      )}
       <div className="flex items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs hover:bg-accent/60">
         <span className={cn("min-w-0 flex-1 truncate font-medium", !zigbee.enabled && "text-muted-foreground")}>Zigbee</span>
         <Switch checked={zigbee.enabled} label={zigbee.enabled ? "Выключить Zigbee" : "Включить Zigbee"} onChange={(on) => void toggle(on)} />
       </div>
       {zigbee.enabled && <div className="my-1.5 pl-3">
         {zigbee.join.map((row) => <BlockLine key={row.id} row={{ ...row, caption: "Подключение к сети" }} actions={actions} managed />)}
-        {(zigbee.join.length > 0 || zigbee.on_off.length > 0) && <SubGroup title="Вкл/выкл" count={zigbee.on_off.length}
-          defaultOpen={false} addTitle={zigbee.join.length > 0 && zigbee.on_off.length === 0 ? "Добавить Zigbee Вкл/выкл" : undefined}
+        {zigbee.join.length > 0 && <SubGroup
+          title="Виртуальные устройства"
+          count={devices.length}
+          defaultOpen
+          addTitle={devices.length < 4 ? "Создать виртуальное устройство Zigbee" : undefined}
+          onAdd={() => setDialogOpen(true)}
+        >
+          {devices.length === 0 && <Empty>Пусто</Empty>}
+          {devices.map((dev) => (
+            <SubGroup
+              key={dev.id}
+              title={`${dev.name} · S${dev.slot} (${dev.kind_label})`}
+              count={dev.endpoints.length}
+              defaultOpen
+              addTitle={dev.endpoints.length < 16 ? `Добавить Endpoint в «${dev.name}»` : undefined}
+              expandOnAdd
+              onAdd={() => bus({ action: "zigbee_endpoint_add", device_id: dev.id })}
+            >
+              {dev.endpoints.length === 0 && <Empty>Нажми «+», чтобы добавить Endpoint</Empty>}
+              {dev.endpoints.map((ep) => <BlockLine key={ep.id} row={ep} actions={actions} />)}
+              <button
+                type="button"
+                className="mt-0.5 rounded px-2 py-0.5 text-[11px] text-destructive hover:bg-accent/60"
+                onClick={() => bus({ action: "zigbee_device_remove", id: dev.id })}
+              >Удалить устройство</button>
+            </SubGroup>
+          ))}
+        </SubGroup>}
+        {zigbee.on_off.length > 0 && <SubGroup title="Вкл/выкл" count={zigbee.on_off.length}
+          defaultOpen addTitle={zigbee.join.length > 0 ? "Добавить Zigbee Вкл/выкл" : undefined}
           expandOnAdd onAdd={() => bus({ action: "add", kind: "zigbee_on_off" })}>
           {zigbee.on_off.map((row) => <BlockLine key={row.id} row={row} actions={actions} />)}
         </SubGroup>}
-        {zigbee.sensors && (zigbee.join.length > 0 || sensors.length > 0) && <SubGroup title="Датчики (эксперимент)" count={sensors.length}
-          defaultOpen={sensors.length > 0} addTitle={zigbee.join.length > 0 && sensors.length < 4 ? "Добавить датчик Zigbee" : undefined}
+        {zigbee.sensors && sensors.length > 0 && <SubGroup title="Датчики (эксперимент)" count={sensors.length}
+          defaultOpen addTitle={zigbee.join.length > 0 && sensors.length < 4 ? "Добавить датчик Zigbee" : undefined}
           expandOnAdd onAdd={() => bus({ action: "add", kind: "zigbee_sensor_probe" })}>
           {sensors.map((row) => <BlockLine key={row.id} row={row} actions={actions} />)}
         </SubGroup>}

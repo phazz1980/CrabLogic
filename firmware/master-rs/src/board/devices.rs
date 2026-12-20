@@ -10,7 +10,7 @@ use crab_kernel::lease::{Fault, Hal, PinUse};
 use esp_idf_svc::sys;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-#[cfg(chip = "esp32c6")]
+#[cfg(all(chip = "esp32c6", not(feature = "zigbee-rs")))]
 extern "C" {
     fn crab_zigbee_call(command: i32, value: i32, sensor_mask: i32, bounds: i32) -> i32;
     fn crab_zigbee_close_pairing();
@@ -39,8 +39,15 @@ fn zigbee_call(command: i32, value: i32, sensor_mask: i32, bounds: i32) -> i32 {
             0
         };
     }
+    #[cfg(feature = "zigbee-rs")]
+    {
+        super::zigbee_rs::call(command, value, sensor_mask, bounds)
+    }
+    #[cfg(not(feature = "zigbee-rs"))]
     // SAFETY: the shim accepts integers and communicates with the Zigbee task by atomics.
-    unsafe { crab_zigbee_call(command, value, sensor_mask, bounds) }
+    unsafe {
+        crab_zigbee_call(command, value, sensor_mask, bounds)
+    }
 }
 
 /// Pins a module may drive on the C3: 11–17 are the SPI flash, 18–19 the USB console.
@@ -268,6 +275,9 @@ impl BoardDevices {
     #[cfg(chip = "esp32c6")]
     fn stop_zigbee_pairing(&mut self) {
         if std::mem::take(&mut self.owns_zigbee_window) {
+            #[cfg(feature = "zigbee-rs")]
+            super::zigbee_rs::close_pairing();
+            #[cfg(not(feature = "zigbee-rs"))]
             // SAFETY: the shim only closes the window under its lock; it does not call the SDK.
             unsafe { crab_zigbee_close_pairing() };
         }

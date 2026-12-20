@@ -30,9 +30,20 @@ pub struct NetworkTree {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ZigbeeDeviceTree {
+    pub id: String,
+    pub name: String,
+    pub slot: u8,
+    pub kind: String,
+    pub kind_label: String,
+    pub endpoints: Vec<crate::buses::BlockRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ZigbeeTree {
     pub enabled: bool,
     pub join: Vec<crate::buses::BlockRow>,
+    pub devices: Vec<ZigbeeDeviceTree>,
     pub on_off: Vec<crate::buses::BlockRow>,
     pub sensors: Vec<crate::buses::BlockRow>,
 }
@@ -264,7 +275,82 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
             ZigbeeTree {
                 enabled: p.zigbee_enabled(),
                 join: blocks("zigbee_join"),
-                on_off: blocks("zigbee_on_off"),
+                devices: p
+                    .config
+                    .zigbee_device
+                    .iter()
+                    .map(|dev| {
+                        let kind_label = match dev.kind.as_str() {
+                            "light" => "Лампочка · 0x0100",
+                            "plug" => "Розетка · 0x0051",
+                            "temp" => "Температура · 0x0302",
+                            _ => dev.kind.as_str(),
+                        }
+                        .to_owned();
+                        let endpoints = logic
+                            .blocks
+                            .iter()
+                            .filter(|b| {
+                                matches!(
+                                    b.params.get("device"),
+                                    Some(crab_core::ParamValue::Text(v)) if v == &dev.id
+                                )
+                            })
+                            .map(|b| {
+                                let ep = match b
+                                    .params
+                                    .get("endpoint")
+                                    .or_else(|| b.params.get("slot"))
+                                {
+                                    Some(crab_core::ParamValue::Int(v)) => *v,
+                                    _ => 1,
+                                };
+                                crate::buses::BlockRow {
+                                    id: b.id.clone(),
+                                    caption: format!("EP{ep} ({})", b.id),
+                                    ty: String::new(),
+                                    placed: placed(&b.id),
+                                }
+                            })
+                            .collect();
+                        ZigbeeDeviceTree {
+                            id: dev.id.clone(),
+                            name: dev.name.clone(),
+                            slot: dev.slot,
+                            kind: dev.kind.clone(),
+                            kind_label,
+                            endpoints,
+                        }
+                    })
+                    .collect(),
+                on_off: logic
+                    .blocks
+                    .iter()
+                    .filter(|b| {
+                        b.kind == "zigbee_on_off"
+                            && !matches!(
+                                b.params.get("device"),
+                                Some(crab_core::ParamValue::Text(v)) if !v.is_empty()
+                            )
+                    })
+                    .map(|b| {
+                        let dk = match b.params.get("device_kind") {
+                            Some(crab_core::ParamValue::Int(v)) => *v,
+                            _ => 0,
+                        };
+                        let ep = match b.params.get("endpoint") {
+                            Some(crab_core::ParamValue::Int(v)) => *v,
+                            _ => 1,
+                        };
+                        let family = if dk == 1 { "Розетка" } else { "Лампочка" };
+                        crate::buses::BlockRow {
+                            id: b.id.clone(),
+                            caption: format!("{family} EP{ep} ({})", b.id),
+                            ty: String::new(),
+                            placed: placed(&b.id),
+                        }
+                    })
+                    .collect(),
                 sensors: logic
                     .blocks
                     .iter()

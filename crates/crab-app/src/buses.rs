@@ -170,6 +170,24 @@ pub enum BusEdit {
     },
     /// Clears the shared I2C bus: the board's default bus applies again.
     I2cClear,
+    /// Creates an independent virtual Zigbee device (`[[zigbee_device]]`) on a free slot (0..=3).
+    ZigbeeDeviceAdd {
+        kind: String,
+        name: String,
+    },
+    /// Deletes a virtual Zigbee device and all endpoint blocks attached to it.
+    ZigbeeDeviceRemove {
+        id: String,
+    },
+    /// Adds the next endpoint block inside an existing virtual Zigbee device.
+    ZigbeeEndpointAdd {
+        device_id: String,
+    },
+    /// Moves an existing endpoint block to another compatible virtual Zigbee device.
+    ZigbeeEndpointMove {
+        block_id: String,
+        device_id: String,
+    },
 }
 
 /// The shared I2C bus of the project («Шина I2C»).
@@ -854,22 +872,46 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                         .filter(|b| b.kind == "zigbee_sensor_probe")
                         .map(sensor_profile_slot)
                         .collect();
-                    let (profile, slot) = [(0, 1), (1, 1), (0, 2), (1, 2)]
+                    let (profile, slot) = [(0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)]
                         .into_iter()
                         .find(|p| !used.contains(p))
-                        .ok_or("Все четыре места для датчиков Zigbee заняты")?;
+                        .ok_or("Все шесть мест для датчиков Zigbee заняты")?;
                     let id = add_waiting(p, lib, kind)?;
                     set(p, &id, "profile", ParamValue::Int(profile))?;
                     set(p, &id, "slot", ParamValue::Int(slot))?;
                     return Ok(());
                 }
+                if kind == "zigbee_on_off" {
+                    if !p.logic.blocks.iter().any(|b| b.kind == "zigbee_join") {
+                        return Err("Сначала добавь блок подключения к сети Zigbee".into());
+                    }
+                    let used: HashSet<(i64, i64)> = p
+                        .logic
+                        .blocks
+                        .iter()
+                        .filter(|b| b.kind == "zigbee_on_off")
+                        .map(|b| {
+                            let dk = match b.params.get("device_kind") {
+                                Some(ParamValue::Int(v)) => *v,
+                                _ => 0,
+                            };
+                            let ep = match b.params.get("endpoint") {
+                                Some(ParamValue::Int(v)) => *v,
+                                _ => 1,
+                            };
+                            (dk, ep)
+                        })
+                        .collect();
+                    let next_ep = (1..=16)
+                        .find(|ep| !used.contains(&(0, *ep)))
+                        .ok_or("Все 16 Endpoint для лампочек Zigbee заняты")?;
+                    let id = add_waiting(p, lib, kind)?;
+                    set(p, &id, "device_kind", ParamValue::Int(0))?;
+                    set(p, &id, "endpoint", ParamValue::Int(next_ep))?;
+                    return Ok(());
+                }
                 if p.logic.blocks.iter().any(|b| b.kind == *kind) {
                     return Err("Такой блок Zigbee уже есть".into());
-                }
-                if kind == "zigbee_on_off"
-                    && !p.logic.blocks.iter().any(|b| b.kind == "zigbee_join")
-                {
-                    return Err("Сначала добавь блок подключения к сети Zigbee".into());
                 }
                 return add_waiting(p, lib, kind).map(drop);
             }
@@ -973,6 +1015,158 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
             };
             let id = p.add_block(lib, MENU, pos).map_err(|e| e.to_string())?;
             set(p, &id, "display", ParamValue::Text(display.clone()))
+        }
+        BusEdit::ZigbeeDeviceAdd { kind, name } => {
+            if !p.has_zigbee_controller() || !p.zigbee_enabled() {
+                return Err("Сначала включи Zigbee в разделе «Радио» для ESP32-C6".into());
+            }
+            if !p.logic.blocks.iter().any(|b| b.kind == "zigbee_join") {
+                return Err("Сначала добавь блок подключения к сети Zigbee".into());
+            }
+            if !matches!(kind.as_str(), "light" | "plug" | "temp") {
+                return Err(format!("Неизвестный тип виртуального устройства: «{kind}»"));
+            }
+            let used_slots: HashSet<u8> = p.config.zigbee_device.iter().map(|d| d.slot).collect();
+            let slot = (0u8..4)
+                .find(|s| !used_slots.contains(s))
+                .ok_or("Достигнут лимит: не более 4 виртуальных устройств Zigbee")?;
+            let mut n = 1usize;
+            let id = loop {
+                let candidate = format!("zb_dev_{n}");
+                if !p.config.zigbee_device.iter().any(|d| d.id == candidate) {
+                    break candidate;
+                }
+                n += 1;
+            };
+            let default_name = match kind.as_str() {
+                "light" => format!("Свет {}", slot + 1),
+                "plug" => format!("Розетки {}", slot + 1),
+                "temp" => format!("Климат {}", slot + 1),
+                _ => format!("Устройство {}", slot + 1),
+            };
+            let trimmed = name.trim();
+            let final_name = if trimmed.is_empty() {
+                default_name
+            } else {
+                trimmed.to_owned()
+            };
+            p.config.zigbee_device.push(crab_core::project::ZigbeeVirtualDevice {
+                id,
+                name: final_name,
+                slot,
+                kind: kind.clone(),
+            });
+            Ok(())
+        }
+        BusEdit::ZigbeeDeviceRemove { id } => {
+            let before = p.config.zigbee_device.len();
+            p.config.zigbee_device.retain(|d| d.id != *id);
+            if p.config.zigbee_device.len() == before {
+                return Err(format!("Нет виртуального устройства «{id}»"));
+            }
+            let children: Vec<String> = p
+                .logic
+                .blocks
+                .iter()
+                .filter(|b| {
+                    matches!(b.params.get("device"), Some(ParamValue::Text(v)) if v == id)
+                })
+                .map(|b| b.id.clone())
+                .collect();
+            children
+                .iter()
+                .try_for_each(|bid| p.remove_block(bid))
+                .map_err(|e| e.to_string())
+        }
+        BusEdit::ZigbeeEndpointAdd { device_id } => {
+            if !p.has_zigbee_controller() || !p.zigbee_enabled() {
+                return Err("Сначала включи Zigbee в разделе «Радио» для ESP32-C6".into());
+            }
+            let dev = p
+                .config
+                .zigbee_device
+                .iter()
+                .find(|d| d.id == *device_id)
+                .cloned()
+                .ok_or_else(|| format!("Нет виртуального устройства «{device_id}»"))?;
+            let (block_kind, device_kind_param) = match dev.kind.as_str() {
+                "light" => ("zigbee_on_off", Some(0)),
+                "plug" => ("zigbee_on_off", Some(1)),
+                "temp" => ("zigbee_sensor_probe", None),
+                _ => return Err(format!("Неизвестный тип устройства: «{}»", dev.kind)),
+            };
+            let used_eps: HashSet<i64> = p
+                .logic
+                .blocks
+                .iter()
+                .filter(|b| {
+                    matches!(b.params.get("device"), Some(ParamValue::Text(v)) if v == device_id)
+                })
+                .filter_map(|b| match b.params.get("endpoint").or_else(|| b.params.get("slot")) {
+                    Some(ParamValue::Int(v)) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            let next_ep = (1i64..=16)
+                .find(|ep| !used_eps.contains(ep))
+                .ok_or("Все 16 Endpoint для этого устройства заняты")?;
+            let bid = add_waiting(p, lib, block_kind)?;
+            set(p, &bid, "device", ParamValue::Text(device_id.clone()))?;
+            if let Some(dk) = device_kind_param {
+                set(p, &bid, "device_kind", ParamValue::Int(dk))?;
+                set(p, &bid, "endpoint", ParamValue::Int(next_ep))?;
+            } else {
+                set(p, &bid, "profile", ParamValue::Int(0))?;
+                set(p, &bid, "slot", ParamValue::Int(((next_ep - 1) % 2) + 1))?;
+            }
+            Ok(())
+        }
+        BusEdit::ZigbeeEndpointMove { block_id, device_id } => {
+            let block = p
+                .logic
+                .block(block_id)
+                .cloned()
+                .ok_or_else(|| format!("Нет блока «{block_id}»"))?;
+            let dev = p
+                .config
+                .zigbee_device
+                .iter()
+                .find(|d| d.id == *device_id)
+                .cloned()
+                .ok_or_else(|| format!("Нет виртуального устройства «{device_id}»"))?;
+            let compatible = matches!(
+                (block.kind.as_str(), dev.kind.as_str()),
+                ("zigbee_on_off", "light" | "plug") | ("zigbee_sensor_probe", "temp")
+            );
+            if !compatible {
+                return Err("Категория целевого устройства несовместима с этим типом Endpoint".into());
+            }
+            let used_eps: HashSet<i64> = p
+                .logic
+                .blocks
+                .iter()
+                .filter(|b| {
+                    b.id != *block_id
+                        && matches!(b.params.get("device"), Some(ParamValue::Text(v)) if v == device_id)
+                })
+                .filter_map(|b| match b.params.get("endpoint").or_else(|| b.params.get("slot")) {
+                    Some(ParamValue::Int(v)) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            let next_ep = (1i64..=16)
+                .find(|ep| !used_eps.contains(ep))
+                .ok_or("Все 16 Endpoint для целевого устройства заняты")?;
+            set(p, block_id, "device", ParamValue::Text(device_id.clone()))?;
+            if block.kind == "zigbee_on_off" {
+                let dk = if dev.kind == "plug" { 1 } else { 0 };
+                set(p, block_id, "device_kind", ParamValue::Int(dk))?;
+                set(p, block_id, "endpoint", ParamValue::Int(next_ep))?;
+            } else {
+                set(p, block_id, "profile", ParamValue::Int(0))?;
+                set(p, block_id, "slot", ParamValue::Int(((next_ep - 1) % 2) + 1))?;
+            }
+            Ok(())
         }
         BusEdit::Remove { id } => {
             if p.logic

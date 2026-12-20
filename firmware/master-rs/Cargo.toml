@@ -13,6 +13,15 @@ build = "build.rs"
 # Test commands of the master (`selftest panic`, `selftest hang`, `pulsetest`, `pulsebench`): only in test builds
 # (`cargo build --release --features selftest`), never in a released firmware (specs/safety-audit).
 selftest = []
+zigbee-rs = [
+    "dep:zigbee",
+    "dep:zigbee-types",
+    "dep:zigbee-mac",
+    "dep:zigbee-cluster-library",
+    "dep:embedded-hal-async",
+    "dep:embedded-storage-async",
+    "dep:heapless",
+]
 
 [dependencies]
 crab-kernel = { path = "../../crates/crab-kernel", default-features = false }
@@ -21,6 +30,13 @@ crab-kernel = { path = "../../crates/crab-kernel", default-features = false }
 esp-idf-svc = { version = "0.51", features = ["binstart", "native"] }
 crab-sparkplug = { path = "../../crates/crab-sparkplug" }
 crab-netfind = { path = "../../crates/crab-netfind" }
+zigbee = { path = "../../experiments/zigbee-rs-lab/upstream/zigbee", features = ["storage"], optional = true }
+zigbee-types = { path = "../../experiments/zigbee-rs-lab/upstream/zigbee-types", optional = true }
+zigbee-mac = { path = "../../experiments/zigbee-rs-lab/upstream/zigbee-mac", optional = true }
+zigbee-cluster-library = { path = "../../experiments/zigbee-rs-lab/upstream/zigbee-cluster-library", optional = true }
+embedded-hal-async = { version = "1.0", optional = true }
+embedded-storage-async = { version = "0.4", optional = true }
+heapless = { version = "0.9", optional = true }
 
 [build-dependencies]
 embuild = { version = "0.33", features = ["espidf"] }
@@ -32,7 +48,7 @@ wat = "1"
 esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
 
 [[package.metadata.esp-idf-sys.extra_components]]
-component_dirs = ["components/crab_wamr", "components/crab_zigbee"]
+component_dirs = ["components/crab_wamr"]
 
 [profile.release]
 opt-level = 3

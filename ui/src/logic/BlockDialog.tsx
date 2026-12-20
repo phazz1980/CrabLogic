@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as api from "@crab/shared/api";
+import type { ZigbeeDeviceTree } from "@crab/shared/api";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,6 +23,8 @@ export interface BlockDialogProps {
  */
 export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onRenamed }: BlockDialogProps) {
   const [docs, setDocs] = useState<string | null>(null);
+  const [zbDevices, setZbDevices] = useState<ZigbeeDeviceTree[]>([]);
+  const [zbDeviceId, setZbDeviceId] = useState<string>("");
   // Values at opening: «Отмена» puts them back (the edits themselves apply at once).
   const initial = useRef<Record<string, unknown> | null>(null);
 
@@ -29,11 +32,28 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
   useEffect(() => {
     let cancelled = false;
     setDocs(null);
+    setZbDevices([]);
+    setZbDeviceId("");
     api.blockInfo(blockId).then(
       (info) => {
         if (cancelled) return;
         initial.current ??= Object.fromEntries(info.params.map((p) => [p.name, p.value]));
         setDocs(info.docs ?? null);
+        if (info.kind === "zigbee_on_off" || info.kind === "zigbee_sensor_probe") {
+          const cur = info.params.find((p) => p.name === "device")?.value;
+          setZbDeviceId(typeof cur === "string" ? cur : "");
+          api.networkTree().then(
+            (tree) => {
+              if (cancelled) return;
+              const all = tree.zigbee?.devices ?? [];
+              const compatible = all.filter((d) =>
+                info.kind === "zigbee_on_off" ? d.kind === "light" || d.kind === "plug" : d.kind === "temp",
+              );
+              setZbDevices(compatible);
+            },
+            () => {},
+          );
+        }
       },
       () => {
         // The parameters column reports the error; the help just stays empty.
@@ -43,6 +63,16 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
       cancelled = true;
     };
   }, [blockId]);
+
+  const moveZbDevice = async (deviceId: string) => {
+    try {
+      await api.busEdit({ action: "zigbee_endpoint_move", block_id: blockId, device_id: deviceId });
+      setZbDeviceId(deviceId);
+      await onEdited();
+    } catch (e) {
+      onError(e);
+    }
+  };
 
   const rename = async (input: HTMLInputElement) => {
     // Links are written `block.port`: no spaces or dots in a name.
@@ -115,6 +145,22 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
         </CardHeader>
         <CardContent className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-2 pt-0 md:flex-row">
           <div className="min-h-0 overflow-y-auto md:w-[24rem] md:shrink-0">
+            {zbDevices.length > 0 && (
+              <label className="mb-2 flex flex-col gap-1 border-b border-border pb-2 text-xs">
+                <span className="text-muted-foreground">Виртуальное устройство</span>
+                <select
+                  className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  value={zbDeviceId}
+                  onChange={(e) => void moveZbDevice(e.target.value)}
+                >
+                  {zbDevices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} · S{d.slot} ({d.kind_label})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <PropertiesPanel blockId={blockId} revision={revision} onEdited={onEdited} onError={onError} />
           </div>
           {docs && (

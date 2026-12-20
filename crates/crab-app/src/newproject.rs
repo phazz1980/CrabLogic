@@ -571,6 +571,7 @@ fn blank_project(path: &Path, name: &str) -> Project {
             retain: Default::default(),
             run: Default::default(),
             i2c: Default::default(),
+            zigbee_device: Vec::new(),
         },
         logic: Default::default(),
         layout: Default::default(),

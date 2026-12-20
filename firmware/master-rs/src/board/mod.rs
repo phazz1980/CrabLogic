@@ -16,6 +16,8 @@
 
 mod analog;
 mod bus;
+#[cfg(all(chip = "esp32c6", feature = "zigbee-rs"))]
+pub mod zigbee_rs;
 mod coredump;
 mod count;
 mod devices;

@@ -208,7 +208,11 @@ export type BusEdit =
   | { action: "add_device"; master: string }
   | { action: "add_tag"; owner: string }
   | { action: "remove"; id: string }
-  | { action: "display_menu"; display: string; on: boolean };
+  | { action: "display_menu"; display: string; on: boolean }
+  | { action: "zigbee_device_add"; kind: "light" | "plug" | "temp"; name: string }
+  | { action: "zigbee_device_remove"; id: string }
+  | { action: "zigbee_endpoint_add"; device_id: string }
+  | { action: "zigbee_endpoint_move"; block_id: string; device_id: string };
 
 /** The «Сеть» folder: services are hidden blocks, their settings are the block's parameters. */
 export interface NetworkTree {
@@ -224,9 +228,19 @@ export interface NetworkTree {
   pages: { name: string; widgets: WidgetItem[] }[];
 }
 
+export interface ZigbeeDeviceTree {
+  id: string;
+  name: string;
+  slot: number;
+  kind: "light" | "plug" | "temp" | string;
+  kind_label: string;
+  endpoints: BlockRow[];
+}
+
 export interface ZigbeeTree {
   enabled: boolean;
   join: BlockRow[];
+  devices?: ZigbeeDeviceTree[];
   on_off: BlockRow[];
   sensors?: BlockRow[];
 }

@@ -3,8 +3,7 @@ type = "zigbee_on_off"
 name = "Zigbee: Вкл/Выкл"
 symbol = "ZB On/Off"
 group = "Сеть"
-single = true
-description = "Стандартное Zigbee-устройство On/Off, endpoint 10. Фронт Set записывает Value. Out показывает состояние устройства."
+description = "Zigbee-устройство On/Off (лампочка 0x0100 или розетка 0x0051). Каждая категория получает свой стек и IEEE-адрес на ESP32-C6; однотипные каналы разделяются по Endpoint."
 
 [[input]]
 name = "set"
@@ -22,6 +21,39 @@ default = false
 name = "out"
 type = "bool"
 label = "Out"
+
+[[param]]
+name = "device_kind"
+label = "Категория устройства"
+type = "int"
+default = 0
+min = 0
+max = 1
+description = "0 — лампочка (слот S0, 0x0100); 1 — розетка (слот S1, 0x0051)"
+
+[[param.choice]]
+value = 0
+label = "Лампочка (0x0100)"
+
+[[param.choice]]
+value = 1
+label = "Розетка (0x0051)"
+
+[[param]]
+name = "device"
+label = "Виртуальное устройство"
+type = "text"
+default = ""
+description = "ID виртуального Zigbee-устройства (из дерева «Радио → Zigbee → Виртуальные устройства»)"
+
+[[param]]
+name = "endpoint"
+label = "Endpoint"
+type = "int"
+default = 1
+min = 1
+max = 16
+description = "Номер Endpoint внутри выбранной категории (1–16)"
 
 [[param]]
 name = "on_offline"
