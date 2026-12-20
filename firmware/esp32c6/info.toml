@@ -1,2 +1,2 @@
 version = "2.5.8"
-modcaps = "flashmod,abi5,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,tune1,esp32c6"
+modcaps = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbvirtual1,zbjoin60,zbreset1,tune1,journal1,esp32c6"
