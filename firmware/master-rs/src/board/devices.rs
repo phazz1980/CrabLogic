@@ -368,7 +368,7 @@ impl BoardDevices {
                 } else if op == 34 {
                     #[cfg(chip = "esp32c6")]
                     {
-                        if a(1) == 0 {
+                        if matches!(a(1), 0 | 18) {
                             self.owns_zigbee_window = true;
                         }
                         zigbee_call(a(1), a(2), a(3), a(4))

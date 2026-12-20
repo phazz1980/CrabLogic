@@ -197,6 +197,22 @@ export interface DisplayGroup {
   displays: { row: BlockRow; menu: boolean }[];
 }
 
+export type ZigbeeVirtualKind =
+  | "light"
+  | "plug"
+  | "temp"
+  | "dimmer"
+  | "color_light"
+  | "plug_meter"
+  | "motion"
+  | "contact"
+  | "illuminance"
+  | "thermostat"
+  | "switch"
+  | "button"
+  | "relay"
+  | "meter";
+
 export type BusEdit =
   | { action: "uart_toggle"; number: number; on: boolean }
   | { action: "uart_read_add"; port: number }
@@ -209,7 +225,7 @@ export type BusEdit =
   | { action: "add_tag"; owner: string }
   | { action: "remove"; id: string }
   | { action: "display_menu"; display: string; on: boolean }
-  | { action: "zigbee_device_add"; kind: "light" | "plug" | "temp"; name: string }
+  | { action: "zigbee_device_add"; kind: ZigbeeVirtualKind; name: string }
   | { action: "zigbee_device_remove"; id: string }
   | { action: "zigbee_endpoint_add"; device_id: string }
   | { action: "zigbee_endpoint_move"; block_id: string; device_id: string };
@@ -232,7 +248,7 @@ export interface ZigbeeDeviceTree {
   id: string;
   name: string;
   slot: number;
-  kind: "light" | "plug" | "temp" | string;
+  kind: ZigbeeVirtualKind | string;
   kind_label: string;
   endpoints: BlockRow[];
 }

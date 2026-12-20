@@ -593,6 +593,14 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
           ) : (
             info.params
               .filter((p) => !(varBlock && p.name === WRITE_ENABLE))
+              .filter((p) => {
+                if (info.kind !== "zigbee_on_off" && info.kind !== "zigbee_sensor_probe") return true;
+                if (p.name === "device") return false;
+                const assigned = !!info.params.find((param) => param.name === "device")?.value;
+                if (!assigned) return p.name !== "endpoint";
+                if (info.kind === "zigbee_on_off") return !["profile", "slot"].includes(p.name);
+                return !["device_kind", "profile", "slot"].includes(p.name);
+              })
               .map((p) => (
                 <ParamField
                   key={`${p.name}:${revision}`}

@@ -7,15 +7,98 @@ description = "Тестовый датчик ESP32-C6. Нужен экспери
 
 [[input]]
 name = "temp_centi"
+type = "float"
+label = "T °C"
+default = 0.0
+when = "(profile == 0 and use_temp) or profile == 4"
+
+[[input]]
+name = "humidity_centi"
 type = "int"
-label = "Температура ×100"
+label = "RH %"
 default = 0
+when = "profile == 0 and use_humidity"
+
+[[input]]
+name = "pressure_dkpa"
+type = "int"
+label = "P кПа"
+default = 1013
+when = "profile == 0 and use_pressure"
 
 [[input]]
 name = "open"
 type = "bool"
-label = "Открыто"
+label = "Откр."
 default = false
+when = "profile == 1"
+
+[[input]]
+name = "motion"
+type = "bool"
+label = "Движ."
+default = false
+when = "profile == 2"
+
+[[input]]
+name = "lux"
+type = "int"
+label = "Лк"
+default = 0
+when = "profile == 3"
+
+[[input]]
+name = "setpoint_centi"
+type = "float"
+label = "Уст. °C"
+default = 21.0
+when = "profile == 4"
+
+[[input]]
+name = "system_mode"
+type = "int"
+label = "Режим"
+default = 1
+when = "profile == 4"
+
+[[input]]
+name = "action"
+type = "int"
+label = "Нажатие"
+default = 0
+when = "profile == 5"
+
+[[input]]
+name = "power_w"
+type = "int"
+label = "Вт"
+default = 0
+when = "profile == 6"
+
+[[input]]
+name = "energy_wh"
+type = "int"
+label = "Вт·ч"
+default = 0
+when = "profile == 6"
+
+[[output]]
+name = "setpoint_out"
+type = "float"
+label = "Уст. °C"
+when = "profile == 4"
+
+[[output]]
+name = "mode_out"
+type = "int"
+label = "Режим"
+when = "profile == 4"
+
+[[output]]
+name = "heat_out"
+type = "bool"
+label = "Вых."
+when = "profile == 4"
 
 [[param]]
 name = "profile"
@@ -23,15 +106,36 @@ label = "Тип датчика"
 type = "int"
 default = 0
 min = 0
-max = 1
+max = 6
+show = "value"
 
 [[param.choice]]
 value = 0
-label = "Температура"
+label = "Климат (T + влажность + давление)"
 
 [[param.choice]]
 value = 1
 label = "Открытие двери/окна"
+
+[[param.choice]]
+value = 2
+label = "Движение (Occupancy)"
+
+[[param.choice]]
+value = 3
+label = "Освещённость (Lux)"
+
+[[param.choice]]
+value = 4
+label = "Термостат"
+
+[[param.choice]]
+value = 5
+label = "Кнопка (0=долгое, 1=один., 2=двойн.)"
+
+[[param.choice]]
+value = 6
+label = "Счётчик (Вт / Вт·ч)"
 
 [[param]]
 name = "slot"
@@ -40,3 +144,75 @@ type = "int"
 default = 1
 min = 1
 max = 2
+
+[[param]]
+name = "use_temp"
+static = true
+label = "Вход температуры (T °C)"
+type = "bool"
+default = true
+when = "profile == 0"
+
+[[param]]
+name = "use_humidity"
+static = true
+label = "Вход влажности (RH %)"
+type = "bool"
+default = false
+when = "profile == 0"
+
+[[param]]
+name = "use_pressure"
+static = true
+label = "Вход давления (P кПа)"
+type = "bool"
+default = false
+when = "profile == 0"
+
+[[param]]
+name = "hysteresis_centi"
+static = true
+label = "Гистерезис ×100 (°C)"
+type = "int"
+default = 50
+min = 0
+max = 500
+when = "profile == 4"
+description = "Полуширина зоны гистерезиса для выхода «Нагрев» (50 = ±0.5 °C)"
+
+[[param]]
+name = "therm_min"
+static = true
+label = "Мин. уставка (°C)"
+type = "int"
+default = 5
+min = -40
+max = 100
+when = "profile == 4"
+
+[[param]]
+name = "therm_max"
+static = true
+label = "Макс. уставка (°C)"
+type = "int"
+default = 40
+min = -40
+max = 120
+when = "profile == 4"
+
+[[param]]
+name = "device"
+label = "Виртуальное устройство"
+type = "string"
+default = ""
+description = "ID виртуального Zigbee-устройства (из дерева «Радио → Zigbee → Виртуальные устройства»)"
+
+[[param]]
+name = "endpoint"
+static = true
+label = "Endpoint"
+type = "int"
+default = 1
+min = 1
+max = 16
+description = "Номер Endpoint внутри устройства (1–16)"

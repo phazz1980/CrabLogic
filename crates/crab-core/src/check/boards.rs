@@ -65,6 +65,12 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
                     &block.id,
                     "Add the Zigbee network block before using Zigbee channels".to_owned(),
                 );
+            } else if !project.config.zigbee_device.is_empty() {
+                if block.kind == "zigbee_join" {
+                    if let Err(message) = project.zigbee_inventory() {
+                        report.block_error(DiagKind::BoardBlock, &block.id, message);
+                    }
+                }
             } else if block.kind == "zigbee_join"
                 && block.params.get("device_profile") == Some(&ParamValue::Int(1))
                 && (!project.logic.blocks.iter().any(|b| {
@@ -73,21 +79,24 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
                 }) || project.logic.blocks.iter().any(|b| {
                     b.kind == "zigbee_on_off"
                         || (b.kind == "zigbee_sensor_probe"
-                            && b.params.get("profile") == Some(&ParamValue::Int(1)))
+                            && matches!(b.params.get("profile"), Some(ParamValue::Int(1 | 2))))
                 }))
             {
                 report.block_error(DiagKind::BoardBlock, &block.id,
-                    "Профиль датчика температуры требует термодатчик; блоки Вкл/Выкл и открытия несовместимы".to_owned());
+                    "Профиль датчика температуры требует термодатчик; блоки Вкл/Выкл, открытия и движения несовместимы".to_owned());
             } else if block.kind == "zigbee_join"
                 && block.params.get("device_profile") == Some(&ParamValue::Int(2))
                 && project
                     .logic
                     .blocks
                     .iter()
-                    .any(|b| matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe"))
+                    .any(|b| b.kind == "zigbee_on_off")
             {
-                report.block_error(DiagKind::BoardBlock, &block.id,
-                    "Термостат использует собственные вход и выходы; отдельные датчики и Вкл/Выкл несовместимы".to_owned());
+                report.block_error(
+                    DiagKind::BoardBlock,
+                    &block.id,
+                    "Термостат несовместим с блоком Вкл/Выкл на одном endpoint 10".to_owned(),
+                );
             } else if block.kind == "zigbee_join"
                 && block.params.get("device_profile") == Some(&ParamValue::Int(2))
             {
@@ -112,7 +121,7 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
                     _ => None,
                 };
                 match (get("profile", 0), get("slot", 1)) {
-                    (Some(profile @ 0..=1), Some(slot @ 1..=2)) => {
+                    (Some(profile @ 0..=2), Some(slot @ 1..=2)) => {
                         if let Some(other) = zigbee_slots.insert((profile, slot), &block.id) {
                             report.block_error(
                                 DiagKind::BoardBlock,
@@ -127,7 +136,7 @@ pub(super) fn check_board_blocks(project: &Project, lib: &Library, report: &mut 
                     _ => report.block_error(
                         DiagKind::BoardBlock,
                         &block.id,
-                        "Sensor profile and slot must be fixed: profile 0..1, slot 1..2".to_owned(),
+                        "Sensor profile and slot must be fixed: profile 0..2, slot 1..2".to_owned(),
                     ),
                 }
             }

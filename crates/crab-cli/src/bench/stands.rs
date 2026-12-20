@@ -389,6 +389,7 @@ impl Builder {
             dashboard: None,
             path: PathBuf::from("bench").join(format!("{name}.crab")),
             config: ProjectConfig {
+                zigbee_device: Vec::new(),
                 project: ProjectInfo {
                     name: name.to_owned(),
                     description: String::new(),

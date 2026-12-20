@@ -1023,7 +1023,23 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
             if !p.logic.blocks.iter().any(|b| b.kind == "zigbee_join") {
                 return Err("Сначала добавь блок подключения к сети Zigbee".into());
             }
-            if !matches!(kind.as_str(), "light" | "plug" | "temp") {
+            if !matches!(
+                kind.as_str(),
+                "light"
+                    | "plug"
+                    | "temp"
+                    | "dimmer"
+                    | "color_light"
+                    | "plug_meter"
+                    | "motion"
+                    | "contact"
+                    | "illuminance"
+                    | "thermostat"
+                    | "switch"
+                    | "button"
+                    | "relay"
+                    | "meter"
+            ) {
                 return Err(format!("Неизвестный тип виртуального устройства: «{kind}»"));
             }
             let used_slots: HashSet<u8> = p.config.zigbee_device.iter().map(|d| d.slot).collect();
@@ -1042,6 +1058,17 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 "light" => format!("Свет {}", slot + 1),
                 "plug" => format!("Розетки {}", slot + 1),
                 "temp" => format!("Климат {}", slot + 1),
+                "dimmer" => format!("Диммер {}", slot + 1),
+                "color_light" => format!("RGB лампа {}", slot + 1),
+                "plug_meter" => format!("Розетка Вт {}", slot + 1),
+                "motion" => format!("Движение {}", slot + 1),
+                "contact" => format!("Открытие {}", slot + 1),
+                "illuminance" => format!("Освещённость {}", slot + 1),
+                "thermostat" => format!("Термостат {}", slot + 1),
+                "switch" => format!("Выключатель {}", slot + 1),
+                "button" => format!("Кнопка {}", slot + 1),
+                "relay" => format!("Реле {}", slot + 1),
+                "meter" => format!("Счётчик {}", slot + 1),
                 _ => format!("Устройство {}", slot + 1),
             };
             let trimmed = name.trim();
@@ -1069,7 +1096,8 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 .blocks
                 .iter()
                 .filter(|b| {
-                    matches!(b.params.get("device"), Some(ParamValue::Text(v)) if v == id)
+                    matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe")
+                        && matches!(b.params.get("device"), Some(ParamValue::Text(v)) if v == id)
                 })
                 .map(|b| b.id.clone())
                 .collect();
@@ -1089,10 +1117,21 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 .find(|d| d.id == *device_id)
                 .cloned()
                 .ok_or_else(|| format!("Нет виртуального устройства «{device_id}»"))?;
-            let (block_kind, device_kind_param) = match dev.kind.as_str() {
-                "light" => ("zigbee_on_off", Some(0)),
-                "plug" => ("zigbee_on_off", Some(1)),
-                "temp" => ("zigbee_sensor_probe", None),
+            let (block_kind, device_kind_param, profile_param) = match dev.kind.as_str() {
+                "light" => ("zigbee_on_off", Some(0), None),
+                "plug" => ("zigbee_on_off", Some(1), None),
+                "dimmer" => ("zigbee_on_off", Some(2), None),
+                "color_light" => ("zigbee_on_off", Some(3), None),
+                "plug_meter" => ("zigbee_on_off", Some(4), None),
+                "switch" => ("zigbee_on_off", Some(5), None),
+                "relay" => ("zigbee_on_off", Some(6), None),
+                "temp" => ("zigbee_sensor_probe", None, Some(0)),
+                "contact" => ("zigbee_sensor_probe", None, Some(1)),
+                "motion" => ("zigbee_sensor_probe", None, Some(2)),
+                "illuminance" => ("zigbee_sensor_probe", None, Some(3)),
+                "thermostat" => ("zigbee_sensor_probe", None, Some(4)),
+                "button" => ("zigbee_sensor_probe", None, Some(5)),
+                "meter" => ("zigbee_sensor_probe", None, Some(6)),
                 _ => return Err(format!("Неизвестный тип устройства: «{}»", dev.kind)),
             };
             let used_eps: HashSet<i64> = p
@@ -1100,7 +1139,8 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 .blocks
                 .iter()
                 .filter(|b| {
-                    matches!(b.params.get("device"), Some(ParamValue::Text(v)) if v == device_id)
+                    matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe")
+                        && matches!(b.params.get("device"), Some(ParamValue::Text(v)) if v == device_id)
                 })
                 .filter_map(|b| match b.params.get("endpoint").or_else(|| b.params.get("slot")) {
                     Some(ParamValue::Int(v)) => Some(*v),
@@ -1114,11 +1154,10 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
             set(p, &bid, "device", ParamValue::Text(device_id.clone()))?;
             if let Some(dk) = device_kind_param {
                 set(p, &bid, "device_kind", ParamValue::Int(dk))?;
-                set(p, &bid, "endpoint", ParamValue::Int(next_ep))?;
-            } else {
-                set(p, &bid, "profile", ParamValue::Int(0))?;
-                set(p, &bid, "slot", ParamValue::Int(((next_ep - 1) % 2) + 1))?;
+            } else if let Some(prof) = profile_param {
+                set(p, &bid, "profile", ParamValue::Int(prof))?;
             }
+            set(p, &bid, "endpoint", ParamValue::Int(next_ep))?;
             Ok(())
         }
         BusEdit::ZigbeeEndpointMove { block_id, device_id } => {
@@ -1136,7 +1175,13 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 .ok_or_else(|| format!("Нет виртуального устройства «{device_id}»"))?;
             let compatible = matches!(
                 (block.kind.as_str(), dev.kind.as_str()),
-                ("zigbee_on_off", "light" | "plug") | ("zigbee_sensor_probe", "temp")
+                (
+                    "zigbee_on_off",
+                    "light" | "plug" | "dimmer" | "color_light" | "plug_meter" | "switch" | "relay"
+                ) | (
+                    "zigbee_sensor_probe",
+                    "temp" | "motion" | "contact" | "illuminance" | "thermostat" | "button" | "meter"
+                )
             );
             if !compatible {
                 return Err("Категория целевого устройства несовместима с этим типом Endpoint".into());
@@ -1147,6 +1192,7 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 .iter()
                 .filter(|b| {
                     b.id != *block_id
+                        && matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe")
                         && matches!(b.params.get("device"), Some(ParamValue::Text(v)) if v == device_id)
                 })
                 .filter_map(|b| match b.params.get("endpoint").or_else(|| b.params.get("slot")) {
@@ -1159,13 +1205,36 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                 .ok_or("Все 16 Endpoint для целевого устройства заняты")?;
             set(p, block_id, "device", ParamValue::Text(device_id.clone()))?;
             if block.kind == "zigbee_on_off" {
-                let dk = if dev.kind == "plug" { 1 } else { 0 };
+                let current_dk = match block.params.get("device_kind") {
+                    Some(ParamValue::Int(v)) => *v,
+                    _ => 0,
+                };
+                let dk = match dev.kind.as_str() {
+                    "plug" => 1,
+                    "plug_meter" => 4,
+                    "switch" => 5,
+                    "relay" => 6,
+                    "light" | "dimmer" | "color_light" if matches!(current_dk, 0 | 2 | 3) => {
+                        current_dk
+                    }
+                    "dimmer" => 2,
+                    "color_light" => 3,
+                    _ => 0,
+                };
                 set(p, block_id, "device_kind", ParamValue::Int(dk))?;
-                set(p, block_id, "endpoint", ParamValue::Int(next_ep))?;
             } else {
-                set(p, block_id, "profile", ParamValue::Int(0))?;
-                set(p, block_id, "slot", ParamValue::Int(((next_ep - 1) % 2) + 1))?;
+                let prof = match dev.kind.as_str() {
+                    "contact" => 1,
+                    "motion" => 2,
+                    "illuminance" => 3,
+                    "thermostat" => 4,
+                    "button" => 5,
+                    "meter" => 6,
+                    _ => 0,
+                };
+                set(p, block_id, "profile", ParamValue::Int(prof))?;
             }
+            set(p, block_id, "endpoint", ParamValue::Int(next_ep))?;
             Ok(())
         }
         BusEdit::Remove { id } => {

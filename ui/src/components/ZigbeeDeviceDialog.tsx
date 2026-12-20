@@ -12,7 +12,7 @@ const field = "h-8 w-full rounded-md border border-input bg-background px-2 text
 
 /** Modal window to create an independent virtual Zigbee device on ESP32-C6. */
 export function ZigbeeDeviceDialog({ onClose, onSaved }: ZigbeeDeviceDialogProps) {
-  const [kind, setKind] = useState<"light" | "plug" | "temp">("light");
+  const [kind, setKind] = useState<api.ZigbeeVirtualKind>("light");
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -56,11 +56,19 @@ export function ZigbeeDeviceDialog({ onClose, onSaved }: ZigbeeDeviceDialogProps
               <select
                 className={field}
                 value={kind}
-                onChange={(e) => setKind(e.target.value as "light" | "plug" | "temp")}
+                onChange={(e) => setKind(e.target.value as api.ZigbeeVirtualKind)}
               >
-                <option value="light">Лампочка (0x0100)</option>
-                <option value="plug">Розетка (0x0051)</option>
-                <option value="temp">Температура (0x0302)</option>
+                <option value="light">Лампочка (On/Off, диммер, RGB)</option>
+                <option value="switch">Выключатель</option>
+                <option value="relay">Реле</option>
+                <option value="plug">Розетка (On/Off, энергомониторинг)</option>
+                <option value="button">Кнопка</option>
+                <option value="meter">Счётчик (Вт / Вт·ч)</option>
+                <option value="temp">Климат (температура, влажность, давление)</option>
+                <option value="thermostat">Термостат</option>
+                <option value="motion">Датчик движения</option>
+                <option value="contact">Датчик открытия двери/окна</option>
+                <option value="illuminance">Датчик освещённости</option>
               </select>
             </label>
             <label className="flex flex-col gap-1">

@@ -281,9 +281,20 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
                     .iter()
                     .map(|dev| {
                         let kind_label = match dev.kind.as_str() {
-                            "light" => "Лампочка · 0x0100",
-                            "plug" => "Розетка · 0x0051",
-                            "temp" => "Температура · 0x0302",
+                            "light" => "Лампочка",
+                            "plug" => "Розетка",
+                            "temp" => "Климат (T+RH+P)",
+                            "dimmer" => "Диммер",
+                            "color_light" => "RGB лампа",
+                            "plug_meter" => "Розетка (Вт/Вт·ч)",
+                            "motion" => "Движение",
+                            "contact" => "Открытие двери/окна",
+                            "illuminance" => "Освещённость",
+                            "thermostat" => "Термостат",
+                            "switch" => "Выключатель",
+                            "button" => "Кнопка",
+                            "relay" => "Реле",
+                            "meter" => "Счётчик",
                             _ => dev.kind.as_str(),
                         }
                         .to_owned();
@@ -291,23 +302,35 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
                             .blocks
                             .iter()
                             .filter(|b| {
-                                matches!(
+                                matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe") && matches!(
                                     b.params.get("device"),
                                     Some(crab_core::ParamValue::Text(v)) if v == &dev.id
                                 )
                             })
                             .map(|b| {
-                                let ep = match b
-                                    .params
-                                    .get("endpoint")
-                                    .or_else(|| b.params.get("slot"))
-                                {
-                                    Some(crab_core::ParamValue::Int(v)) => *v,
-                                    _ => 1,
+                                let label = match b.kind.as_str() {
+                                    "zigbee_on_off" => match b.params.get("device_kind") {
+                                        Some(crab_core::ParamValue::Int(1)) => "Розетка",
+                                        Some(crab_core::ParamValue::Int(2)) => "Диммер",
+                                        Some(crab_core::ParamValue::Int(3)) => "RGB лампа",
+                                        Some(crab_core::ParamValue::Int(4)) => "Розетка (Вт)",
+                                        Some(crab_core::ParamValue::Int(5)) => "Выключатель",
+                                        Some(crab_core::ParamValue::Int(6)) => "Реле",
+                                        _ => "Лампочка",
+                                    },
+                                    _ => match b.params.get("profile") {
+                                        Some(crab_core::ParamValue::Int(1)) => "Открытие",
+                                        Some(crab_core::ParamValue::Int(2)) => "Движение",
+                                        Some(crab_core::ParamValue::Int(3)) => "Освещённость",
+                                        Some(crab_core::ParamValue::Int(4)) => "Термостат",
+                                        Some(crab_core::ParamValue::Int(5)) => "Кнопка",
+                                        Some(crab_core::ParamValue::Int(6)) => "Счётчик",
+                                        _ => "Климат",
+                                    },
                                 };
                                 crate::buses::BlockRow {
                                     id: b.id.clone(),
-                                    caption: format!("EP{ep} ({})", b.id),
+                                    caption: label.to_owned(),
                                     ty: String::new(),
                                     placed: placed(&b.id),
                                 }
@@ -354,7 +377,7 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
                 sensors: logic
                     .blocks
                     .iter()
-                    .filter(|b| b.kind == "zigbee_sensor_probe")
+                    .filter(|b| b.kind == "zigbee_sensor_probe" && !matches!(b.params.get("device"),Some(crab_core::ParamValue::Text(v)) if !v.is_empty()))
                     .map(|b| {
                         let (profile, slot) = crate::buses::sensor_profile_slot(b);
                         let family = if profile == 0 {

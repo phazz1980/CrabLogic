@@ -255,7 +255,7 @@ function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusAc
           addTitle={devices.length < 4 ? "Создать виртуальное устройство Zigbee" : undefined}
           onAdd={() => setDialogOpen(true)}
         >
-          {devices.length === 0 && <Empty>Пусто</Empty>}
+          {devices.length === 0 && <Empty text="Пусто" />}
           {devices.map((dev) => (
             <SubGroup
               key={dev.id}
@@ -266,7 +266,7 @@ function ZigbeeFolder({ zigbee, actions }: { zigbee?: ZigbeeTree; actions: BusAc
               expandOnAdd
               onAdd={() => bus({ action: "zigbee_endpoint_add", device_id: dev.id })}
             >
-              {dev.endpoints.length === 0 && <Empty>Нажми «+», чтобы добавить Endpoint</Empty>}
+              {dev.endpoints.length === 0 && <Empty text="Нажми «+», чтобы добавить Endpoint" />}
               {dev.endpoints.map((ep) => <BlockLine key={ep.id} row={ep} actions={actions} />)}
               <button
                 type="button"

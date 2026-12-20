@@ -99,32 +99,313 @@ impl Emitter<'_, '_> {
         Ok(true)
     }
 
+    fn zigbee_trigger(&mut self, inst: &Instance) -> u32 {
+        let prev = self.state_i();
+        let trigger = self.tmp_i();
+        self.rising_edge(inst, Self::in_pos(inst, "join"), prev);
+        self.op(I::LocalSet(trigger));
+        if let Some(reset) = inst.lib.def.inputs.iter().position(|p| p.name == "reset") {
+            let armed = self.state_i();
+            self.flag(inst, reset);
+            self.op(I::If(BlockType::Empty));
+            self.op(I::GlobalGet(armed));
+            self.op(I::If(BlockType::Empty));
+            self.net_call(34, 6, A::C(1), A::C(0));
+            self.op(I::Drop);
+            self.op(I::End);
+            self.op(I::I32Const(0));
+            self.op(I::GlobalSet(armed));
+            // A simultaneous Join edge is discarded, never deferred until after Reset.
+            self.op(I::I32Const(0));
+            self.op(I::LocalSet(trigger));
+            self.op(I::Else);
+            self.op(I::I32Const(1));
+            self.op(I::GlobalSet(armed));
+            self.op(I::End);
+        }
+        trigger
+    }
     fn zigbee_block(&mut self, inst: &Instance) -> Result<(), WasmError> {
         self.extras.insert("zigbee");
-        if inst.block.kind == "zigbee_join" {
-            let prev = self.state_i();
-            let trigger = self.tmp_i();
-            self.rising_edge(inst, Self::in_pos(inst, "join"), prev);
-            self.op(I::LocalSet(trigger));
-            if let Some(reset) = inst.lib.def.inputs.iter().position(|p| p.name == "reset") {
-                let armed = self.state_i();
-                self.flag(inst, reset);
-                self.op(I::If(BlockType::Empty));
-                self.op(I::GlobalGet(armed));
-                self.op(I::If(BlockType::Empty));
-                self.net_call(34, 6, A::C(1), A::C(0));
-                self.op(I::Drop);
-                self.op(I::End);
-                self.op(I::I32Const(0));
-                self.op(I::GlobalSet(armed));
-                // A simultaneous Join edge is discarded, never deferred until after Reset.
-                self.op(I::I32Const(0));
+        let virtual_mode = !self.program.project.config.zigbee_device.is_empty();
+        let mut address = 0;
+        if virtual_mode {
+            self.extras.insert("zbvirtual2");
+            let ([kinds, low, high], addresses) = self
+                .program
+                .project
+                .zigbee_inventory()
+                .map_err(|e| self.unsupported(inst, &e))?;
+            if inst.block.kind == "zigbee_join" {
+                if self.named_param(inst, "device_profile")? == 2 {
+                    return Err(
+                        self.unsupported(inst, "Термостат несовместим с виртуальными устройствами")
+                    );
+                }
+                // Register per-endpoint kind overrides before starting the stacks (command 18).
+                for block in self
+                    .program
+                    .blocks
+                    .iter()
+                    .filter(|b| b.block.kind == "zigbee_on_off")
+                {
+                    if let Some(&ep_addr) = addresses.get(block.block.id.as_str()) {
+                        let dk = self.named_param(block, "device_kind").unwrap_or(0);
+                        let ek = match dk {
+                            1 => 2,  // plug
+                            2 => 4,  // dimmer
+                            3 => 5,  // color_light
+                            4 => 6,  // plug_meter
+                            5 => 11, // switch
+                            6 => 13, // relay
+                            _ => 1,  // light
+                        };
+                        self.net_call(34, 28, A::C(ek), A::C(ep_addr));
+                        self.op(I::Drop);
+                    }
+                }
+                let trigger = self.zigbee_trigger(inst);
+                self.op(I::LocalGet(trigger));
+                self.c_i(kinds << 1);
+                self.op(I::I32Or);
                 self.op(I::LocalSet(trigger));
-                self.op(I::Else);
-                self.op(I::I32Const(1));
-                self.op(I::GlobalSet(armed));
-                self.op(I::End);
+                self.net_call4(34, [A::C(18), A::L(trigger), A::C(low), A::C(high)]);
+                self.op(I::Drop);
+                for (name, cmd) in [("joined", 1), ("busy", 2), ("error", 3)] {
+                    self.net_call(34, cmd, A::C(0), A::C(0));
+                    self.set_named(inst, name, Ty::I);
+                }
+                return Ok(());
             }
+            address = addresses[inst.block.id.as_str()];
+            if inst.block.kind == "zigbee_sensor_probe" {
+                let profile = self.named_param(inst, "profile")?;
+                let v = self.tmp_i();
+                match profile {
+                    0 => {
+                        if self.named_param(inst, "use_temp").unwrap_or(1) != 0 {
+                            self.input_as(inst, Self::in_pos(inst, "temp_centi"), Ty::F);
+                            self.op(I::F32Const(100.0.into()));
+                            self.op(I::F32Mul);
+                            self.op(I::F32Nearest);
+                            self.op(I::I32TruncSatF32S);
+                            self.op(I::LocalSet(v));
+                            self.net_call(34, 11, A::L(v), A::C(address));
+                            self.op(I::Drop);
+                        }
+                        if self.named_param(inst, "use_humidity").unwrap_or(0) != 0 {
+                            self.input_as(inst, Self::in_pos(inst, "humidity_centi"), Ty::I);
+                            self.op(I::LocalSet(v));
+                            self.net_call(34, 16, A::L(v), A::C(address));
+                            self.op(I::Drop);
+                        }
+                        if self.named_param(inst, "use_pressure").unwrap_or(0) != 0 {
+                            self.input_as(inst, Self::in_pos(inst, "pressure_dkpa"), Ty::I);
+                            self.op(I::LocalSet(v));
+                            self.net_call(34, 17, A::L(v), A::C(address));
+                            self.op(I::Drop);
+                        }
+                    }
+                    1 => {
+                        self.flag(inst, Self::in_pos(inst, "open"));
+                        self.op(I::LocalSet(v));
+                        self.net_call(34, 20, A::L(v), A::C(address));
+                        self.op(I::Drop);
+                    }
+                    2 => {
+                        self.flag(inst, Self::in_pos(inst, "motion"));
+                        self.op(I::LocalSet(v));
+                        self.net_call(34, 19, A::L(v), A::C(address));
+                        self.op(I::Drop);
+                    }
+                    3 => {
+                        self.input_as(inst, Self::in_pos(inst, "lux"), Ty::I);
+                        self.op(I::LocalSet(v));
+                        self.net_call(34, 21, A::L(v), A::C(address));
+                        self.op(I::Drop);
+                    }
+                    4 => {
+                        let lo = self.named_param(inst, "therm_min").unwrap_or(5).clamp(-40, 100) * 100;
+                        let hi = self.named_param(inst, "therm_max").unwrap_or(40).clamp(-40, 120) * 100;
+                        let packed = (lo & 0xffff) | ((hi & 0xffff) << 16);
+                        self.net_call(34, 30, A::C(packed), A::C(address));
+                        self.op(I::Drop);
+                        self.input_as(inst, Self::in_pos(inst, "temp_centi"), Ty::F);
+                        self.op(I::F32Const(100.0.into()));
+                        self.op(I::F32Mul);
+                        self.op(I::F32Nearest);
+                        self.op(I::I32TruncSatF32S);
+                        self.op(I::LocalSet(v));
+                        self.net_call(34, 11, A::L(v), A::C(address));
+                        self.op(I::Drop);
+                        let sp_prev = self.state_i();
+                        self.input_as(inst, Self::in_pos(inst, "setpoint_centi"), Ty::F);
+                        self.op(I::F32Const(100.0.into()));
+                        self.op(I::F32Mul);
+                        self.op(I::F32Nearest);
+                        self.op(I::I32TruncSatF32S);
+                        self.op(I::LocalTee(v));
+                        self.op(I::GlobalGet(sp_prev));
+                        self.op(I::I32Ne);
+                        self.op(I::If(BlockType::Empty));
+                        self.op(I::LocalGet(v));
+                        self.op(I::GlobalSet(sp_prev));
+                        self.net_call(34, 25, A::L(v), A::C(address));
+                        self.op(I::Drop);
+                        self.op(I::End);
+                        // Map CrabLogic mode (0=off, 1=heat, 2=cool) -> ZCL SystemMode (0=off, 4=heat, 3=cool).
+                        let mode_prev = self.state_i();
+                        let mode_raw = self.tmp_i();
+                        self.input_as(inst, Self::in_pos(inst, "system_mode"), Ty::I);
+                        self.op(I::LocalTee(mode_raw));
+                        self.c_i(1);
+                        self.op(I::I32Eq);
+                        self.op(I::If(BlockType::Result(wasm_encoder::ValType::I32)));
+                        self.c_i(4);
+                        self.op(I::Else);
+                        self.op(I::LocalGet(mode_raw));
+                        self.c_i(2);
+                        self.op(I::I32Eq);
+                        self.op(I::If(BlockType::Result(wasm_encoder::ValType::I32)));
+                        self.c_i(3);
+                        self.op(I::Else);
+                        self.c_i(0);
+                        self.op(I::End);
+                        self.op(I::End);
+                        self.op(I::LocalTee(v));
+                        self.op(I::GlobalGet(mode_prev));
+                        self.op(I::I32Ne);
+                        self.op(I::If(BlockType::Empty));
+                        self.op(I::LocalGet(v));
+                        self.op(I::GlobalSet(mode_prev));
+                        self.net_call(34, 27, A::L(v), A::C(address));
+                        self.op(I::Drop);
+                        self.op(I::End);
+                        self.net_call(34, 24, A::C(0), A::C(address));
+                        self.op(I::F32ConvertI32S);
+                        self.op(I::F32Const(100.0.into()));
+                        self.op(I::F32Div);
+                        self.set_named(inst, "setpoint_out", Ty::F);
+                        // Map ZCL SystemMode (0=off, 4=heat, 3=cool) -> CrabLogic mode (0, 1, 2).
+                        let zcl_mode = self.tmp_i();
+                        self.net_call(34, 26, A::C(0), A::C(address));
+                        self.op(I::LocalTee(zcl_mode));
+                        self.c_i(4);
+                        self.op(I::I32Eq);
+                        self.op(I::If(BlockType::Result(wasm_encoder::ValType::I32)));
+                        self.c_i(1);
+                        self.op(I::Else);
+                        self.op(I::LocalGet(zcl_mode));
+                        self.c_i(3);
+                        self.op(I::I32Eq);
+                        self.op(I::If(BlockType::Result(wasm_encoder::ValType::I32)));
+                        self.c_i(2);
+                        self.op(I::Else);
+                        self.c_i(0);
+                        self.op(I::End);
+                        self.op(I::End);
+                        self.set_named(inst, "mode_out", Ty::I);
+                        // Single load output with hysteresis:
+                        // - mode == 4 (Heat): ON when temp < sp - hyst, OFF when temp >= sp + hyst
+                        // - mode == 3 (Cool): ON when temp > sp + hyst, OFF when temp <= sp - hyst
+                        // - otherwise (Off): false
+                        let hyst = self.named_param(inst, "hysteresis_centi").unwrap_or(50);
+                        let load_state = self.state_i();
+                        let t_cur = self.tmp_i();
+                        let sp_cur = self.tmp_i();
+                        let m_cur = self.tmp_i();
+                        self.input_as(inst, Self::in_pos(inst, "temp_centi"), Ty::F);
+                        self.op(I::F32Const(100.0.into()));
+                        self.op(I::F32Mul);
+                        self.op(I::F32Nearest);
+                        self.op(I::I32TruncSatF32S);
+                        self.op(I::LocalSet(t_cur));
+                        self.net_call(34, 24, A::C(0), A::C(address));
+                        self.op(I::LocalSet(sp_cur));
+                        self.net_call(34, 26, A::C(0), A::C(address));
+                        self.op(I::LocalTee(m_cur));
+                        self.c_i(4);
+                        self.op(I::I32Eq);
+                        self.op(I::If(BlockType::Empty));
+                        self.op(I::LocalGet(t_cur));
+                        self.op(I::LocalGet(sp_cur));
+                        self.c_i(hyst);
+                        self.op(I::I32Sub);
+                        self.op(I::I32LtS);
+                        self.op(I::If(BlockType::Empty));
+                        self.c_i(1);
+                        self.op(I::GlobalSet(load_state));
+                        self.op(I::End);
+                        self.op(I::LocalGet(t_cur));
+                        self.op(I::LocalGet(sp_cur));
+                        self.c_i(hyst);
+                        self.op(I::I32Add);
+                        self.op(I::I32GeS);
+                        self.op(I::If(BlockType::Empty));
+                        self.c_i(0);
+                        self.op(I::GlobalSet(load_state));
+                        self.op(I::End);
+                        self.op(I::Else);
+                        self.op(I::LocalGet(m_cur));
+                        self.c_i(3);
+                        self.op(I::I32Eq);
+                        self.op(I::If(BlockType::Empty));
+                        self.op(I::LocalGet(t_cur));
+                        self.op(I::LocalGet(sp_cur));
+                        self.c_i(hyst);
+                        self.op(I::I32Add);
+                        self.op(I::I32GtS);
+                        self.op(I::If(BlockType::Empty));
+                        self.c_i(1);
+                        self.op(I::GlobalSet(load_state));
+                        self.op(I::End);
+                        self.op(I::LocalGet(t_cur));
+                        self.op(I::LocalGet(sp_cur));
+                        self.c_i(hyst);
+                        self.op(I::I32Sub);
+                        self.op(I::I32LeS);
+                        self.op(I::If(BlockType::Empty));
+                        self.c_i(0);
+                        self.op(I::GlobalSet(load_state));
+                        self.op(I::End);
+                        self.op(I::Else);
+                        self.c_i(0);
+                        self.op(I::GlobalSet(load_state));
+                        self.op(I::End);
+                        self.op(I::End);
+                        self.op(I::GlobalGet(load_state));
+                        self.set_named(inst, "heat_out", Ty::I);
+                    }
+                    5 => {
+                        let act_prev = self.state_i();
+                        self.input_as(inst, Self::in_pos(inst, "action"), Ty::I);
+                        self.op(I::LocalTee(v));
+                        self.op(I::GlobalGet(act_prev));
+                        self.op(I::I32Ne);
+                        self.op(I::If(BlockType::Empty));
+                        self.op(I::LocalGet(v));
+                        self.op(I::GlobalSet(act_prev));
+                        self.net_call(34, 29, A::L(v), A::C(address));
+                        self.op(I::Drop);
+                        self.op(I::End);
+                    }
+                    6 => {
+                        self.input_as(inst, Self::in_pos(inst, "power_w"), Ty::I);
+                        self.op(I::LocalSet(v));
+                        self.net_call(34, 22, A::L(v), A::C(address));
+                        self.op(I::Drop);
+                        self.input_as(inst, Self::in_pos(inst, "energy_wh"), Ty::I);
+                        self.op(I::LocalSet(v));
+                        self.net_call(34, 23, A::L(v), A::C(address));
+                        self.op(I::Drop);
+                    }
+                    _ => return Err(self.unsupported(inst, "Invalid Zigbee sensor profile")),
+                }
+                return Ok(());
+            }
+        }
+        if inst.block.kind == "zigbee_join" {
+            let trigger = self.zigbee_trigger(inst);
             // The network block can be in another module. Pass the project-wide inventory
             // atomically with startup so legacy modules never change their descriptor.
             let mut sensor_mask = 0;
@@ -136,10 +417,15 @@ impl Emitter<'_, '_> {
             {
                 let profile = self.named_param(block, "profile")?;
                 let slot = self.named_param(block, "slot")?;
-                if !(0..=1).contains(&profile) || !(1..=2).contains(&slot) {
+                if !(0..=2).contains(&profile) || !(1..=2).contains(&slot) {
                     return Err(self.unsupported(block, "Invalid Zigbee sensor profile or slot"));
                 }
-                sensor_mask |= 1 << (2 * profile + slot - 1);
+                let bit = if profile < 2 {
+                    2 * profile + slot - 1
+                } else {
+                    6 + slot - 1
+                };
+                sensor_mask |= 1 << bit;
             }
             let device = self.named_param(inst, "device_profile")?;
             if device == 1 {
@@ -151,18 +437,20 @@ impl Emitter<'_, '_> {
                         .iter()
                         .any(|b| b.block.kind == "zigbee_on_off")
                 {
-                    return Err(self.unsupported(inst, "Профиль датчика температуры требует термодатчик; блоки Вкл/Выкл и открытия несовместимы"));
+                    return Err(self.unsupported(inst, "Профиль датчика температуры требует термодатчик; блоки Вкл/Выкл, открытия и движения несовместимы"));
                 }
                 self.extras.insert("zbprofile1");
             } else if device == 2 {
-                if sensor_mask != 0
-                    || self
-                        .program
-                        .blocks
-                        .iter()
-                        .any(|b| b.block.kind == "zigbee_on_off")
+                if self
+                    .program
+                    .blocks
+                    .iter()
+                    .any(|b| b.block.kind == "zigbee_on_off")
                 {
-                    return Err(self.unsupported(inst, "Термостат использует собственные вход и выходы; отдельные датчики и Вкл/Выкл несовместимы"));
+                    return Err(self.unsupported(
+                        inst,
+                        "Термостат несовместим с блоком Вкл/Выкл на одном endpoint 10",
+                    ));
                 }
                 self.extras.insert("zbtherm1");
             } else if device != 0 {
@@ -252,42 +540,128 @@ impl Emitter<'_, '_> {
             self.extras.insert("zbsensorcfg1");
             let profile = self.named_param(inst, "profile")?;
             let slot = self.named_param(inst, "slot")?;
-            if !(0..=1).contains(&profile) || !(1..=2).contains(&slot) {
+            if !(0..=2).contains(&profile) || !(1..=2).contains(&slot) {
                 return Err(self.unsupported(inst, "Invalid Zigbee sensor profile or slot"));
             }
-            let command = 7 + 2 * profile + slot - 1;
+            let command = if profile < 2 {
+                7 + 2 * profile + slot - 1
+            } else {
+                16 + slot - 1
+            };
             let value = self.tmp_i();
             if profile == 0 {
                 self.input_as(inst, Self::in_pos(inst, "temp_centi"), Ty::I);
-            } else {
+            } else if profile == 1 {
                 self.flag(inst, Self::in_pos(inst, "open"));
+            } else {
+                self.flag(inst, Self::in_pos(inst, "motion"));
             }
             self.op(I::LocalSet(value));
             self.net_call(34, command, A::L(value), A::C(0));
             self.op(I::Drop);
         } else {
-            let prev = self.state_i();
-            self.rising_edge(inst, Self::in_pos(inst, "set"), prev);
-            self.op(I::If(BlockType::Empty));
-            let value = self.tmp_i();
+            let set_prev = self.state_i();
+            let val_prev = self.state_i();
+            let set_cur = self.tmp_i();
+            let val_cur = self.tmp_i();
+            self.flag(inst, Self::in_pos(inst, "set"));
+            self.op(I::LocalSet(set_cur));
             self.flag(inst, Self::in_pos(inst, "value"));
-            self.op(I::LocalSet(value));
-            self.net_call(34, 5, A::L(value), A::C(0));
+            self.op(I::LocalSet(val_cur));
+            // Send when `set` has a rising edge, OR while `set` is held true and `value` changes.
+            self.op(I::LocalGet(set_cur));
+            self.op(I::If(BlockType::Empty));
+            self.op(I::GlobalGet(set_prev));
+            self.op(I::I32Eqz);
+            self.op(I::LocalGet(val_cur));
+            self.op(I::GlobalGet(val_prev));
+            self.op(I::I32Ne);
+            self.op(I::I32Or);
+            self.op(I::If(BlockType::Empty));
+            self.net_call(34, 5, A::L(val_cur), A::C(address));
             self.op(I::Drop);
             self.op(I::End);
+            self.op(I::End);
+            self.op(I::LocalGet(set_cur));
+            self.op(I::GlobalSet(set_prev));
+            self.op(I::LocalGet(val_cur));
+            self.op(I::GlobalSet(val_prev));
             let hold_offline = self.named_param(inst, "on_offline")? != 0;
             if hold_offline {
                 let last = self.state_i();
-                self.net_call(34, 1, A::C(0), A::C(0));
+                self.net_call(34, 1, A::C(0), A::C(address));
                 self.op(I::If(BlockType::Empty));
-                self.net_call(34, 4, A::C(0), A::C(0));
+                self.net_call(34, 4, A::C(0), A::C(address));
                 self.op(I::GlobalSet(last));
                 self.op(I::End);
                 self.op(I::GlobalGet(last));
                 self.set_named(inst, "out", Ty::I);
             } else {
-                self.net_call(34, 4, A::C(0), A::C(0));
+                self.net_call(34, 4, A::C(0), A::C(address));
                 self.set_named(inst, "out", Ty::I);
+            }
+            if virtual_mode {
+                let dk = self.named_param(inst, "device_kind")?;
+                if matches!(dk, 2 | 3) {
+                    let lvl_prev = self.state_i();
+                    let lvl = self.tmp_i();
+                    self.input_as(inst, Self::in_pos(inst, "level"), Ty::I);
+                    self.op(I::LocalTee(lvl));
+                    self.op(I::GlobalGet(lvl_prev));
+                    self.op(I::I32Ne);
+                    self.op(I::If(BlockType::Empty));
+                    self.op(I::LocalGet(lvl));
+                    self.op(I::GlobalSet(lvl_prev));
+                    self.net_call(34, 13, A::L(lvl), A::C(address));
+                    self.op(I::Drop);
+                    self.op(I::End);
+                    self.net_call(34, 12, A::C(0), A::C(address));
+                    self.set_named(inst, "level_out", Ty::I);
+                }
+                if dk == 3 {
+                    let hs_prev = self.state_i();
+                    let hs = self.tmp_i();
+                    self.input_as(inst, Self::in_pos(inst, "hue"), Ty::I);
+                    self.c_i(0xff);
+                    self.op(I::I32And);
+                    self.input_as(inst, Self::in_pos(inst, "sat"), Ty::I);
+                    self.c_i(0xff);
+                    self.op(I::I32And);
+                    self.c_i(8);
+                    self.op(I::I32Shl);
+                    self.op(I::I32Or);
+                    self.op(I::LocalTee(hs));
+                    self.op(I::GlobalGet(hs_prev));
+                    self.op(I::I32Ne);
+                    self.op(I::If(BlockType::Empty));
+                    self.op(I::LocalGet(hs));
+                    self.op(I::GlobalSet(hs_prev));
+                    self.net_call(34, 15, A::L(hs), A::C(address));
+                    self.op(I::Drop);
+                    self.op(I::End);
+                    self.net_call(34, 14, A::C(0), A::C(address));
+                    self.op(I::LocalTee(hs));
+                    self.c_i(0xff);
+                    self.op(I::I32And);
+                    self.set_named(inst, "hue_out", Ty::I);
+                    self.op(I::LocalGet(hs));
+                    self.c_i(8);
+                    self.op(I::I32ShrU);
+                    self.c_i(0xff);
+                    self.op(I::I32And);
+                    self.set_named(inst, "sat_out", Ty::I);
+                }
+                if dk == 4 {
+                    let p = self.tmp_i();
+                    self.input_as(inst, Self::in_pos(inst, "power_w"), Ty::I);
+                    self.op(I::LocalSet(p));
+                    self.net_call(34, 22, A::L(p), A::C(address));
+                    self.op(I::Drop);
+                    self.input_as(inst, Self::in_pos(inst, "energy_wh"), Ty::I);
+                    self.op(I::LocalSet(p));
+                    self.net_call(34, 23, A::L(p), A::C(address));
+                    self.op(I::Drop);
+                }
             }
         }
         Ok(())

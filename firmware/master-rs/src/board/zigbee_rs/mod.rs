@@ -7,6 +7,9 @@ use core::pin::pin;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::AtomicI16;
 use core::sync::atomic::AtomicI32;
+use core::sync::atomic::AtomicU8;
+use core::sync::atomic::AtomicU16;
+use core::sync::atomic::AtomicU32;
 use core::sync::atomic::Ordering;
 use core::task::Context;
 use core::task::RawWaker;
@@ -38,12 +41,23 @@ use zigbee::LogicalType;
 use zigbee::NetworkConfig;
 use zigbee::PowerSource;
 use zigbee::TimingConfig;
+use zigbee_cluster_library::clusters::energy::metering;
+use zigbee_cluster_library::clusters::energy::metering::MeteringDeviceType;
+use zigbee_cluster_library::clusters::energy::metering::MeteringServer;
+use zigbee_cluster_library::clusters::energy::metering::SummationFormatting;
+use zigbee_cluster_library::clusters::energy::metering::UnitOfMeasure;
 use zigbee_cluster_library::clusters::general::basic;
 use zigbee_cluster_library::clusters::general::basic::BasicServer;
 use zigbee_cluster_library::clusters::general::identify;
 use zigbee_cluster_library::clusters::general::identify::IdentifyServer;
 use zigbee_cluster_library::clusters::general::on_off;
 use zigbee_cluster_library::clusters::general::on_off::OnOffServer;
+use zigbee_cluster_library::clusters::lighting::color_control;
+use zigbee_cluster_library::clusters::lighting::color_control::ColorControlServer;
+use zigbee_cluster_library::clusters::lighting::level_control;
+use zigbee_cluster_library::clusters::lighting::level_control::LevelControlServer;
+use zigbee_cluster_library::clusters::measurement::pressure;
+use zigbee_cluster_library::clusters::measurement::pressure::PressureMeasurementServer;
 use zigbee_cluster_library::clusters::measurement::temperature;
 use zigbee_cluster_library::clusters::measurement::temperature::TemperatureMeasurementServer;
 use zigbee_cluster_library::profile;
@@ -52,11 +66,15 @@ use zigbee_cluster_library::reporting::ReportingTable;
 use zigbee_cluster_library::sender::ZclReportTarget;
 use zigbee_cluster_library::sender::ZclSender;
 use zigbee_cluster_library::server::UnsupportedClusterResponder;
+use zigbee_cluster_library::reporting::ReportFrame;
 use zigbee_cluster_library::types::integers::Int16;
+use zigbee_cluster_library::types::integers::Uint16;
+use zigbee_cluster_library::types::integers::Uint8;
 use zigbee_mac::mlme::Mlme;
 use zigbee_types::IeeeAddress;
 use zigbee_types::ShortAddress;
 
+pub mod clusters;
 pub mod esp_idf_flash;
 pub mod esp_idf_radio;
 mod queue;
@@ -93,50 +111,156 @@ static JOINED_MASK: AtomicI32 = AtomicI32::new(0);
 
 static STATE: [AtomicBool; 64] = [const { AtomicBool::new(false) }; 64];
 static TEMP: [AtomicI16; 64] = [const { AtomicI16::new(i16::MIN) }; 64];
+static HUMIDITY: [AtomicU16; 64] = [const { AtomicU16::new(0xFFFF) }; 64];
+static PRESSURE: [AtomicI16; 64] = [const { AtomicI16::new(1013) }; 64];
+static LEVEL: [AtomicU8; 64] = [const { AtomicU8::new(254) }; 64];
+static COLOR_HS: [AtomicU16; 64] = [const { AtomicU16::new(0) }; 64];
+static OCCUPANCY: [AtomicBool; 64] = [const { AtomicBool::new(false) }; 64];
+static CONTACT: [AtomicBool; 64] = [const { AtomicBool::new(false) }; 64];
+static ILLUMINANCE: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+static POWER_W: [AtomicI16; 64] = [const { AtomicI16::new(0) }; 64];
+static ENERGY_WH: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+static THERM_SP: [AtomicI16; 64] = [const { AtomicI16::new(2100) }; 64];
+static THERM_MIN: [AtomicI16; 64] = [const { AtomicI16::new(500) }; 64];
+static THERM_MAX: [AtomicI16; 64] = [const { AtomicI16::new(4000) }; 64];
+static THERM_MODE: [AtomicU8; 64] = [const { AtomicU8::new(4) }; 64];
+static BUTTON_ACTION: [AtomicU16; 64] = [const { AtomicU16::new(0) }; 64];
+static EP_KIND: [AtomicU8; 64] = [const { AtomicU8::new(0) }; 64];
 static FORCE: [AtomicBool; 64] = [const { AtomicBool::new(false) }; 64];
 static CONFIG: OnceLock<[u32; 3]> = OnceLock::new();
 static RADIO_MUX: OnceLock<EspIdfRadioManager> = OnceLock::new();
 
 static ONOFF_CLUSTERS: [u16; 3] = [basic::CLUSTER_ID, identify::CLUSTER_ID, on_off::CLUSTER_ID];
-static TEMP_CLUSTERS: [u16; 3] = [
+static CLIMATE_CLUSTERS: [u16; 5] = [
     basic::CLUSTER_ID,
     identify::CLUSTER_ID,
     temperature::CLUSTER_ID,
+    clusters::humidity::CLUSTER_ID,
+    pressure::CLUSTER_ID,
+];
+static DIMMER_CLUSTERS: [u16; 4] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    on_off::CLUSTER_ID,
+    level_control::CLUSTER_ID,
+];
+static COLOR_CLUSTERS: [u16; 5] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    on_off::CLUSTER_ID,
+    level_control::CLUSTER_ID,
+    color_control::CLUSTER_ID,
+];
+static PLUG_METER_CLUSTERS: [u16; 5] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    on_off::CLUSTER_ID,
+    metering::CLUSTER_ID,
+    clusters::electrical::CLUSTER_ID,
+];
+static MOTION_CLUSTERS: [u16; 3] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    clusters::occupancy::CLUSTER_ID,
+];
+static CONTACT_CLUSTERS: [u16; 3] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    clusters::ias_zone::CLUSTER_ID,
+];
+static ILLUMINANCE_CLUSTERS: [u16; 3] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    clusters::illuminance::CLUSTER_ID,
+];
+static THERMOSTAT_CLUSTERS: [u16; 5] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    on_off::CLUSTER_ID,
+    temperature::CLUSTER_ID,
+    clusters::thermostat::CLUSTER_ID,
+];
+static BUTTON_CLUSTERS: [u16; 3] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    clusters::multistate_input::CLUSTER_ID,
+];
+static METER_CLUSTERS: [u16; 4] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    metering::CLUSTER_ID,
+    clusters::electrical::CLUSTER_ID,
 ];
 static EMPTY_CLUSTERS: [u16; 0] = [];
 
-static LIGHT_BASIC: BasicServer = BasicServer {
-    zcl_version: 8,
-    application_version: 1,
-    stack_version: 0,
-    hw_version: 1,
-    manufacturer_name: "CrabLogic",
-    model_identifier: "Zigbee-Lights",
-    power_source: 0x01,
-};
-static PLUG_BASIC: BasicServer = BasicServer {
-    zcl_version: 8,
-    application_version: 1,
-    stack_version: 0,
-    hw_version: 1,
-    manufacturer_name: "CrabLogic",
-    model_identifier: "Zigbee-Plugs",
-    power_source: 0x01,
-};
-static TEMP_BASIC: BasicServer = BasicServer {
-    zcl_version: 8,
-    application_version: 1,
-    stack_version: 0,
-    hw_version: 1,
-    manufacturer_name: "CrabLogic",
-    model_identifier: "Zigbee-Temps",
-    power_source: 0x03,
-};
+static BASIC_DEFS: [BasicServer; 15] = [
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Device", power_source: 0x01 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Lights", power_source: 0x01 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Plugs", power_source: 0x01 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Climate", power_source: 0x03 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Dimmer", power_source: 0x01 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Color", power_source: 0x01 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-PlugMeter", power_source: 0x01 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Motion", power_source: 0x03 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Contact", power_source: 0x03 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Lux", power_source: 0x03 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Thermostat", power_source: 0x01 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Switch", power_source: 0x01 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Button", power_source: 0x03 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Relay", power_source: 0x01 },
+    BasicServer { zcl_version: 8, application_version: 1, stack_version: 0, hw_version: 1, manufacturer_name: "CrabLogic", model_identifier: "Zigbee-Meter", power_source: 0x01 },
+];
+
+const DEVICE_IDS: [u16; 15] = [
+    0x0000, // 0: empty
+    0x0100, // 1: light
+    0x0051, // 2: plug
+    0x0302, // 3: temp/climate
+    0x0101, // 4: dimmer
+    0x0102, // 5: color_light
+    0x0051, // 6: plug_meter
+    0x0107, // 7: motion
+    0x0402, // 8: contact (IAS Zone)
+    0x0106, // 9: illuminance
+    0x0301, // 10: thermostat
+    0x0103, // 11: switch
+    0x0000, // 12: button (Multistate Input)
+    0x0002, // 13: relay (On/Off Output)
+    0x0007, // 14: meter (Simple Metering)
+];
+
+fn clusters_for_kind(kind: u32) -> &'static [u16] {
+    match kind {
+        1 | 2 | 11 | 13 => &ONOFF_CLUSTERS,
+        3 => &CLIMATE_CLUSTERS,
+        4 => &DIMMER_CLUSTERS,
+        5 => &COLOR_CLUSTERS,
+        6 => &PLUG_METER_CLUSTERS,
+        7 => &MOTION_CLUSTERS,
+        8 => &CONTACT_CLUSTERS,
+        9 => &ILLUMINANCE_CLUSTERS,
+        10 => &THERMOSTAT_CLUSTERS,
+        12 => &BUTTON_CLUSTERS,
+        14 => &METER_CLUSTERS,
+        _ => &ONOFF_CLUSTERS,
+    }
+}
 
 struct Endpoint {
     id: IdentifyServer,
     switch: OnOffServer<'static>,
+    level: LevelControlServer<'static>,
+    color: ColorControlServer<'static>,
+    meter: MeteringServer<'static>,
+    elec: clusters::electrical::ElectricalServer<'static>,
     temp: TemperatureMeasurementServer<'static>,
+    humidity: clusters::humidity::HumidityServer<'static>,
+    pressure: PressureMeasurementServer<'static>,
+    occupancy: clusters::occupancy::OccupancyServer<'static>,
+    contact: clusters::ias_zone::IasZoneServer,
+    illuminance: clusters::illuminance::IlluminanceServer<'static>,
+    thermostat: clusters::thermostat::ThermostatServer<'static>,
+    button: clusters::multistate_input::MultistateInputServer<'static>,
 }
 struct Handler {
     slot: usize,
@@ -150,52 +274,176 @@ impl ClusterRequestHandler for Handler {
             .iter()
             .find(|(ep, _)| *ep == request.dst_endpoint)?;
         let i = self.slot * 16 + ep as usize - 1;
-        if self.kind == 3 {
-            server
-                .temp
-                .set_measured_value(TEMP[i].load(Ordering::Relaxed));
-            return (
-                TEMP_BASIC,
-                &server.id,
-                &server.temp,
-                UnsupportedClusterResponder::new(&TEMP_CLUSTERS),
-            )
-                .handle(request, out);
-        }
-        server.switch.set_on_off(STATE[i].load(Ordering::Relaxed));
-        let before = server.switch.on_off();
-        let basic = if self.kind == 1 {
-            LIGHT_BASIC
-        } else {
-            PLUG_BASIC
+        let kind = match EP_KIND[i].load(Ordering::Relaxed) {
+            0 => self.kind,
+            v => u32::from(v),
         };
-        let reply = (
-            basic,
-            &server.id,
-            &server.switch,
-            UnsupportedClusterResponder::new(&ONOFF_CLUSTERS),
-        )
-            .handle(request, out);
-        let after = server.switch.on_off();
-        if request.cluster_id == on_off::CLUSTER_ID {
-            if let [control, seq, cmd, ..] = request.asdu {
-                // Standard, client-to-server, cluster-specific ZCL header.
-                if control & 0x0f == 1 {
-                    let name = match cmd {
-                        0 => "Off",
-                        1 => "On",
-                        2 => "Toggle",
-                        _ => "Other",
-                    };
-                    println!("[ZB S{} EP{ep}] RX {name} cmd={cmd:#04x} seq={seq} state={before}->{after}",self.slot);
+        let basic = BASIC_DEFS.get(kind as usize).copied().unwrap_or(BASIC_DEFS[0]);
+        let unsupported = UnsupportedClusterResponder::new(clusters_for_kind(kind));
+
+        match kind {
+            3 => {
+                server.temp.set_measured_value(TEMP[i].load(Ordering::Relaxed));
+                server.humidity.set_measured_value(HUMIDITY[i].load(Ordering::Relaxed));
+                server.pressure.set_measured_value(PRESSURE[i].load(Ordering::Relaxed));
+                (basic, &server.id, &server.temp)
+                    .handle(request, out)
+                    .or_else(|| (&server.humidity, &server.pressure, unsupported).handle(request, out))
+            }
+            4 => {
+                server.switch.set_on_off(STATE[i].load(Ordering::Relaxed));
+                server.level.set_current_level(LEVEL[i].load(Ordering::Relaxed));
+                let before_on = server.switch.on_off();
+                let before_lvl = server.level.current_level();
+                let reply = (basic, &server.id, &server.switch)
+                    .handle(request, out)
+                    .or_else(|| (&server.level, unsupported).handle(request, out));
+                let after_lvl = server.level.current_level();
+                let mut after_on = server.switch.on_off();
+                if let Some(effect) = server.level.take_on_off_change() {
+                    after_on = effect;
                 }
+                if before_on != after_on {
+                    STATE[i].store(after_on, Ordering::Relaxed);
+                    FORCE[i].store(true, Ordering::Release);
+                }
+                if before_lvl != after_lvl {
+                    LEVEL[i].store(after_lvl, Ordering::Relaxed);
+                    FORCE[i].store(true, Ordering::Release);
+                }
+                reply
+            }
+            5 => {
+                server.switch.set_on_off(STATE[i].load(Ordering::Relaxed));
+                server.level.set_current_level(LEVEL[i].load(Ordering::Relaxed));
+                let before_on = server.switch.on_off();
+                let before_lvl = server.level.current_level();
+                let (_, bh, bs) = server.color.color();
+                let reply = (basic, &server.id, &server.switch)
+                    .handle(request, out)
+                    .or_else(|| (&server.level, &server.color, unsupported).handle(request, out));
+                let after_lvl = server.level.current_level();
+                let mut after_on = server.switch.on_off();
+                if let Some(effect) = server.level.take_on_off_change() {
+                    after_on = effect;
+                }
+                let (_, ah, a_s) = server.color.color();
+                if before_on != after_on {
+                    STATE[i].store(after_on, Ordering::Relaxed);
+                    FORCE[i].store(true, Ordering::Release);
+                }
+                if before_lvl != after_lvl {
+                    LEVEL[i].store(after_lvl, Ordering::Relaxed);
+                    FORCE[i].store(true, Ordering::Release);
+                }
+                if (bh, bs) != (ah, a_s) {
+                    COLOR_HS[i].store(u16::from(ah) | (u16::from(a_s) << 8), Ordering::Relaxed);
+                }
+                reply
+            }
+            6 => {
+                server.switch.set_on_off(STATE[i].load(Ordering::Relaxed));
+                server.elec.set_power_w(POWER_W[i].load(Ordering::Relaxed));
+                server
+                    .meter
+                    .set_current_summation_delivered(u64::from(ENERGY_WH[i].load(Ordering::Relaxed)));
+                let before = server.switch.on_off();
+                let reply = (basic, &server.id, &server.switch)
+                    .handle(request, out)
+                    .or_else(|| (&server.meter, &server.elec, unsupported).handle(request, out));
+                let after = server.switch.on_off();
+                if before != after {
+                    STATE[i].store(after, Ordering::Relaxed);
+                    FORCE[i].store(true, Ordering::Release);
+                }
+                reply
+            }
+            7 => {
+                server.occupancy.set_occupied(OCCUPANCY[i].load(Ordering::Relaxed));
+                (basic, &server.id, &server.occupancy, unsupported).handle(request, out)
+            }
+            8 => {
+                server.contact.set_open(CONTACT[i].load(Ordering::Relaxed));
+                (basic, &server.id, &server.contact, unsupported).handle(request, out)
+            }
+            9 => {
+                server.illuminance.set_lux(ILLUMINANCE[i].load(Ordering::Relaxed));
+                (basic, &server.id, &server.illuminance, unsupported).handle(request, out)
+            }
+            10 => {
+                let mode_before = THERM_MODE[i].load(Ordering::Relaxed);
+                let sp = THERM_SP[i].load(Ordering::Relaxed);
+                server.switch.set_on_off(mode_before != 0);
+                server.temp.set_measured_value(TEMP[i].load(Ordering::Relaxed));
+                server.thermostat.set_local_temp(TEMP[i].load(Ordering::Relaxed));
+                server.thermostat.set_limits(
+                    THERM_MIN[i].load(Ordering::Relaxed),
+                    THERM_MAX[i].load(Ordering::Relaxed),
+                );
+                server.thermostat.set_heating_sp(sp);
+                server.thermostat.set_cooling_sp(sp);
+                server.thermostat.set_system_mode(mode_before);
+                let sw_before = server.switch.on_off();
+                let reply = (basic, &server.id, &server.switch)
+                    .handle(request, out)
+                    .or_else(|| (&server.temp, &server.thermostat, unsupported).handle(request, out));
+                let sw_after = server.switch.on_off();
+                if sw_before != sw_after {
+                    let new_mode = if sw_after { 4 } else { 0 };
+                    THERM_MODE[i].store(new_mode, Ordering::Relaxed);
+                    STATE[i].store(sw_after, Ordering::Relaxed);
+                    FORCE[i].store(true, Ordering::Release);
+                    println!("[ZB S{} EP{ep}] THERM power={} -> mode={new_mode}", self.slot, sw_after);
+                }
+                if server.thermostat.take_changed() {
+                    let new_sp = server.thermostat.heating_sp();
+                    let new_mode = server.thermostat.system_mode();
+                    THERM_SP[i].store(new_sp, Ordering::Relaxed);
+                    THERM_MODE[i].store(new_mode, Ordering::Relaxed);
+                    STATE[i].store(new_mode != 0, Ordering::Relaxed);
+                    FORCE[i].store(true, Ordering::Release);
+                    println!("[ZB S{} EP{ep}] THERM write sp={new_sp} mode={new_mode}", self.slot);
+                }
+                reply
+            }
+            12 => {
+                server.button.set_present_value(BUTTON_ACTION[i].load(Ordering::Relaxed));
+                (basic, &server.id, &server.button, unsupported).handle(request, out)
+            }
+            14 => {
+                server.elec.set_power_w(POWER_W[i].load(Ordering::Relaxed));
+                server
+                    .meter
+                    .set_current_summation_delivered(u64::from(ENERGY_WH[i].load(Ordering::Relaxed)));
+                (basic, &server.id, &server.meter)
+                    .handle(request, out)
+                    .or_else(|| (&server.elec, unsupported).handle(request, out))
+            }
+            _ => {
+                server.switch.set_on_off(STATE[i].load(Ordering::Relaxed));
+                let before = server.switch.on_off();
+                let reply = (basic, &server.id, &server.switch, unsupported).handle(request, out);
+                let after = server.switch.on_off();
+                if request.cluster_id == on_off::CLUSTER_ID {
+                    if let [control, seq, cmd, ..] = request.asdu {
+                        if control & 0x0f == 1 {
+                            let name = match cmd {
+                                0 => "Off",
+                                1 => "On",
+                                2 => "Toggle",
+                                _ => "Other",
+                            };
+                            println!("[ZB S{} EP{ep}] RX {name} cmd={cmd:#04x} seq={seq} state={before}->{after}", self.slot);
+                        }
+                    }
+                }
+                if before != after {
+                    STATE[i].store(after, Ordering::Relaxed);
+                    FORCE[i].store(true, Ordering::Release);
+                }
+                reply
             }
         }
-        if before != after {
-            STATE[i].store(after, Ordering::Relaxed);
-            FORCE[i].store(true, Ordering::Release);
-        }
-        reply
     }
 }
 
@@ -262,19 +510,11 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-async fn send_on_off_report<H: ClusterRequestHandler, S: zigbee::storage::StorageDriver>(
+async fn send_report<H: ClusterRequestHandler, S: zigbee::storage::StorageDriver>(
     stack: &zigbee::Stack<'static, esp_idf_radio::VirtualRadio, EspIdfDelay, H, S>,
     ep: u8,
-    value: bool,
-    seq: u8,
+    report: ReportFrame<'_>,
 ) -> bool {
-    let mut buf = [0u8; 32];
-    let Ok(report) = AttributeReportBuilder::new(&mut buf, seq)
-        .and_then(|f| f.push(&on_off::ON_OFF, value))
-        .and_then(AttributeReportBuilder::finish)
-    else {
-        return false;
-    };
     matches!(
         stack
             .device()
@@ -293,35 +533,148 @@ async fn send_on_off_report<H: ClusterRequestHandler, S: zigbee::storage::Storag
     )
 }
 
-async fn send_temp_report<H: ClusterRequestHandler, S: zigbee::storage::StorageDriver>(
+async fn send_kind_reports<H: ClusterRequestHandler, S: zigbee::storage::StorageDriver>(
     stack: &zigbee::Stack<'static, esp_idf_radio::VirtualRadio, EspIdfDelay, H, S>,
+    kind: u32,
     ep: u8,
-    value: i16,
-    seq: u8,
-) -> bool {
+    i: usize,
+    seq: &mut u8,
+) {
     let mut buf = [0u8; 32];
-    let Ok(report) = AttributeReportBuilder::new(&mut buf, seq)
-        .and_then(|f| f.push(&temperature::MEASURED_VALUE, Int16(value)))
-        .and_then(AttributeReportBuilder::finish)
-    else {
-        return false;
-    };
-    matches!(
-        stack
-            .device()
-            .send_attribute_report(
-                ZclReportTarget {
-                    dst_short: ShortAddress::COORDINATOR.0,
-                    src_endpoint: ep,
-                    dst_endpoint: COORDINATOR_ENDPOINT,
-                    profile_id: profile::HOME_AUTOMATION,
-                },
-                report,
-                &mut EspIdfDelay,
-            )
-            .await,
-        Ok(c) if c.status == ApsdeSapConfirmStatus::Success
-    )
+    match kind {
+        3 => {
+            *seq = seq.wrapping_add(1);
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| f.push(&temperature::MEASURED_VALUE, Int16(TEMP[i].load(Ordering::Relaxed))))
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+            let hum = HUMIDITY[i].load(Ordering::Relaxed);
+            if hum <= 10000 {
+                *seq = seq.wrapping_add(1);
+                if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                    .and_then(|f| f.push(&clusters::humidity::MEASURED_VALUE, Uint16(hum)))
+                    .and_then(AttributeReportBuilder::finish)
+                {
+                    send_report(stack, ep, r).await;
+                }
+            }
+            *seq = seq.wrapping_add(1);
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| f.push(&pressure::MEASURED_VALUE, Int16(PRESSURE[i].load(Ordering::Relaxed))))
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+        }
+        7 => {
+            *seq = seq.wrapping_add(1);
+            let bits = u8::from(OCCUPANCY[i].load(Ordering::Relaxed));
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| f.push(&clusters::occupancy::OCCUPANCY, clusters::RawMap8(bits)))
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+        }
+        8 => {
+            *seq = seq.wrapping_add(1);
+            let bits = u16::from(CONTACT[i].load(Ordering::Relaxed));
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| {
+                    f.push(
+                        &clusters::ias_zone::ZONE_STATUS,
+                        clusters::RawMap16(bits),
+                    )
+                })
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+        }
+        9 => {
+            *seq = seq.wrapping_add(1);
+            let zcl_lux = clusters::illuminance::lux_to_zcl(ILLUMINANCE[i].load(Ordering::Relaxed));
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| f.push(&clusters::illuminance::MEASURED_VALUE, Uint16(zcl_lux)))
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+        }
+        10 => {
+            let mode = THERM_MODE[i].load(Ordering::Relaxed);
+            let sp = THERM_SP[i].load(Ordering::Relaxed);
+            *seq = seq.wrapping_add(1);
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| f.push(&clusters::thermostat::LOCAL_TEMP, Int16(TEMP[i].load(Ordering::Relaxed))))
+                .and_then(|f| f.push(&clusters::thermostat::OCCUPIED_HEATING, Int16(sp)))
+                .and_then(|f| f.push(&clusters::thermostat::OCCUPIED_COOLING, Int16(sp)))
+                .and_then(|f| f.push(&clusters::thermostat::SYSTEM_MODE, clusters::RawEnum8(mode)))
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+            *seq = seq.wrapping_add(1);
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| f.push(&on_off::ON_OFF, mode != 0))
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+        }
+        12 => {
+            *seq = seq.wrapping_add(1);
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| {
+                    f.push(
+                        &clusters::multistate_input::PRESENT_VALUE,
+                        Uint16(BUTTON_ACTION[i].load(Ordering::Relaxed)),
+                    )
+                })
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+        }
+        14 => {
+            *seq = seq.wrapping_add(1);
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| f.push(&clusters::electrical::ACTIVE_POWER, Int16(POWER_W[i].load(Ordering::Relaxed))))
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+        }
+        _ => {
+            *seq = seq.wrapping_add(1);
+            if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                .and_then(|f| f.push(&on_off::ON_OFF, STATE[i].load(Ordering::Relaxed)))
+                .and_then(AttributeReportBuilder::finish)
+            {
+                send_report(stack, ep, r).await;
+            }
+            if matches!(kind, 4 | 5) {
+                *seq = seq.wrapping_add(1);
+                if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                    .and_then(|f| f.push(&level_control::CURRENT_LEVEL, Uint8(LEVEL[i].load(Ordering::Relaxed))))
+                    .and_then(AttributeReportBuilder::finish)
+                {
+                    send_report(stack, ep, r).await;
+                }
+            }
+            if kind == 6 {
+                *seq = seq.wrapping_add(1);
+                if let Ok(r) = AttributeReportBuilder::new(&mut buf, *seq)
+                    .and_then(|f| f.push(&clusters::electrical::ACTIVE_POWER, Int16(POWER_W[i].load(Ordering::Relaxed))))
+                    .and_then(AttributeReportBuilder::finish)
+                {
+                    send_report(stack, ep, r).await;
+                }
+            }
+        }
+    }
 }
 
 fn run_stacks() {
@@ -338,7 +691,7 @@ fn run_stacks() {
         if mask == 0 {
             continue;
         }
-        let kind = (kinds >> (2 * slot)) & 3;
+        let kind = (kinds >> (4 * slot)) & 0x0f;
         let Some(flash) = EspIdfPartitionFlash::find(c"zb_storage") else {
             LAST_ERROR.store(-1, Ordering::Release);
             return;
@@ -354,7 +707,7 @@ fn run_stacks() {
                 return;
             }
         };
-        if kind == 0 {
+        if kind == 0 || (kind as usize) >= DEVICE_IDS.len() {
             LAST_ERROR.store(-2, Ordering::Release);
             return;
         }
@@ -364,16 +717,17 @@ fn run_stacks() {
             if mask & (1 << (ep - 1)) == 0 {
                 continue;
             }
+            let i = slot * 16 + ep as usize - 1;
+            let ek = match EP_KIND[i].load(Ordering::Relaxed) {
+                0 => kind,
+                v => u32::from(v),
+            };
             descriptors.push(SimpleDescriptor {
                 endpoint: ep,
                 profile_id: profile::HOME_AUTOMATION,
-                device_id: [0, 0x0100, 0x0051, 0x0302][kind as usize],
+                device_id: DEVICE_IDS.get(ek as usize).copied().unwrap_or(DEVICE_IDS[kind as usize]),
                 device_version: 1,
-                input_clusters: ClusterList::new(if kind == 3 {
-                    &TEMP_CLUSTERS
-                } else {
-                    &ONOFF_CLUSTERS
-                }),
+                input_clusters: ClusterList::new(clusters_for_kind(ek)),
                 output_clusters: ClusterList::new(&EMPTY_CLUSTERS),
             });
             let table = Box::leak(Box::new(ReportingTable::<4>::new()));
@@ -382,7 +736,26 @@ fn run_stacks() {
                 Endpoint {
                     id: IdentifyServer::new(),
                     switch: OnOffServer::new().with_reporting(table),
+                    level: LevelControlServer::new(254).with_reporting(table),
+                    color: ColorControlServer::new(370).with_reporting(table),
+                    meter: MeteringServer::new(
+                        MeteringDeviceType::ELECTRIC,
+                        UnitOfMeasure::binary(metering::Unit::KilowattHours),
+                        SummationFormatting::new(3, 6, true),
+                    )
+                    .with_scaling(1, 1000)
+                    .with_reporting(table),
+                    elec: clusters::electrical::ElectricalServer::new().with_reporting(table),
                     temp: TemperatureMeasurementServer::new(MIN_TEMPERATURE, MAX_TEMPERATURE)
+                        .with_reporting(table),
+                    humidity: clusters::humidity::HumidityServer::new().with_reporting(table),
+                    pressure: PressureMeasurementServer::new(300, 1200).with_reporting(table),
+                    occupancy: clusters::occupancy::OccupancyServer::new().with_reporting(table),
+                    contact: clusters::ias_zone::IasZoneServer::new(),
+                    illuminance: clusters::illuminance::IlluminanceServer::new()
+                        .with_reporting(table),
+                    thermostat: clusters::thermostat::ThermostatServer::new().with_reporting(table),
+                    button: clusters::multistate_input::MultistateInputServer::new()
                         .with_reporting(table),
                 },
             ));
@@ -430,13 +803,11 @@ fn run_stacks() {
                     }
                     let i = slot * 16 + ep as usize - 1;
                     if FORCE[i].swap(false, Ordering::Acquire) || periodic {
-                        seq = seq.wrapping_add(1);
-                        if kind == 3 {
-                            send_temp_report(stack, ep, TEMP[i].load(Ordering::Relaxed), seq).await;
-                        } else {
-                            send_on_off_report(stack, ep, STATE[i].load(Ordering::Relaxed), seq)
-                                .await;
-                        }
+                        let ek = match EP_KIND[i].load(Ordering::Relaxed) {
+                            0 => kind,
+                            v => u32::from(v),
+                        };
+                        send_kind_reports(stack, ek, ep, i, &mut seq).await;
                     }
                 }
             }
@@ -739,6 +1110,101 @@ pub fn call(command: i32, value: i32, address: i32, bounds: i32) -> i32 {
             if TEMP[i].swap(v, Ordering::Relaxed) != v {
                 FORCE[i].store(true, Ordering::Release);
             }
+            0
+        }
+        12 => i32::from(LEVEL[i].load(Ordering::Relaxed)),
+        13 => {
+            let v = value.clamp(0, 254) as u8;
+            if LEVEL[i].swap(v, Ordering::Relaxed) != v {
+                FORCE[i].store(true, Ordering::Release);
+            }
+            0
+        }
+        14 => i32::from(COLOR_HS[i].load(Ordering::Relaxed)),
+        15 => {
+            COLOR_HS[i].store(value as u16, Ordering::Relaxed);
+            0
+        }
+        16 => {
+            let v = value.clamp(0, 10000) as u16;
+            if HUMIDITY[i].swap(v, Ordering::Relaxed) != v {
+                FORCE[i].store(true, Ordering::Release);
+            }
+            0
+        }
+        17 => {
+            let v = value.clamp(300, 1200) as i16;
+            if PRESSURE[i].swap(v, Ordering::Relaxed) != v {
+                FORCE[i].store(true, Ordering::Release);
+            }
+            0
+        }
+        19 => {
+            let v = value != 0;
+            if OCCUPANCY[i].swap(v, Ordering::Relaxed) != v {
+                FORCE[i].store(true, Ordering::Release);
+            }
+            0
+        }
+        20 => {
+            let v = value != 0;
+            if CONTACT[i].swap(v, Ordering::Relaxed) != v {
+                FORCE[i].store(true, Ordering::Release);
+            }
+            0
+        }
+        21 => {
+            let v = value.max(0) as u32;
+            if ILLUMINANCE[i].swap(v, Ordering::Relaxed) != v {
+                FORCE[i].store(true, Ordering::Release);
+            }
+            0
+        }
+        22 => {
+            let v = value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            if POWER_W[i].swap(v, Ordering::Relaxed) != v {
+                FORCE[i].store(true, Ordering::Release);
+            }
+            0
+        }
+        23 => {
+            ENERGY_WH[i].store(value.max(0) as u32, Ordering::Relaxed);
+            0
+        }
+        24 => i32::from(THERM_SP[i].load(Ordering::Relaxed)),
+        25 => {
+            let lo = THERM_MIN[i].load(Ordering::Relaxed);
+            let hi = THERM_MAX[i].load(Ordering::Relaxed);
+            let v = value.clamp(i32::from(lo.min(hi)), i32::from(lo.max(hi))) as i16;
+            if THERM_SP[i].swap(v, Ordering::Relaxed) != v {
+                FORCE[i].store(true, Ordering::Release);
+            }
+            0
+        }
+        26 => i32::from(THERM_MODE[i].load(Ordering::Relaxed)),
+        27 => {
+            let v = (value & 0xff) as u8;
+            if THERM_MODE[i].swap(v, Ordering::Relaxed) != v {
+                FORCE[i].store(true, Ordering::Release);
+            }
+            0
+        }
+        28 => {
+            EP_KIND[i].store((value & 0x0f) as u8, Ordering::Relaxed);
+            0
+        }
+        29 => {
+            let v = value.clamp(0, 2) as u16;
+            BUTTON_ACTION[i].store(v, Ordering::Relaxed);
+            FORCE[i].store(true, Ordering::Release);
+            0
+        }
+        30 => {
+            let lo = (value & 0xffff) as i16;
+            let hi = ((value >> 16) & 0xffff) as i16;
+            let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+            THERM_MIN[i].store(lo, Ordering::Relaxed);
+            THERM_MAX[i].store(hi, Ordering::Relaxed);
             0
         }
         _ => 0,

@@ -2043,6 +2043,54 @@ mod tests {
     }
 
     #[test]
+    fn zigbee_move_preserves_block_and_reuses_free_endpoint() {
+        use crate::{buses::BusEdit, network::ServiceEdit};
+        let mut state = open_pump();
+        let mut p = current(&state);
+        p.config.board.fqbn = "esp32:esp32:esp32c6".into();
+        p.config.board.model = None;
+        state.open_project_obj(p).unwrap();
+        state
+            .service_edit(&ServiceEdit::Toggle {
+                kind: "zigbee".into(),
+                on: true,
+            })
+            .unwrap();
+        for _ in 0..2 {
+            state
+                .bus_edit(&BusEdit::ZigbeeDeviceAdd {
+                    kind: "temp".into(),
+                    name: String::new(),
+                })
+                .unwrap();
+        }
+        let add = |n| BusEdit::ZigbeeEndpointAdd {
+            device_id: format!("zb_dev_{n}"),
+        };
+        for n in [1, 1, 1, 2] {
+            state.bus_edit(&add(n)).unwrap();
+        }
+        let p = current(&state);
+        let (words, ids) = p.zigbee_inventory().unwrap();
+        assert_eq!(words, [15, 65543, 0]);
+        let id = ids.iter().find(|(_, v)| **v == 2).unwrap().0.to_string();
+        state
+            .bus_edit(&BusEdit::ZigbeeEndpointMove {
+                block_id: id.clone(),
+                device_id: "zb_dev_2".into(),
+            })
+            .unwrap();
+        let p = current(&state);
+        let (words, ids) = p.zigbee_inventory().unwrap();
+        assert_eq!(words, [15, 196613, 0]);
+        assert_eq!(ids[id.as_str()], 18);
+        state.bus_edit(&add(1)).unwrap();
+        assert_eq!(
+            current(&state).zigbee_inventory().unwrap().0,
+            [15, 196615, 0]
+        );
+    }
+    #[test]
     fn zigbee_only_appears_on_c6_and_keeps_dependent_blocks_when_switched_off() {
         use crate::{buses::BusEdit, network::ServiceEdit};
         let mut state = open_pump();
@@ -2074,12 +2122,12 @@ mod tests {
         );
         assert!(state.bus_edit(&add("zigbee_join")).is_err());
         state.bus_edit(&add("zigbee_on_off")).unwrap();
-        for _ in 0..4 {
+        for _ in 0..6 {
             state.bus_edit(&add("zigbee_sensor_probe")).unwrap();
         }
         assert!(state.bus_edit(&add("zigbee_sensor_probe")).is_err());
         let sensors = state.tree().unwrap().network.zigbee.unwrap().sensors;
-        assert_eq!(sensors.len(), 4);
+        assert_eq!(sensors.len(), 6);
         assert!(sensors.iter().all(|b| !b.placed));
         let p = current(&state);
         let slots: Vec<_> = p
@@ -2089,7 +2137,7 @@ mod tests {
             .filter(|b| b.kind == "zigbee_sensor_probe")
             .map(crate::buses::sensor_profile_slot)
             .collect();
-        assert_eq!(slots, [(0, 1), (1, 1), (0, 2), (1, 2)]);
+        assert_eq!(slots, [(0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)]);
         let nodes = state.tree().unwrap().network.zigbee.unwrap();
         assert_eq!(nodes.join.len(), 1);
         assert_eq!(nodes.on_off.len(), 1);

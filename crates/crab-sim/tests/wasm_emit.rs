@@ -2418,7 +2418,7 @@ fn zigbee_sensor_probe_keeps_four_sensor_instances_independent() {
     module.step(20).unwrap();
     assert_eq!(
         module.io().zigbee_sensors,
-        [Some(2345), Some(982), Some(1), Some(0)]
+        [Some(2345), Some(982), Some(1), Some(0), None, None]
     );
     assert_eq!(module.io().zigbee_sensor_mask, 15);
     module.io_mut().adc_in.insert(1, 1500);
@@ -2426,7 +2426,7 @@ fn zigbee_sensor_probe_keeps_four_sensor_instances_independent() {
     module.step(20).unwrap();
     assert_eq!(
         module.io().zigbee_sensors,
-        [Some(2345), Some(1500), Some(1), Some(1)]
+        [Some(2345), Some(1500), Some(1), Some(1), None, None]
     );
 }
 
@@ -2541,7 +2541,7 @@ fn zigbee_demo_uses_virtual_values_without_gpio_or_adc() {
     assert_eq!(module.io().zigbee_sensor_mask, 15);
     assert_eq!(
         module.io().zigbee_sensors,
-        [Some(2345), Some(1987), Some(1), Some(0)]
+        [Some(2345), Some(1987), Some(1), Some(0), None, None]
     );
 }
 
@@ -2559,7 +2559,10 @@ fn zigbee_temperature_device_profile_requires_new_master_and_rejects_light() {
     let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
     module.step(20).unwrap();
     assert_eq!(module.io().zigbee_sensor_mask, 17);
-    assert_eq!(module.io().zigbee_sensors, [Some(2345), None, None, None]);
+    assert_eq!(
+        module.io().zigbee_sensors,
+        [Some(2345), None, None, None, None, None]
+    );
     let config = std::fs::read_to_string(folder.join("project.toml")).unwrap();
     let logic = std::fs::read_to_string(folder.join("logic.toml")).unwrap();
     for incompatible in [
@@ -2572,6 +2575,59 @@ fn zigbee_temperature_device_profile_requires_new_master_and_rejects_light() {
                 .contains("несовместимы")
         );
     }
+}
+
+#[test]
+fn zigbee_thermostat_combines_with_temperature_and_motion_sensors() {
+    let lib = library();
+    let folder = repo_path("examples/zigbee_c6_thermostat");
+    let config = std::fs::read_to_string(folder.join("project.toml")).unwrap();
+    let logic = r#"
+[[block]]
+id = "network"
+type = "zigbee_join"
+device_profile = 2
+therm_min = 1000
+therm_max = 3500
+
+[[block]]
+id = "temp"
+type = "zigbee_sensor_probe"
+profile = 0
+slot = 1
+[block.const]
+temp_centi = 2150
+
+[[block]]
+id = "motion"
+type = "zigbee_sensor_probe"
+profile = 2
+slot = 1
+[block.const]
+motion = true
+"#;
+    let project = Project::from_sources("combined-zb", &config, logic, "").unwrap();
+    let report = crab_core::check::check_project(&project, &lib);
+    assert!(
+        !report.has_errors(),
+        "combined thermostat + temp + motion should pass check: {report:?}"
+    );
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module(1)
+        .unwrap();
+    assert!(built.needs.iter().any(|c| c == "zbtherm1"));
+    assert!(built.needs.iter().any(|c| c == "zbsensorcfg1"));
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
+    module.step(20).unwrap();
+    // THERM_PROFILE (32) | temp slot 1 (1) | motion slot 1 (64) = 97
+    assert_eq!(module.io().zigbee_sensor_mask, 32 | 1 | 64);
+    assert_eq!(module.io().therm_bounds, 1000 | (3500 << 16));
+    assert_eq!(
+        module.io().zigbee_sensors,
+        [Some(2150), None, None, None, Some(1), None]
+    );
 }
 
 #[test]
@@ -2757,4 +2813,54 @@ fn zigbee_thermostat_local_setpoint_is_opt_in_and_only_submitted_on_source_chang
         assert_eq!(m.io().therm_local_setpoints.len(), ops);
     }
     assert_eq!(m.io().therm_local_setpoints, [2150, 2400, 2450]);
+}
+
+#[test]
+fn zigbee_virtual_sparse_slots_reach_wasm() {
+    let lib = library();
+    let board = r#"
+[project]
+name="virtual"
+[board]
+fqbn="esp32:esp32:esp32c6"
+[[zigbee_device]]
+id="a"
+name="A"
+kind="plug"
+slot=1
+[[zigbee_device]]
+id="b"
+name="B"
+kind="temp"
+slot=3
+"#;
+    let logic = r#"
+[[block]]
+id="network"
+type="zigbee_join"
+[[block]]
+id="socket"
+type="zigbee_on_off"
+device="a"
+endpoint=16
+[[block]]
+id="sensor"
+type="zigbee_sensor_probe"
+device="b"
+endpoint=16
+[block.const]
+temp_centi=2345
+"#;
+    let project = Project::from_sources("virtual", board, logic, "").unwrap();
+    let prepared = crab_codegen::prepare(&project, &lib);
+    let built = Program::build(&prepared, &lib)
+        .unwrap()
+        .wasm_module(1)
+        .unwrap();
+    assert!(built.needs.iter().any(|s| s == "zbvirtual1"));
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
+    module.step(20).unwrap();
+    assert_eq!(module.io().zigbee_inventory, [200, i32::MIN, i32::MIN]);
+    assert_eq!(module.io().zigbee_channels.get(&64), Some(&2345));
 }

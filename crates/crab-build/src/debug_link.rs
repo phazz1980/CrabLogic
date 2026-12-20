@@ -111,6 +111,9 @@ pub fn debug_modules_with_tuning(
             .watched
             .iter()
             .map(|label| {
+                if let Some(name) = label.strip_prefix("var:") {
+                    return table.var_index(name);
+                }
                 if let Some((name, index)) = crab_debug::parse_array_label(label) {
                     return table.array_index(name, index);
                 }
@@ -317,6 +320,7 @@ mod tests {
         };
         let mut all: Vec<usize> = apart.iter().flat_map(slots).collect();
         all.sort_unstable();
+        all.dedup();
         assert_eq!(slots(&maps[0]), all);
     }
 }

@@ -209,6 +209,8 @@ pub struct StubIo {
     /// Zigbee stub state (`net` op 34, matching `firmware/master-rs/components/crab_zigbee/zigbee.c`).
     pub zigbee_joined: bool,
     pub zigbee_value: bool,
+    pub zigbee_inventory: [i32; 3],
+    pub zigbee_channels: std::collections::BTreeMap<i32, i32>,
     pub zigbee_busy: bool,
     pub zigbee_error: i32,
     pub zigbee_joins: u32,
@@ -220,7 +222,7 @@ pub struct StubIo {
     pub therm_mode_request: Option<i32>,
     pub therm_setpoint_request: Option<i32>,
     pub therm_local_setpoints: Vec<i32>,
-    pub zigbee_sensors: [Option<i32>; 4],
+    pub zigbee_sensors: [Option<i32>; 6],
     /// Milliseconds since the module started; advances with every step.
     pub now_ms: u32,
 }
@@ -757,9 +759,21 @@ impl StubIo {
             33 => return 0, // no broker on the PC: the node is never online
             34 => {
                 return match a {
+                    18 => {
+                        self.zigbee_inventory = [b >> 1, len, d];
+                        self.zigbee_joins += (b & 1) as u32;
+                        0
+                    }
+                    4 if len > 0 => {
+                        i32::from(self.zigbee_joined && self.zigbee_channels.get(&len) == Some(&1))
+                    }
+                    5 | 11 if len > 0 => {
+                        self.zigbee_channels.insert(len, b);
+                        0
+                    }
                     0 => {
                         self.zigbee_sensor_mask = len;
-                        if len == 32 {
+                        if len & 32 != 0 {
                             self.therm_bounds = d;
                         }
                         if b != 0 {
@@ -801,6 +815,13 @@ impl StubIo {
                             ((self.therm_bounds & 65535)..=(self.therm_bounds >> 16)).contains(v)
                         })
                         .unwrap_or(-1),
+                    16..=17 => {
+                        let slot = (4 + a - 16) as usize;
+                        if slot < self.zigbee_sensors.len() {
+                            self.zigbee_sensors[slot] = Some(i32::from(b != 0));
+                        }
+                        0
+                    }
                     7..=10 => {
                         let slot = (a - 7) as usize;
                         self.zigbee_sensors[slot] = Some(if slot >= 2 {

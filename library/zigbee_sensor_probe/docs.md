@@ -1,12 +1,58 @@
-# Zigbee sensor probe (experimental)
+# Zigbee: датчик / термостат (`zigbee_sensor_probe`)
 
-Requires ESP32-C6 and master capability **zbsensorcfg1**. This capability identifies the experimental firmware, not validated compatibility with any hub. The stock On/Off service is still endpoint 10.
+Блок добавляет конечный канал (Endpoint) для виртуального Zigbee-устройства на **ESP32-C6** (требуется мастер-прошивка с возможностью **`zbvirtual2`**).
 
-| Sensor type | Slot 1 | Slot 2 | Active input |
+Сначала создайте виртуальное устройство нужной категории в дереве **«Радио → Zigbee → Виртуальные устройства»**, затем добавляйте в него Endpoint кнопкой **«+»**. В настройках блока можно перенести его на другое совместимое устройство.
+
+> После изменения набора устройств или Endpoint перезагрузите контроллер.
+
+## Профили (`profile`)
+
+### 0 — Климат (`0x0302`)
+Объединяет температуру (`0x0402`), влажность (`0x0405`) и давление (`0x0403`).
+
+| Порт | Тип | Описание |
+| --- | --- | --- |
+| `T °C` (`temp_centi`) | `float` | Температура в °C (блок сам умножает на 100) |
+| `RH %` (`humidity_centi`) | `int` | Относительная влажность ×100 (например, `5500` = 55 %) |
+| `P кПа` (`pressure_dkpa`) | `int` | Давление в кПа ×10 (например, `1013` = 101,3 кПа) |
+
+### 1 — Открытие двери/окна (`0x0402`, IAS Zone `0x0500`)
+| Порт | Тип | Описание |
+| --- | --- | --- |
+| `Откр.` (`open`) | `bool` | `true` — открыто, `false` — закрыто |
+
+### 2 — Движение (`0x0107`, Occupancy `0x0406`)
+| Порт | Тип | Описание |
+| --- | --- | --- |
+| `Движ.` (`motion`) | `bool` | `true` — движение есть, `false` — нет |
+
+### 3 — Освещённость (`0x0106`, Illuminance `0x0400`)
+| Порт | Тип | Описание |
+| --- | --- | --- |
+| `Лк` (`lux`) | `int` | Освещённость в люксах (автоматически переводится в шкалу ZCL `10000·log10(lx)+1`) |
+
+### 4 — Термостат (`0x0301`, Thermostat `0x0201` + Temperature `0x0402`)
+Двусторонняя синхронизация с координатором (Яндекс Хаб / Алиса): уставку и режим можно менять как на схеме, так и из приложения. Запись входов выполняется только при изменении значения, чтобы не перезатирать команды из сети.
+
+| Направление | Порт | Тип | Описание |
 | --- | --- | --- | --- |
-| Temperature | 11 | 12 | Temperature ×100 (centidegrees Celsius, e.g. 2345 = 23.45 °C) |
-| Door/window contact | 13 | 14 | Open (true = open, false = closed) |
+| Вход | `T °C` (`temp_centi`) | `float` | Текущая температура в °C (автоматически ×100) |
+| Вход | `Уст. °C` (`setpoint_centi`) | `float` | Уставка температуры в °C (автоматически ×100) |
+| Вход | `Режим` (`system_mode`) | `int` | `0` — выкл, `1` — нагрев, `2` — охлаждение |
+| Выход | `Уст. °C` (`setpoint_out`) | `float` | Активная уставка в °C (автоматически ÷100) |
+| Выход | `Режим` (`mode_out`) | `int` | Активный режим (`0` — выкл, `1` — нагрев, `2` — охлаждение) |
+| Выход | `Вых.` (`heat_out`) | `bool` | Выход управления нагрузкой с гистерезисом |
 
-The pair **sensor type + slot** must be unique in the project. The master advertises only configured sensor slots. Temperature updates the local MeasuredValue attribute; periodic or change-based delivery requires the coordinator to configure reporting and binding. The actual reading and its scaling are chosen on the schema; unconfigured temperature attributes initially represent unknown. Temperature values outside −40 to +125 °C are sent as unknown. Contacts use the Zigbee IAS Zone contact-switch profile and report to the enrolled CIE. This block is not a safety or security alarm product.
+#### Соответствие режимов Zigbee (ZCL `SystemMode`)
+| Значение в CrabLogic | ZCL `SystemMode` | Работа выхода `Вых.` |
+| --- | --- | --- |
+| `0` | `0` (`Off`) | Всегда `false` |
+| `1` | `4` (`Heat`) | `true` при `T < Уст. − гистерезис`, `false` при `T ≥ Уст. + гистерезис` |
+| `2` | `3` (`Cool`) | `true` при `T > Уст. + гистерезис`, `false` при `T ≤ Уст. − гистерезис` |
 
-The network block owns Join and Reset Zigbee. The sensor block does not reset, disconnect, or change the GPIO configuration on its own.
+#### Параметр гистерезиса
+- **`hysteresis_centi`** (по умолчанию `50`, т. е. `±0,5 °C`, диапазон `0..500` — в сотых долях °C).
+
+## Сопряжение и сброс
+Сопряжением (`Join`) и сбросом Zigbee (`Reset`) управляет блок **`zigbee_join`**. Блок датчика/термостата сам сеть не сбрасывает и выводы GPIO не меняет.

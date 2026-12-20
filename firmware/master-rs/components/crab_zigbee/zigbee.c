@@ -28,6 +28,12 @@ _Static_assert(sizeof(model_id) - 2 == 18, "ModelIdentifier ZCL length");
 static char temperature_model[] = "\x11" "CrabLogic-C6-Temp";
 _Static_assert(sizeof(temperature_model) - 2 == 17, "Temperature ModelIdentifier ZCL length");
 
+static char contact_model[] = "\x14" "CrabLogic-C6-Contact";
+_Static_assert(sizeof(contact_model) - 2 == 20, "Contact ModelIdentifier ZCL length");
+
+static char motion_model[] = "\x13" "CrabLogic-C6-Motion";
+_Static_assert(sizeof(motion_model) - 2 == 19, "Motion ModelIdentifier ZCL length");
+
 static esp_err_t add_basic_identity(esp_zb_ep_list_t *ep, uint8_t id, char *model) {
     esp_zb_cluster_list_t *clusters = esp_zb_ep_list_get_ep(ep, id);
     if (!clusters) return ESP_ERR_NOT_FOUND;
@@ -338,7 +344,10 @@ static void tick(uint8_t unused) {
             }
             therm_writing_local = false;
         }
-    } else crab_sensor_tick(atomic_load(&state) == JOINED, profile);
+    }
+    if (profile & SENSOR_ALL) {
+        crab_sensor_tick(atomic_load(&state) == JOINED, profile);
+    }
 #endif
     esp_zb_scheduler_alarm(tick, 0, BOARD_TICK_MS);
 }
@@ -532,10 +541,12 @@ static void zigbee_task(void *unused) {
             if (err == ESP_OK && (sensor_mask & SENSOR_ALL)) {
                 stage = ST_SENSORS;
                 err = crab_sensor_add_endpoints(ep, sensor_mask);
-                if (temp_only) {
-                    for (unsigned slot = 0; slot < 2 && err == ESP_OK; ++slot) {
-                        if (sensor_mask & (1u << slot))
-                            err = add_basic_identity(ep, sensor_endpoint(slot), temperature_model);
+                for (unsigned slot = 0; slot < SENSOR_SLOTS && err == ESP_OK; ++slot) {
+                    if (sensor_mask & sensor_mask_bit(slot)) {
+                        char *sensor_model = sensor_is_motion(slot)
+                            ? motion_model
+                            : sensor_is_contact(slot) ? contact_model : temperature_model;
+                        err = add_basic_identity(ep, sensor_endpoint(slot), sensor_model);
                     }
                 }
             }
@@ -571,8 +582,9 @@ static void zigbee_task(void *unused) {
 /* net(34, command, value, sensor_mask, 0), C6 only. */
 int32_t crab_zigbee_call(int32_t command, int32_t value, int32_t sensor_mask, int32_t bounds) {
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
-    if (command >= SENSOR_FIRST_COMMAND && command < SENSOR_FIRST_COMMAND + SENSOR_SLOTS)
-        return crab_sensor_request((unsigned)(command - SENSOR_FIRST_COMMAND), value);
+    const int32_t sensor_slot = sensor_command_slot(command);
+    if (sensor_slot >= 0)
+        return crab_sensor_request((unsigned)sensor_slot, value);
 #endif
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
     if ((atomic_load(&sensor_mask_active) & THERM_PROFILE) && command == 15) {
@@ -602,11 +614,13 @@ int32_t crab_zigbee_call(int32_t command, int32_t value, int32_t sensor_mask, in
     }
     if (command == 0) {
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
-        if (sensor_mask == THERM_PROFILE &&
+        if ((sensor_mask & THERM_PROFILE) &&
             !therm_bounds_valid((unsigned)bounds & 0xffffu, (unsigned)bounds >> 16u))
             return ESP_ERR_INVALID_ARG;
-        if (sensor_mask < 0 || (sensor_mask > (SENSOR_ALL | 16) && sensor_mask != THERM_PROFILE) ||
-            ((sensor_mask & 16) && (!(sensor_mask & 3) || (sensor_mask & 12))))
+        if (sensor_mask < 0 ||
+            (sensor_mask & ~(int32_t)(SENSOR_ALL | 16u | THERM_PROFILE)) != 0 ||
+            ((sensor_mask & 16) && (sensor_mask & THERM_PROFILE)) ||
+            ((sensor_mask & 16) && (!(sensor_mask & 3) || (sensor_mask & (12 | 0xC0)))))
             return ESP_ERR_INVALID_ARG;
 #else
         if (sensor_mask != 0) return ESP_ERR_NOT_SUPPORTED;
@@ -633,7 +647,7 @@ int32_t crab_zigbee_call(int32_t command, int32_t value, int32_t sensor_mask, in
         }
         bool changed = (unsigned)sensor_mask != atomic_load(&sensor_mask_active);
 #ifdef CRAB_ZIGBEE_SENSOR_PROBE
-        changed |= (sensor_mask == THERM_PROFILE && (unsigned)bounds != atomic_load(&therm_bounds_active));
+        changed |= (((unsigned)sensor_mask & THERM_PROFILE) != 0 && (unsigned)bounds != atomic_load(&therm_bounds_active));
 #endif
         const int phase = atomic_load(&state);
         if (phase != OFFLINE && phase != RETRY_TASK && phase != START_FAILED) {

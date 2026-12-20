@@ -681,8 +681,29 @@ impl<'a, 'p> Emitter<'a, 'p> {
         self.op(I::Call(if ty == Ty::F { TAG_SET_F } else { TAG_SET_I }));
     }
 
+    fn watch_var(&mut self, name: &str, ty: Ty) {
+        if !self.watch {
+            return;
+        }
+        let label = format!("var:{name}");
+        let slot = self.watched.iter().position(|l| *l == label).or_else(|| {
+            (self.watched.len() < MAX_WATCHED).then(|| {
+                self.watched.push(label);
+                self.watched.len() - 1
+            })
+        });
+        if let Some(k) = slot {
+            let t = self.tmp(ty);
+            self.op(I::LocalSet(t));
+            self.c_i(k as i32);
+            self.op(I::LocalGet(t));
+            // The host answers with the value to use (a forced one while forcing).
+            self.op(I::Call(if ty == Ty::F { OUTPUT_F } else { OUTPUT_I }));
+        }
+    }
+
     fn var_read(&mut self, name: &str) -> Ty {
-        if let Some((n, ty)) = self.tag_of(&TagKind::Var(name.to_owned())) {
+        let ty = if let Some((n, ty)) = self.tag_of(&TagKind::Var(name.to_owned())) {
             self.tag_get(n, ty);
             ty
         } else if let Some(&g) = self.vars.get(name) {
@@ -691,13 +712,16 @@ impl<'a, 'p> Emitter<'a, 'p> {
         } else {
             self.c_i(0);
             Ty::I
-        }
+        };
+        self.watch_var(name, ty);
+        ty
     }
 
     /// Writes the value of type `from` on the stack into a variable.
     fn var_write(&mut self, name: &str, from: Ty) {
         let ty = self.var_ty(name);
         self.coerce(from, ty);
+        self.watch_var(name, ty);
         if let Some((n, _)) = self.tag_of(&TagKind::Var(name.to_owned())) {
             let t = self.tmp(ty);
             self.op(I::LocalSet(t));

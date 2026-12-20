@@ -3,13 +3,13 @@ type = "zigbee_on_off"
 name = "Zigbee: Вкл/Выкл"
 symbol = "ZB On/Off"
 group = "Сеть"
-description = "Zigbee-устройство On/Off (лампочка 0x0100 или розетка 0x0051). Каждая категория получает свой стек и IEEE-адрес на ESP32-C6; однотипные каналы разделяются по Endpoint."
+description = "Zigbee-устройство On/Off (лампочка 0x0100 или розетка 0x0051). Каждое виртуальное устройство получает свой стек и IEEE-адрес на ESP32-C6; однотипные каналы разделяются по Endpoint."
 
 [[input]]
 name = "set"
 type = "bool"
 label = "Set"
-default = false
+default = true
 
 [[input]]
 name = "value"
@@ -17,10 +17,63 @@ type = "bool"
 label = "Value"
 default = false
 
+[[input]]
+name = "level"
+type = "int"
+label = "Яркость"
+default = 254
+when = "device_kind == 2 or device_kind == 3"
+
+[[input]]
+name = "hue"
+type = "int"
+label = "Hue"
+default = 0
+when = "device_kind == 3"
+
+[[input]]
+name = "sat"
+type = "int"
+label = "Sat"
+default = 0
+when = "device_kind == 3"
+
+[[input]]
+name = "power_w"
+type = "int"
+label = "Мощность (Вт)"
+default = 0
+when = "device_kind == 4"
+
+[[input]]
+name = "energy_wh"
+type = "int"
+label = "Энергия (Вт·ч)"
+default = 0
+when = "device_kind == 4"
+
 [[output]]
 name = "out"
 type = "bool"
 label = "Out"
+
+[[output]]
+name = "level_out"
+type = "int"
+label = "Яркость"
+when = "device_kind == 2 or device_kind == 3"
+
+[[output]]
+name = "hue_out"
+type = "int"
+label = "Hue"
+when = "device_kind == 3"
+
+[[output]]
+name = "sat_out"
+type = "int"
+label = "Sat"
+when = "device_kind == 3"
 
 [[param]]
 name = "device_kind"
@@ -28,32 +81,54 @@ label = "Категория устройства"
 type = "int"
 default = 0
 min = 0
-max = 1
-description = "0 — лампочка (слот S0, 0x0100); 1 — розетка (слот S1, 0x0051)"
+max = 6
+show = "value"
+description = "0 — лампочка; 1 — розетка; 2 — диммер; 3 — RGB лампа; 4 — розетка (Вт/Вт·ч); 5 — выключатель; 6 — реле"
 
 [[param.choice]]
 value = 0
-label = "Лампочка (0x0100)"
+label = "Лампочка"
 
 [[param.choice]]
 value = 1
-label = "Розетка (0x0051)"
+label = "Розетка"
+
+[[param.choice]]
+value = 2
+label = "Диммер"
+
+[[param.choice]]
+value = 3
+label = "Цветная лампа RGB"
+
+[[param.choice]]
+value = 4
+label = "Розетка с энергомониторингом"
+
+[[param.choice]]
+value = 5
+label = "Выключатель"
+
+[[param.choice]]
+value = 6
+label = "Реле"
 
 [[param]]
 name = "device"
 label = "Виртуальное устройство"
-type = "text"
+type = "string"
 default = ""
 description = "ID виртуального Zigbee-устройства (из дерева «Радио → Zigbee → Виртуальные устройства»)"
 
 [[param]]
 name = "endpoint"
+static = true
 label = "Endpoint"
 type = "int"
 default = 1
 min = 1
 max = 16
-description = "Номер Endpoint внутри выбранной категории (1–16)"
+description = "Номер Endpoint внутри устройства (1–16)"
 
 [[param]]
 name = "on_offline"

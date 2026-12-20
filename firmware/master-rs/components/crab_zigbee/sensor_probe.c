@@ -7,8 +7,12 @@
 #include "esp_zigbee_endpoint.h"
 #include "ha/esp_zigbee_ha_standard.h"
 
-static atomic_int desired[SENSOR_SLOTS] = { SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET };
-static int32_t applied[SENSOR_SLOTS] = { SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET };
+static atomic_int desired[SENSOR_SLOTS] = {
+    SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET
+};
+static int32_t applied[SENSOR_SLOTS] = {
+    SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET, SENSOR_UNSET
+};
 static bool was_joined;
 static bool presented[SENSOR_SLOTS];
 static uint8_t last_zone_id[SENSOR_SLOTS];
@@ -31,7 +35,15 @@ static esp_err_t add_one(esp_zb_ep_list_t *list, unsigned slot) {
     if (!clusters) return ESP_ERR_NO_MEM;
     ADD_ATTRS(esp_zb_cluster_list_add_basic_cluster, esp_zb_basic_cluster_create(NULL));
     ADD_ATTRS(esp_zb_cluster_list_add_identify_cluster, esp_zb_identify_cluster_create(NULL));
-    if (sensor_is_contact(slot)) {
+    if (sensor_is_motion(slot)) {
+        esp_zb_occupancy_sensing_cluster_cfg_t cfg = {
+            .occupancy = 0,
+            .sensor_type = ESP_ZB_ZCL_OCCUPANCY_SENSING_OCCUPANCY_SENSOR_TYPE_PIR,
+            .sensor_type_bitmap = (1u << ESP_ZB_ZCL_OCCUPANCY_SENSING_OCCUPANCY_SENSOR_TYPE_PIR),
+        };
+        ADD_ATTRS(esp_zb_cluster_list_add_occupancy_sensing_cluster,
+                  esp_zb_occupancy_sensing_cluster_create(&cfg));
+    } else if (sensor_is_contact(slot)) {
         esp_zb_ias_zone_cluster_cfg_t cfg = {
             .zone_state = ESP_ZB_ZCL_IAS_ZONE_ZONESTATE_NOT_ENROLLED,
             .zone_type = ESP_ZB_ZCL_IAS_ZONE_ZONETYPE_CONTACT_SWITCH,
@@ -46,15 +58,18 @@ static esp_err_t add_one(esp_zb_ep_list_t *list, unsigned slot) {
         ADD_ATTRS(esp_zb_cluster_list_add_temperature_meas_cluster,
                   esp_zb_temperature_meas_cluster_create(&cfg));
     }
+    const uint16_t device_id = sensor_is_motion(slot)
+        ? ESP_ZB_HA_OCCUPANCY_SENSOR_DEVICE_ID
+        : sensor_is_contact(slot) ? ESP_ZB_HA_IAS_ZONE_ID : ESP_ZB_HA_TEMPERATURE_SENSOR_DEVICE_ID;
     return esp_zb_ep_list_add_ep(list, clusters, (esp_zb_endpoint_config_t){
         .endpoint = sensor_endpoint(slot), .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
-        .app_device_id = sensor_is_contact(slot) ? ESP_ZB_HA_IAS_ZONE_ID : ESP_ZB_HA_TEMPERATURE_SENSOR_DEVICE_ID,
+        .app_device_id = device_id,
     });
 }
 
 esp_err_t crab_sensor_add_endpoints(esp_zb_ep_list_t *list, unsigned mask) {
     for (unsigned slot = 0; slot < SENSOR_SLOTS; ++slot) {
-        if (!(mask & (1u << slot))) continue;
+        if (!(mask & sensor_mask_bit(slot))) continue;
         esp_err_t err = add_one(list, slot);
         if (err != ESP_OK) return err;
     }
@@ -105,13 +120,21 @@ void crab_sensor_tick(bool joined, unsigned mask) {
         return;
     }
     for (unsigned slot = 0; slot < SENSOR_SLOTS; ++slot) {
-        if (!(mask & (1u << slot))) continue;
+        if (!(mask & sensor_mask_bit(slot))) continue;
         if (!was_joined) presented[slot] = false;
         const int32_t pending = atomic_load_explicit(&desired[slot], memory_order_relaxed);
         if (pending == SENSOR_UNSET) continue;
         const bool changed = applied[slot] != pending;
         const uint8_t ep = sensor_endpoint(slot);
-        if (sensor_is_contact(slot)) {
+        if (sensor_is_motion(slot)) {
+            if (changed) {
+                uint8_t occupied = pending != 0 ? 1 : 0;
+                if (esp_zb_zcl_set_attribute_val(ep, ESP_ZB_ZCL_CLUSTER_ID_OCCUPANCY_SENSING,
+                        ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ESP_ZB_ZCL_ATTR_OCCUPANCY_SENSING_OCCUPANCY_ID,
+                        &occupied, false) != ESP_ZB_ZCL_STATUS_SUCCESS) continue;
+                applied[slot] = pending;
+            }
+        } else if (sensor_is_contact(slot)) {
             uint16_t status = ESP_ZB_ZCL_IAS_ZONE_ZONE_STATUS_RESTORE;
             if (pending) status |= ESP_ZB_ZCL_IAS_ZONE_ZONE_STATUS_ALARM1;
             if (changed && esp_zb_zcl_set_attribute_val(ep, ESP_ZB_ZCL_CLUSTER_ID_IAS_ZONE,

@@ -94,9 +94,11 @@ const MAX_TICKS: u32 = 100_000;
 #[cfg(chip = "esp32c3")]
 const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,journal1,rv32imc";
 // Run portable WASM on C6 until AOT is verified on that chip.
-#[cfg(all(chip = "esp32c6", not(zigbee_sensor_probe)))]
+#[cfg(all(chip = "esp32c6", feature = "zigbee-rs"))]
+const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbvirtual1,zbvirtual2,zbjoin60,zbreset1,tune1,journal1,esp32c6";
+#[cfg(all(chip = "esp32c6", not(feature="zigbee-rs"), not(zigbee_sensor_probe)))]
 const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbjoin60,zbreset1,tune1,journal1,esp32c6";
-#[cfg(all(chip = "esp32c6", zigbee_sensor_probe))]
+#[cfg(all(chip = "esp32c6", not(feature="zigbee-rs"), zigbee_sensor_probe))]
 const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbsensorcfg1,zbprofile1,zbtherm1,zbthermhold1,zbthermset1,zbjoin60,zbreset1,tune1,journal1,esp32c6";
 /// Classic ESP32: AOT images from a wamrc built with Espressif's LLVM, pre-linked by the editor
 /// (`crab-build/src/aot_xtensa.rs`) and run from flash through the instruction bus (`shim.c`).

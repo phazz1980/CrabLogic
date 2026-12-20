@@ -42,12 +42,20 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
         if (info.kind === "zigbee_on_off" || info.kind === "zigbee_sensor_probe") {
           const cur = info.params.find((p) => p.name === "device")?.value;
           setZbDeviceId(typeof cur === "string" ? cur : "");
-          api.networkTree().then(
+          api.projectTree().then(
             (tree) => {
               if (cancelled) return;
-              const all = tree.zigbee?.devices ?? [];
+              const all = tree.network.zigbee?.devices ?? [];
+              const isSwitchDev = (k: string) =>
+                k === "light" ||
+                k === "plug" ||
+                k === "dimmer" ||
+                k === "color_light" ||
+                k === "plug_meter" ||
+                k === "switch" ||
+                k === "relay";
               const compatible = all.filter((d) =>
-                info.kind === "zigbee_on_off" ? d.kind === "light" || d.kind === "plug" : d.kind === "temp",
+                info.kind === "zigbee_on_off" ? isSwitchDev(d.kind) : !isSwitchDev(d.kind),
               );
               setZbDevices(compatible);
             },
@@ -153,6 +161,7 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
                   value={zbDeviceId}
                   onChange={(e) => void moveZbDevice(e.target.value)}
                 >
+                  {!zbDeviceId && <option value="" disabled>Выберите устройство</option>}
                   {zbDevices.map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.name} · S{d.slot} ({d.kind_label})
