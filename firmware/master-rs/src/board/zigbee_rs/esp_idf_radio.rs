@@ -4,8 +4,10 @@
 //! exposing `NUM_SLOTS` independent [`VirtualRadio`] instances with distinct
 //! EUI-64 addresses over one physical ESP32-C6 radio.
 
+use core::cell::UnsafeCell;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::AtomicU8;
+use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -65,7 +67,7 @@ use zigbee_mac::radio::RxWaiter;
 use zigbee_mac::radio::TxOutcome;
 use zigbee_types::sync::MultiWaiterEvent;
 
-pub const NUM_SLOTS: usize = 3;
+pub const NUM_SLOTS: usize = 4;
 const MAX_PSDU_LEN: usize = 127;
 const RX_QUEUE_DEPTH: usize = 8;
 const TX_TIMEOUT_MS: u64 = 250;
@@ -80,12 +82,69 @@ static TX_ERR_CODE: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Clone, Copy)]
 struct RawRx {
+    rssi: i8,
     len: u8,
     lqi: u8,
     data: [u8; MAX_PSDU_LEN],
 }
 
-static ISR_RX_QUEUE: Mutex<Deque<RawRx, 8>> = Mutex::new(Deque::new());
+const ISR_RX_CAP: usize = 8;
+
+struct IsrRxRing {
+    buf: UnsafeCell<[RawRx; ISR_RX_CAP]>,
+    head: AtomicUsize, // written only by ISR (producer)
+    tail: AtomicUsize, // written only by Zigbee worker (consumer)
+}
+
+// SAFETY: Single-producer (ISR) / single-consumer (Zigbee worker) ring buffer
+// synchronized via Acquire/Release on `head` and `tail`.
+unsafe impl Sync for IsrRxRing {}
+
+impl IsrRxRing {
+    const fn new() -> Self {
+        const EMPTY: RawRx = RawRx {
+            rssi: 0,
+            len: 0,
+            lqi: 0,
+            data: [0u8; MAX_PSDU_LEN],
+        };
+        Self {
+            buf: UnsafeCell::new([EMPTY; ISR_RX_CAP]),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
+    }
+
+    /// ISR-safe push. Drops the newest frame if the ring is full.
+    fn push(&self, pkt: RawRx) {
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        let next = (head + 1) % ISR_RX_CAP;
+        if next == tail {
+            return;
+        }
+        // SAFETY: `head` slot is exclusively owned by the producer until released.
+        unsafe {
+            (*self.buf.get())[head] = pkt;
+        }
+        self.head.store(next, Ordering::Release);
+    }
+
+    /// Single-consumer pop.
+    fn pop(&self) -> Option<RawRx> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        if tail == head {
+            return None;
+        }
+        // SAFETY: `tail` slot is exclusively owned by the consumer until released.
+        let pkt = unsafe { (*self.buf.get())[tail] };
+        self.tail.store((tail + 1) % ISR_RX_CAP, Ordering::Release);
+        Some(pkt)
+    }
+}
+
+static ISR_RX_QUEUE: IsrRxRing = IsrRxRing::new();
 
 /// Called in ISR context by ESP-IDF IEEE 802.15.4 driver when a frame arrives.
 #[no_mangle]
@@ -98,18 +157,14 @@ pub unsafe extern "C" fn esp_ieee802154_receive_done(
         if phr >= FCS_LEN && phr <= MAX_PSDU_LEN + FCS_LEN {
             let psdu_len = phr - FCS_LEN;
             let mut pkt = RawRx {
+                rssi: (*frame_info).rssi,
                 len: psdu_len as u8,
                 lqi: (*frame_info).lqi,
                 data: [0u8; MAX_PSDU_LEN],
             };
             let src = core::slice::from_raw_parts(frame.add(1), psdu_len);
             pkt.data[..psdu_len].copy_from_slice(src);
-            if let Ok(mut q) = ISR_RX_QUEUE.try_lock() {
-                if q.is_full() {
-                    let _ = q.pop_front();
-                }
-                let _ = q.push_back(pkt);
-            }
+            ISR_RX_QUEUE.push(pkt);
         }
     }
     if !frame.is_null() {
@@ -154,12 +209,15 @@ pub struct EspIdfDelay;
 
 impl DelayNs for EspIdfDelay {
     async fn delay_ns(&mut self, ns: u32) {
-        if ns >= 1_000_000 {
-            let ms = (ns / 1_000_000) as u64;
-            std::thread::sleep(Duration::from_millis(ms));
-        } else if ns > 0 {
-            std::thread::sleep(Duration::from_micros(((ns + 999) / 1000) as u64));
-        }
+        // The single worker polls every stack every 2 ms.
+        let until = Instant::now() + Duration::from_nanos(u64::from(ns));
+        core::future::poll_fn(|_| {
+            if Instant::now() >= until {
+                core::task::Poll::Ready(())
+            } else {
+                core::task::Poll::Pending
+            }
+        }).await;
     }
 }
 
@@ -292,8 +350,10 @@ impl EspIdfRadioManager {
                 Mutex::new(SlotState::new(0)),
                 Mutex::new(SlotState::new(1)),
                 Mutex::new(SlotState::new(2)),
+                Mutex::new(SlotState::new(3)),
             ],
             rx_events: [
+                MultiWaiterEvent::new(),
                 MultiWaiterEvent::new(),
                 MultiWaiterEvent::new(),
                 MultiWaiterEvent::new(),
@@ -336,8 +396,9 @@ impl EspIdfRadioManager {
 
     fn drain_hw_rx(&self) {
         let ch = self.active_channel.load(Ordering::Relaxed);
-        while let Some(pkt) = ISR_RX_QUEUE.lock().ok().and_then(|mut q| q.pop_front()) {
+        while let Some(pkt) = ISR_RX_QUEUE.pop() {
             let dest = parse_mac_dest(&pkt.data[..usize::from(pkt.len)]);
+            let mut routed = false;
             for (idx, s) in self.slots.iter().enumerate() {
                 let matched = {
                     let mut st = s.lock().unwrap();
@@ -353,6 +414,26 @@ impl EspIdfRadioManager {
                 };
                 if matched {
                     self.rx_events[idx].signal();
+                    routed = true;
+                }
+            }
+            if !routed {
+                for (idx, s) in self.slots.iter().enumerate() {
+                    let promisc = {
+                        let mut st = s.lock().unwrap();
+                        if st.config.promiscuous {
+                            if st.rx_queue.is_full() {
+                                let _ = st.rx_queue.pop_front();
+                            }
+                            let _ = st.rx_queue.push_back(pkt);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if promisc {
+                        self.rx_events[idx].signal();
+                    }
                 }
             }
         }
@@ -369,7 +450,7 @@ impl EspIdfRadioManager {
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            std::thread::sleep(Duration::from_millis(1));
+            EspIdfDelay.delay_ms(1).await;
         }
         self.apply_hw(slot);
 
@@ -415,7 +496,7 @@ impl EspIdfRadioManager {
             if start.elapsed() >= Duration::from_millis(TX_TIMEOUT_MS) {
                 break Err(MacError::TxTimeout);
             }
-            std::thread::sleep(Duration::from_millis(1));
+            EspIdfDelay.delay_ms(1).await;
         };
 
         self.drain_hw_rx();
@@ -429,7 +510,7 @@ impl EspIdfRadioManager {
                 if !self.slots[slot].lock().unwrap().rx_queue.is_empty() {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                EspIdfDelay.delay_ms(1).await;
             }
         }
         self.tx_busy.store(false, Ordering::Release);
@@ -450,7 +531,12 @@ impl EspIdfRadioManager {
         let pkt = pkt?;
         let len = usize::from(pkt.len).min(buf.len());
         buf[..len].copy_from_slice(&pkt.data[..len]);
-        Some(RxMeta { len, lqi: pkt.lqi })
+        // Match esp-radio's RSSI scale used by the standalone zigbee-rs driver.
+        let lqi = ((i16::from(pkt.rssi) + 80).clamp(0, 50) * 255 / 50) as u8;
+        if len > 0 && pkt.data[0] & 7 == 0 {
+            println!("[ZB S{slot}] beacon rssi={} raw_lqi={} lqi={lqi}", pkt.rssi, pkt.lqi);
+        }
+        Some(RxMeta { len, lqi })
     }
 }
 
@@ -465,7 +551,7 @@ impl RxWaiter for VirtualRxWaiter {
         if !self.mux.slots[self.slot].lock().unwrap().rx_queue.is_empty() {
             return;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        EspIdfDelay.delay_ms(5).await;
         self.mux.drain_hw_rx();
     }
 }
