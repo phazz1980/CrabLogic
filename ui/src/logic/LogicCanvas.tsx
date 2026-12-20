@@ -723,7 +723,7 @@ function CanvasInner({
     }
     if (debugOn && !target.port) {
       if (onOpenDebugParams) setMenu({ x, y, items: [{
-        label: "Параметры отладки…",
+        label: "Свойства…",
         onSelect: () => onOpenDebugParams(target.block),
       }] });
       return;
@@ -872,6 +872,7 @@ function CanvasInner({
                       onNodeDoubleClick={(_event, node) => {
                         const block = byId.get(node.id);
                         if (block?.page) openPageRef.current(block.page, block.id);
+                        else if (debugOn) onOpenDebugParams?.(node.id);
                         else onOpenProperties(node.id);
                       }}
                       onNodeContextMenu={onNodeContextMenu}

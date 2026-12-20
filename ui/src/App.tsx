@@ -12,7 +12,6 @@ import { BoardEditorDialog } from "@/components/BoardEditorDialog";
 import { BottomPanel, type LogEntry } from "@/components/BottomPanel";
 import { DiagnosticJournal } from "@/components/DiagnosticJournal";
 import { DiagnosticsWindow } from "@/components/DiagnosticsWindow";
-import { DebugParamsDialog } from "@/components/DebugParamsDialog";
 import { DebugMuted, DebugReadPanel } from "@/components/DebugMuted";
 import { ValuesWindow } from "@/components/ValuesWindow";
 import { usePanelPins } from "@/components/panelPins";
@@ -42,6 +41,7 @@ import { PanelView } from "@/panel/PanelView";
 import type { PanelGroup, PanelSelection } from "@crab/shared/panel/selection";
 import { usePanelData, type PanelData } from "@/panel/usePanel";
 import { matchAppShortcut } from "@/shortcuts";
+import { useDebugChanges } from "@/components/DebugChanges";
 import { runDebugActivation } from "@/debugActivation";
 import { useTheme } from "@/theme/useTheme";
 
@@ -329,6 +329,7 @@ export default function App() {
   const debugOn = debugInfo?.connected ?? false;
   const debugParamsOnline = debugOn && debugInfo?.online === true;
   const [debugParamsBlock, setDebugParamsBlock] = useState<string>();
+  const dialogBlock = debugOn ? (debugParamsOnline && debugParamsBlock) : propertiesBlock;
   useEffect(() => { if (!debugParamsOnline) setDebugParamsBlock(undefined); }, [debugParamsOnline]);
   useEffect(() => {
     if (debugOn) return;
@@ -391,17 +392,43 @@ export default function App() {
     setDebugInfo((prev) => (prev && JSON.stringify(prev) === JSON.stringify(info) ? prev : info));
   }, [appendLog, showInfo]);
 
-  /** Disconnects from the board, whether or not the backend could close the link cleanly. */
-  const stopDebug = useCallback(async () => {
+  // Request sequence: only the newest response may set the status and the tree.
+  const seq = useRef(0);
+
+  const refreshTree = useCallback(async (id = ++seq.current) => {
     try {
-      await api.debugDisconnect();
+      const t = await api.projectTree();
+      if (id !== seq.current) return;
+      setTree(t);
+      setTreeError(null);
+    } catch (e) {
+      if (id !== seq.current) return;
+      setTree(null);
+      setTreeError(errorText(e));
+    }
+  }, []);
+
+  /** Re-reads status and the project tree, then every view of the project. */
+  const reload = useCallback(async () => {
+    const id = ++seq.current;
+    try {
+      const st = await api.status();
+      if (id === seq.current) setStatus(st);
     } catch (e) {
       showError(e);
     }
+    await refreshTree(id);
+    setRevision((r) => r + 1);
+  }, [refreshTree, showError]);
+
+  const disconnect = useCallback(async () => {
+    await api.debugDisconnect();
     debugOnRef.current = false;
     setSimFrame(null);
     setDebugInfo(null);
-  }, [showError]);
+  }, []);
+  const { write, stop: stopDebug, dialog: changesDialog, reminder } =
+    useDebugChanges(status, debugOn, disconnect, reload, showError, showInfo);
 
   /** The simulation mode is on; its frames live in simStore, so they do not redraw the window. */
   const [simOn, setSimOn] = useState(false);
@@ -412,7 +439,7 @@ export default function App() {
   const startSim = useCallback(async () => {
     try {
       // The simulation and the debug link are exclusive: the link is closed first.
-      if (debugOnRef.current) await stopDebug();
+      if (debugOnRef.current && !(await stopDebug())) return;
       const frame = await api.simStart();
       simUnsub.current?.();
       // Unlistening is asynchronous in Tauri: a frame that comes after «Стоп» must not turn the mode back on.
@@ -458,9 +485,15 @@ export default function App() {
         }, {
           confirm: (message) => window.confirm(message),
           connect: api.debugConnect,
-          disconnect: stopDebug,
+          disconnect: async () => {
+            if (debugOnRef.current) await stopDebug();
+            else await disconnect();
+          },
           stopSimulation: stopSim,
-          upload: api.upload,
+          upload: async (port, debug) => {
+            if (debugOnRef.current && !(await stopDebug())) return;
+            await api.upload(port, debug);
+          },
           applyFrame: applyDebugFrame,
           showInfo,
         });
@@ -471,7 +504,7 @@ export default function App() {
         setDebugConnecting(false);
       }
     },
-    [applyDebugFrame, busy, showError, showInfo, stopDebug, stopSim],
+    [applyDebugFrame, busy, disconnect, showError, showInfo, stopDebug, stopSim],
   );
 
   const releaseDebug = useCallback(async () => {
@@ -515,35 +548,6 @@ export default function App() {
   const openProperties = useCallback((id: string) => setPropertiesBlock(id), []);
 
   const onFocusMissed = useCallback(() => showInfo("Не стоит на листе"), [showInfo]);
-
-  // Request sequence: only the newest response may set the status and the tree.
-  const seq = useRef(0);
-
-  const refreshTree = useCallback(async (id = ++seq.current) => {
-    try {
-      const t = await api.projectTree();
-      if (id !== seq.current) return;
-      setTree(t);
-      setTreeError(null);
-    } catch (e) {
-      if (id !== seq.current) return;
-      setTree(null);
-      setTreeError(errorText(e));
-    }
-  }, []);
-
-  /** Re-reads status and the project tree, then every view of the project. */
-  const reload = useCallback(async () => {
-    const id = ++seq.current;
-    try {
-      const st = await api.status();
-      if (id === seq.current) setStatus(st);
-    } catch (e) {
-      showError(e);
-    }
-    await refreshTree(id);
-    setRevision((r) => r + 1);
-  }, [refreshTree, showError]);
 
   /** A panel edit is done: the selection it names is shown, and every view is read again. */
   const onPanelEdited = useCallback(
@@ -596,23 +600,25 @@ export default function App() {
           const target = s.host ?? s.port;
           if (target && !window.confirm(`Залить модули на ${target}?`)) return;
         }
+        if (debugOnRef.current && !(await stopDebug())) return;
         await api.upload(port, false);
       } catch (e) {
         showError(e);
       }
     },
-    [showError],
+    [showError, stopDebug],
   );
 
   const flash = useCallback(
     async (port: string | null) => {
       try {
+        if (debugOnRef.current && !(await stopDebug())) return;
         await api.flashMaster(port);
       } catch (e) {
         showError(e);
       }
     },
-    [showError],
+    [showError, stopDebug],
   );
 
   // Job events: the status bar follows every job; a failed one also shows a toast.
@@ -969,6 +975,7 @@ export default function App() {
   // Keyboard shortcuts: Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+O open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       const action = matchAppShortcut(e);
       if (!action) return;
       if (action === "journal") {
@@ -1081,6 +1088,8 @@ export default function App() {
         </div>
       )}
 
+      {changesDialog}
+      {reminder}
       {debugInfo?.connected && (debugInfo.firmware_mismatch || debugInfo.safe_mode || debugInfo.text_debug_unavailable) && (
         <div role="status" className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm text-foreground">
           {debugInfo.firmware_mismatch && (
@@ -1204,16 +1213,16 @@ export default function App() {
 
       {toast && <Toast text={toast.text} onClose={closeToast} />}
 
-      {debugParamsOnline && debugParamsBlock && (
-        <DebugParamsDialog key={debugParamsBlock} block={debugParamsBlock} onClose={() => setDebugParamsBlock(undefined)} />
-      )}
-      {!debugOn && propertiesBlock && (
+      {dialogBlock && (
         <BlockDialog
-          blockId={propertiesBlock}
+          key={debugOn ? "live:" + dialogBlock : "edit"}
+          debug={debugOn}
+          write={write}
+          blockId={dialogBlock}
           revision={revision}
           onEdited={reload}
           onError={showError}
-          onClose={() => setPropertiesBlock(null)}
+          onClose={() => debugOn ? setDebugParamsBlock(undefined) : setPropertiesBlock(null)}
           onRenamed={setPropertiesBlock}
         />
       )}

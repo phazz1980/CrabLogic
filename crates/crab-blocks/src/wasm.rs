@@ -483,6 +483,10 @@ fn pid(e: &mut dyn WasmEmit) -> Result<Option<WTy>, String> {
     for (i, local) in [kp, ki, kd, lo, hi].into_iter().enumerate() {
         e.param_as(i, WTy::F);
         e.op(Instruction::LocalSet(local));
+        if e.output_connected(i + 1) {
+            e.op(Instruction::LocalGet(local));
+            e.set_out(i + 1, WTy::F);
+        }
     }
     let (integral, prev_err) = (e.state(WTy::F), e.state(WTy::F));
     let (last, running) = (e.state(WTy::I), e.state(WTy::I));

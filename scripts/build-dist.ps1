@@ -78,7 +78,7 @@ Push-Location $root
 try {
     # A published release carries no build-time mark (see crab-editor/build.rs); local builds do.
     if ($Release) { $env:CRAB_RELEASE = '1' } else { Remove-Item Env:CRAB_RELEASE -ErrorAction SilentlyContinue }
-    & cargo build --release --workspace
+    & cargo build --release --workspace --features crab-tauri/custom-protocol
     if ($LASTEXITCODE -ne 0) { Fail 'сборка не удалась, см. вывод cargo выше.' }
 } finally {
     Pop-Location

@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { DebugParam } from "@crab/shared/api";
-import { DebugParamRow, DebugParamsDialog, parseDebugParam } from "./DebugParamsDialog";
+import { DebugParamRow, parseDebugParam } from "./DebugParamsPanel";
+import { BlockDialog } from "@/logic/BlockDialog";
 
 const param: DebugParam = {
   name: "preset", label: "Уставка", kind: "int", min: -10, max: 20, value: 3, default_value: 2, overridden: true,
@@ -25,10 +26,12 @@ it("shows effective and original values and disables writes during acknowledgeme
   expect(html).toMatch(/<button[^>]*type="button"[^>]*disabled/);
 });
 
-it("has a dedicated dialog for temporary parameters", () => {
-  const html = renderToStaticMarkup(<DebugParamsDialog block="timer" onClose={() => {}} />);
+it("uses the standard block dialog without project edits in debug mode", () => {
+  const html = renderToStaticMarkup(<BlockDialog debug write={async () => { throw new Error(); }} blockId="timer" revision={0} onEdited={async () => {}} onError={() => {}} onRenamed={() => {}} onClose={() => {}} />);
   expect(html).toContain('role="dialog"');
-  expect(html).toContain("timer");
+  expect(html).toContain("Свойства блока timer");
+  expect(html).not.toContain("Сохранить");
+  expect(html.match(/role="dialog"/g)).toHaveLength(1);
   expect(html).toContain("Проект не меняется");
 });
 

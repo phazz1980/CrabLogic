@@ -207,6 +207,9 @@ impl Behavior for Pid {
             ctx.param(2) as f32,
         );
         let (lo, hi) = (ctx.param(3) as f32, ctx.param(4) as f32);
+        for (output, value) in out.iter_mut().skip(1).zip([kp, ki, kd, lo, hi]) {
+            *output = f64::from(value);
+        }
         if !ctx.flag(2) {
             self.running = false;
             self.integral = 0.0;

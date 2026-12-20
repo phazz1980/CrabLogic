@@ -611,6 +611,17 @@ fn choice_matches(choice: &ParamValue, value: &ParamValue) -> bool {
 }
 
 impl BlockDef {
+    /// A live override must never change the set of ports or properties.
+    pub fn controls_visibility(&self, name: &str) -> bool {
+        self.inputs
+            .iter()
+            .chain(&self.outputs)
+            .map(|p| &p.when)
+            .chain(self.params.iter().map(|p| &p.when))
+            .flatten()
+            .any(|when| mentions(when, name))
+    }
+
     pub fn input(&self, name: &str) -> Option<&PortDef> {
         self.inputs.iter().find(|p| p.name == name)
     }

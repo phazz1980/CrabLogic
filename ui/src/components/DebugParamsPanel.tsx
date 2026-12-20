@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import * as api from "@crab/shared/api";
 import type { DebugParam, DebugParams } from "@crab/shared/api";
+import type { WriteParam } from "@/debugChanges";
+import { ParamField } from "@/logic/PropertiesPanel";
 import { Button } from "@/components/ui/button";
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -47,8 +49,8 @@ export function DebugParamRow({ param, busy, onApply }: {
     }
   }
 
-  return <form onSubmit={submit} className="grid gap-2 rounded border p-3 text-sm">
-    <label className="grid gap-1">
+  return <form onSubmit={submit} className="grid gap-1 rounded-md border p-2 text-xs">
+    <label className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-2">
       <span className="font-medium">{param.label || param.name}{param.kind === "duration" && ", мс"}</span>
       {param.kind === "bool"
         ? <select className="rounded border bg-background p-1" disabled={busy} value={String(draft)}
@@ -73,7 +75,7 @@ export function DebugParamRow({ param, busy, onApply }: {
   </form>;
 }
 
-export function DebugParamsDialog({ block, onClose }: { block: string; onClose: () => void }) {
+export function DebugParamsPanel({ block, info, write }: { block: string; info?: api.BlockInfo; write: WriteParam }) {
   const [data, setData] = useState<DebugParams>();
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
@@ -97,12 +99,13 @@ export function DebugParamsDialog({ block, onClose }: { block: string; onClose: 
 
   async function apply(param: string, value: boolean | number | null) {
     const request = token.current;
-    if (!request || !data || writing.current) return;
+    const spec = data?.params.find(row => row.name === param);
+    if (!request || !data || !spec || !info || writing.current) return;
     writing.current = true;
     setPending(true);
     setError("");
     try {
-      const result = await api.debugSetParam(data.session_id, block, param, value);
+      const result = await write(data.session_id, block, info.kind, spec, value);
       if (token.current !== request) return;
       setData(current => current && ({
         ...current, params: current.params.map(row => row.name === param ? { ...row, ...result } : row),
@@ -117,38 +120,22 @@ export function DebugParamsDialog({ block, onClose }: { block: string; onClose: 
     }
   }
 
-  return <div className="fixed inset-0 z-[100] grid place-items-center bg-black/45 p-4"
-      onKeyDown={e => {
-        if (e.key === "Escape") { e.stopPropagation(); onClose(); }
-        if (e.key !== "Tab") return;
-        const controls = e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled)");
-        const first = controls[0];
-        const last = controls[controls.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
-        if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
-      }}>
-    <section role="dialog" aria-modal="true" aria-labelledby="debug-param-title" aria-busy={pending}
-        className="max-h-full w-full max-w-lg overflow-auto rounded-lg border bg-background p-4 shadow-xl">
-      <header className="mb-3 flex items-center justify-between gap-3">
-        <h2 id="debug-param-title" className="font-semibold">Параметры отладки: {block}</h2>
-        <div className="flex gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={pending || (!data && !error)}
+  return <section aria-busy={pending} className="grid gap-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span>Проект не меняется. Значения действуют до сброса или перезапуска модуля.</span>
+        <Button type="button" size="sm" variant="outline" disabled={pending || (!data && !error)}
             onClick={() => setRefresh(n => n + 1)}>Перечитать</Button>
-          <Button autoFocus type="button" size="sm" variant="outline" onClick={onClose}>Закрыть</Button>
-        </div>
-      </header>
-      <p className="mb-3 text-sm text-muted-foreground">
-        Проект не меняется. Исходное значение возвращается после сброса параметра или перезапуска модуля. Закрытие окна и отключение отладки не сбрасывают значение.
-      </p>
+      </div>
       {!data && !error && <p role="status">Читаю параметры…</p>}
       {pending && <p role="status">Жду подтверждения платы…</p>}
       {error && <p role="alert" className="mb-3 break-words text-sm text-destructive">{error}</p>}
       {data && data.params.length === 0 && <p>У этого блока нет параметров, доступных для изменения в отладке.</p>}
-      <div className="grid gap-2">
-        {data?.params.map(param =>
-          <DebugParamRow key={param.name} param={param} busy={pending}
-            onApply={value => void apply(param.name, value)} />)}
-      </div>
-    </section>
-  </div>;
+      {data?.params.map(param =>
+        <DebugParamRow key={param.name} param={param} busy={pending || !info}
+          onApply={value => void apply(param.name, value)} />)}
+      {data && info?.params.filter(p => !data.params.some(row => row.name === p.name)).map(p =>
+        <fieldset key={p.name} disabled className="min-w-0 opacity-60">
+          <ParamField param={p} onCommit={() => {}} />
+        </fieldset>)}
+    </section>;
 }

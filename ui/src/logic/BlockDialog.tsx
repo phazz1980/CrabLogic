@@ -4,9 +4,13 @@ import type { ZigbeeDeviceTree } from "@crab/shared/api";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import type { WriteParam } from "@/debugChanges";
+import { DebugParamsPanel } from "@/components/DebugParamsPanel";
 import { PropertiesPanel } from "@/logic/PropertiesPanel";
 
 export interface BlockDialogProps {
+  debug?: boolean;
+  write: WriteParam;
   blockId: string;
   revision: number;
   onEdited: () => Promise<void>;
@@ -21,7 +25,8 @@ export interface BlockDialogProps {
  * the left, the block's help on the right, as in the egui editor; edits apply at once, «Отмена»
  * puts the opening values back, «Сохранить» just closes.
  */
-export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onRenamed }: BlockDialogProps) {
+export function BlockDialog({ debug = false, write, blockId, revision, onEdited, onError, onClose, onRenamed }: BlockDialogProps) {
+  const [info, setInfo] = useState<api.BlockInfo>();
   const [docs, setDocs] = useState<string | null>(null);
   const [zbDevices, setZbDevices] = useState<ZigbeeDeviceTree[]>([]);
   const [zbDeviceId, setZbDeviceId] = useState<string>("");
@@ -37,6 +42,7 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
     api.blockInfo(blockId).then(
       (info) => {
         if (cancelled) return;
+        setInfo(info);
         initial.current ??= Object.fromEntries(info.params.map((p) => [p.name, p.value]));
         setDocs(info.docs ?? null);
         if (info.kind === "zigbee_on_off" || info.kind === "zigbee_sensor_probe") {
@@ -64,13 +70,13 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
         }
       },
       () => {
-        // The parameters column reports the error; the help just stays empty.
+        if (debug) onError("Не удалось прочитать свойства блока.");
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [blockId]);
+  }, [blockId, debug, onError]);
 
   const moveZbDevice = async (deviceId: string) => {
     try {
@@ -136,12 +142,13 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
       >
         <CardHeader className="px-4 pb-2 pt-3">
           <CardTitle id="block-dialog-title" className="text-sm">
-            Свойства блока {blockId}
+            Свойства блока {blockId}{debug && " · Отладка"}
           </CardTitle>
           <label className="flex items-center gap-2 text-xs">
             <span className="text-muted-foreground">Имя</span>
             <input
               key={blockId}
+              disabled={debug}
               defaultValue={blockId}
               onBlur={(e) => void rename(e.currentTarget)}
               onKeyDown={(e) => {
@@ -158,6 +165,7 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
                 <span className="text-muted-foreground">Виртуальное устройство</span>
                 <select
                   className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  disabled={debug}
                   value={zbDeviceId}
                   onChange={(e) => void moveZbDevice(e.target.value)}
                 >
@@ -170,7 +178,11 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
                 </select>
               </label>
             )}
-            <PropertiesPanel blockId={blockId} revision={revision} onEdited={onEdited} onError={onError} />
+            {debug ? (
+              <DebugParamsPanel block={blockId} info={info} write={write} />
+            ) : (
+              <PropertiesPanel blockId={blockId} revision={revision} onEdited={onEdited} onError={onError} />
+            )}
           </div>
           {docs && (
             <section
@@ -182,11 +194,13 @@ export function BlockDialog({ blockId, revision, onEdited, onError, onClose, onR
           )}
         </CardContent>
         <div className="flex justify-end gap-2 px-4 pb-3">
-          <Button type="button" size="sm" variant="outline" onClick={() => void cancel()}>
-            Отмена
-          </Button>
+          {!debug && (
+            <Button type="button" size="sm" variant="outline" onClick={() => void cancel()}>
+              Отмена
+            </Button>
+          )}
           <Button type="button" size="sm" autoFocus onClick={onClose}>
-            Сохранить
+            {debug ? "Закрыть" : "Сохранить"}
           </Button>
         </div>
       </Card>

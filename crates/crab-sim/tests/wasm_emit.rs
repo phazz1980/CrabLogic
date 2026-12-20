@@ -154,6 +154,58 @@ fn tuning_a_running_timer_preserves_elapsed_time_and_can_be_reset() {
 }
 
 #[test]
+fn pid_optional_outputs_follow_live_parameters() {
+    let lib = library();
+    let mut project = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_ctrl")).unwrap();
+    let build = |project: &Project| {
+        Program::build(project, &lib)
+            .unwrap()
+            .wasm_module_with(1, true)
+            .unwrap()
+    };
+    let before = build(&project);
+    assert!(!before.watched.iter().any(|s| s == "pid.out_max_value"));
+    for name in ["show_kp", "show_out_max"] {
+        project
+            .set_param(&lib, "pid", name, Some(ParamValue::Bool(true)))
+            .unwrap();
+    }
+    let mut sim = Simulation::new(&project.logic, &lib).unwrap();
+    sim.step(10).unwrap();
+    assert_eq!(sim.output("pid", "out_max_value"), Some(60.0));
+    let built = build(&project);
+    let slot = built
+        .tune_params
+        .iter()
+        .position(|p| p.block == "pid" && p.name == "out_max")
+        .unwrap();
+    assert_eq!(
+        built
+            .tune_params
+            .iter()
+            .filter(|p| p.block == "pid")
+            .count(),
+        5
+    );
+    let out = |label| built.watched.iter().position(|name| name == label).unwrap();
+    assert!(!built.watched.iter().any(|s| s == "pid.ki_value"));
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    module.step(10).unwrap();
+    assert_eq!(module.outputs()[out("pid.kp_value")], Word::float(2.0));
+    assert_eq!(
+        module.outputs()[out("pid.out_max_value")],
+        Word::float(60.0)
+    );
+    module.set_params(&temporary_words(slot, Some(Word::float(35.0))));
+    module.step(10).unwrap();
+    assert_eq!(
+        module.outputs()[out("pid.out_max_value")],
+        Word::float(35.0)
+    );
+}
+
+#[test]
 fn structural_and_linked_parameters_are_ineligible() {
     let lib = library();
     let mut project =
@@ -165,10 +217,29 @@ fn structural_and_linked_parameters_are_ineligible() {
         .unwrap();
     assert!(!built.tune_params.iter().any(|p| p.block == "one"));
     assert!(built.tune_params.iter().any(|p| p.block == "three"));
+    assert!(built.tune_params.iter().all(|p| p.name != "op"));
     assert!(built
         .tune_params
         .iter()
-        .all(|p| p.name != "op" && p.name != "clamp"));
+        .any(|p| p.block == "sc" && p.name == "clamp" && p.kind.name() == "bool"));
+}
+
+#[test]
+fn live_integer_parameter_keeps_the_declared_bounds() {
+    let lib = library();
+    let project = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_bits")).unwrap();
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    let bit = built
+        .tune_params
+        .iter()
+        .find(|p| p.block == "rd" && p.name == "bit")
+        .unwrap();
+    assert_eq!(bit.kind.name(), "int");
+    assert_eq!(bit.min, Some(0.0));
+    assert_eq!(bit.max, Some(31.0));
 }
 
 #[test]

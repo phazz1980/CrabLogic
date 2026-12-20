@@ -3,6 +3,12 @@ main = "index.js"
 compatibility_date = "2024-11-01"
 preview_urls = false
 
+[vars]
+WEBHOOK_URL = "https://crablogic-tg-bot.340052.workers.dev/webhook"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "crablogic-tg-bot"

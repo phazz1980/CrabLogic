@@ -1,4 +1,4 @@
-//! Allowlist of parameters safe to read dynamically in a debug build. Parameter storage is
+//! Parameters safe to read dynamically in a debug build. Parameter storage is
 //! part of the existing host ABI; guarded tuning of that storage requires a tune1 master.
 
 use super::*;
@@ -7,14 +7,19 @@ use crab_debug::tune::{tune_word_indexes, TuneKind, MAX_TUNE_PARAMS};
 use crab_debug::Value;
 
 impl Emitter<'_, '_> {
-    /// Only known built-ins that consume this exact parameter during the scan qualify.
-    /// Unknown, structural, input-bound, tag-bound and local values keep the old path.
+    /// Called only at runtime parameter reads, never at build-time constant reads.
     pub(super) fn tuned_value(&mut self, inst: &Instance, p: &ParamDef, default: f64) -> bool {
         if !self.watch
             || p.fixed
             || p.static_only
             || p.local.is_some()
-            || p.when.is_some()
+            || !p.bus.is_empty()
+            || !inst
+                .lib
+                .def
+                .enabled(p.when.as_deref(), &inst.block.params)
+                .unwrap_or(false)
+            || inst.lib.def.controls_visibility(&p.name)
             || !p.choices.is_empty()
             || inst.block.param_in.contains(&p.name)
             || inst.param_vars.contains_key(p.name.as_str())
@@ -22,19 +27,16 @@ impl Emitter<'_, '_> {
             return false;
         }
 
-        let label = match (inst.block.kind.as_str(), p.name.as_str(), p.kind) {
-            ("constant", "value", ParamKind::Float) => "Значение",
-            ("timer_on" | "timer_off", "time", ParamKind::Duration) => "Задержка",
-            ("pulse", "time", ParamKind::Duration) => "Длительность",
-            ("hysteresis", "on", ParamKind::Float) => "Порог включения",
-            ("hysteresis", "off", ParamKind::Float) => "Порог выключения",
-            ("pid", "kp", ParamKind::Float) => "Kp",
-            ("pid", "ki", ParamKind::Float) => "Ki",
-            ("pid", "kd", ParamKind::Float) => "Kd",
-            _ => return false,
-        };
-
         let (kind, baseline, min, max) = match p.kind {
+            ParamKind::Bool if p.runtime => {
+                (TuneKind::Bool, Value::Bool(default != 0.0), None, None)
+            }
+            ParamKind::Int
+                if default.fract() == 0.0
+                    && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&default) =>
+            {
+                (TuneKind::Int, Value::Int(default as i32), p.min, p.max)
+            }
             ParamKind::Float if (default as f32).is_finite() => {
                 (TuneKind::Float, Value::Float(default as f32), p.min, p.max)
             }
@@ -62,7 +64,7 @@ impl Emitter<'_, '_> {
                 self.tune_params.push(TuneParam {
                     block: inst.block.id.clone(),
                     name: p.name.clone(),
-                    label: p.label.as_deref().unwrap_or(label).to_owned(),
+                    label: p.label.as_deref().unwrap_or(&p.name).to_owned(),
                     kind,
                     default: baseline,
                     min,

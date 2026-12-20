@@ -25,3 +25,9 @@ CREATE TABLE IF NOT EXISTS items (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_items_src ON items(kind, chat_id, src_message_id);
+
+CREATE TABLE IF NOT EXISTS webhook_checks (
+  checked_at INTEGER PRIMARY KEY,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL
+);

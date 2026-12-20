@@ -37,6 +37,7 @@ default = 100.0
 
 [[param]]
 name = "clamp"
+runtime = true
 type = "bool"
 default = true
 description = "Ограничить выход диапазоном out_min…out_max"

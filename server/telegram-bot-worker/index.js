@@ -541,7 +541,59 @@ async function handleUpdate(env, update) {
   await offerTicket(env, chatId, m.message_id, rawText);
 }
 
+async function checkWebhook(env) {
+  const { TELEGRAM_BOT_TOKEN: token, WEBHOOK_SECRET: secret, WEBHOOK_URL: url } = env;
+  if (!token || !secret || !url?.startsWith("https://")) throw new Error("config");
+  const updates = ["message", "edited_message", "callback_query"];
+  async function call(method, body = {}) {
+    // Never propagate a fetch error containing the token or a Telegram response body.
+    const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+    }).catch(() => null);
+    if (!res) throw new Error(method + ":network");
+    const data = await res.json().catch(() => null);
+    if (!res.ok || data?.ok !== true) throw new Error(method + ":" + res.status);
+    return data.result;
+  }
+  function mismatch(info) {
+    if (typeof info?.url !== "string") throw new Error("invalid_info");
+    if (!info.url) return "missing";
+    if (info.url !== url) return "wrong_url";
+    const allowed = info.allowed_updates;
+    if (allowed?.length && !updates.every(type => allowed.includes(type))) return "updates";
+    return "";
+  }
+  const reason = mismatch(await call("getWebhookInfo"));
+  if (!reason) return "";
+  const saved = await call("setWebhook", {
+    url, secret_token: secret, allowed_updates: updates, drop_pending_updates: false,
+  });
+  if (saved !== true || mismatch(await call("getWebhookInfo"))) throw new Error("verify_failed");
+  return reason;
+}
+
 export default {
+  async scheduled(event, env) {
+    const ts = Math.floor(event.scheduledTime / 1000);
+    let status, detail;
+    try {
+      detail = await checkWebhook(env);
+      status = detail ? "restored" : "ok";
+    } catch (error) {
+      status = "error";
+      detail = /^(config|invalid_info|verify_failed|(getWebhookInfo|setWebhook):(network|\d{3}))$/.test(error.message)
+        ? error.message : "unexpected";
+    }
+    console.log(JSON.stringify({ event: "webhook_check", ts, status, detail }));
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR REPLACE INTO webhook_checks (checked_at,status,detail) VALUES (?,?,?)")
+        .bind(ts, status, detail),
+      env.DB.prepare("DELETE FROM webhook_checks WHERE checked_at < ?").bind(ts - 30 * 86400),
+    ]);
+    if (status === "error") throw new Error("webhook_check:" + detail);
+  },
+
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 

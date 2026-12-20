@@ -255,6 +255,7 @@ impl EditorApp {
                 retain: Default::default(),
                 run: Default::default(),
                 i2c: Default::default(),
+                zigbee_device: Vec::new(),
             },
             logic: Default::default(),
             layout: Default::default(),

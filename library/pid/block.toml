@@ -62,3 +62,67 @@ type = "float"
 default = 100.0
 description = "Верхняя граница выхода"
 
+[[output]]
+name = "kp_value"
+type = "float"
+label = "Kp"
+when = "show_kp"
+
+[[output]]
+name = "ki_value"
+type = "float"
+label = "Ki"
+when = "show_ki"
+
+[[output]]
+name = "kd_value"
+type = "float"
+label = "Kd"
+when = "show_kd"
+
+[[output]]
+name = "out_min_value"
+type = "float"
+label = "Мин. выхода"
+when = "show_out_min"
+
+[[output]]
+name = "out_max_value"
+type = "float"
+label = "Макс. выхода"
+when = "show_out_max"
+
+[[param]]
+name = "show_kp"
+label = "Выход «Kp»"
+type = "bool"
+default = false
+static = true
+
+[[param]]
+name = "show_ki"
+label = "Выход «Ki»"
+type = "bool"
+default = false
+static = true
+
+[[param]]
+name = "show_kd"
+label = "Выход «Kd»"
+type = "bool"
+default = false
+static = true
+
+[[param]]
+name = "show_out_min"
+label = "Выход «Мин. выхода»"
+type = "bool"
+default = false
+static = true
+
+[[param]]
+name = "show_out_max"
+label = "Выход «Макс. выхода»"
+type = "bool"
+default = false
+static = true
