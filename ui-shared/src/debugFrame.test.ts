@@ -25,9 +25,17 @@ describe("debugToSimFrame", () => {
   it("maps live ports to simulation ports with their edit kind", () => {
     const sim = debugToSimFrame(frame);
     expect(sim.running).toBe(true);
-    expect(sim.ports["pump.run"]).toEqual({ value: true, edit: "bool", hint: "Форсировано вручную" });
+    expect(sim.ports["pump.run"]).toEqual({ value: true, edit: "bool", forced: true, hint: "Форсировано вручную" });
     expect(sim.ports["tank.level"]).toEqual({ value: 42, edit: "number" });
     expect(sim.ports["label.text"]).toEqual({ value: "ok" });
+  });
+
+  it("marks forced zero and clears the flag on release even at the same value", () => {
+    const port = (forced: boolean) => debugToSimFrame({
+      ...frame, ports: { "tank.level": { value: 0, forced } },
+    }).ports["tank.level"];
+    expect(port(true).forced).toBe(true);
+    expect(port(false).forced).toBeFalsy();
   });
 
   it("skips values that are neither bool, number nor text", () => {

@@ -102,6 +102,7 @@ export function sameSimPort(a: SimPort | undefined, b: SimPort | undefined): boo
   return (
     a.value === b.value &&
     a.edit === b.edit &&
+    a.forced === b.forced &&
     a.hint === b.hint &&
     a.hz === b.hz &&
     a.min === b.min &&

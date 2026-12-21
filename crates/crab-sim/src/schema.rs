@@ -259,6 +259,8 @@ pub struct Simulation {
     nodes: Vec<Node>,
     index: HashMap<String, usize>,
     order: Vec<usize>,
+    /// Console-only overrides for the signals presented to linked inputs, not block state.
+    forced_outputs: HashMap<(usize, usize), f64>,
     /// Values of the project variables, by name.
     vars: HashMap<String, f64>,
     /// Initial values of the variables, for `reset`.
@@ -610,6 +612,7 @@ impl Simulation {
             structs: struct_init.clone(),
             struct_init,
             time_ms: 0,
+            forced_outputs: HashMap::new(),
             bench: Bench::new(),
             notes,
         })
@@ -757,6 +760,7 @@ impl Simulation {
     /// Back to the start: states, outputs and time are cleared (manual outputs too).
     pub fn reset(&mut self) -> Result<(), String> {
         self.time_ms = 0;
+        self.forced_outputs.clear();
         self.vars = self.var_init.clone();
         self.var_texts = self.var_text_init.clone();
         self.arrays = self.array_init.clone();
@@ -961,7 +965,7 @@ impl Simulation {
                     Source::Value(v) => *v,
                     Source::Text(_) => 0.0,
                     Source::Link { node, port, invert } => {
-                        let v = self.nodes[*node].outputs[*port];
+                        let v = self.signal_output(*node, *port);
                         if *invert {
                             f64::from(u8::from(v == 0.0))
                         } else {
@@ -1227,11 +1231,75 @@ impl Simulation {
         self.nodes[*self.index.get(block)?].var.as_deref()
     }
 
-    /// Value of an output of the last scan.
+    fn signal_output(&self, node: usize, port: usize) -> f64 {
+        self.forced_outputs
+            .get(&(node, port))
+            .copied()
+            .unwrap_or(self.nodes[node].outputs[port])
+    }
+
+    /// Effective value the links and the canvas see, including any simulation override.
     pub fn output(&self, block: &str, port: &str) -> Option<f64> {
-        let node = &self.nodes[*self.index.get(block)?];
-        let p = node.def.outputs.iter().position(|o| o.name == port)?;
-        Some(node.outputs[p])
+        let node = *self.index.get(block)?;
+        let p = self.nodes[node]
+            .def
+            .outputs
+            .iter()
+            .position(|o| o.name == port)?;
+        Some(self.signal_output(node, p))
+    }
+
+    pub fn output_forced(&self, block: &str, port: &str) -> bool {
+        let Some(&node) = self.index.get(block) else {
+            return false;
+        };
+        let Some(p) = self.nodes[node]
+            .def
+            .outputs
+            .iter()
+            .position(|o| o.name == port)
+        else {
+            return false;
+        };
+        self.forced_outputs.contains_key(&(node, p))
+    }
+
+    /// Forces a numeric or Bool output of a computed block; a release reveals its current value.
+    pub fn force_output(&mut self, block: &str, port: &str, value: Option<f64>) -> bool {
+        let Some(&node_id) = self.index.get(block) else {
+            return false;
+        };
+        let node = &self.nodes[node_id];
+        let Some(p) = node.def.outputs.iter().position(|o| o.name == port) else {
+            return false;
+        };
+        if !matches!(node.computed(), Computed::Builtin | Computed::Module)
+            || node.var.is_some()
+            || !matches!(
+                self.output_type(block, port),
+                Some(SignalType::Bool | SignalType::Int | SignalType::Float)
+            )
+        {
+            return false;
+        }
+        match value {
+            Some(v) if v.is_finite() => {
+                let v = match self.output_type(block, port) {
+                    Some(SignalType::Bool) => f64::from(v != 0.0),
+                    Some(SignalType::Int) => node.types.quantize(p, v.round()),
+                    _ => node.types.quantize(p, v),
+                };
+                if !v.is_finite() {
+                    return false;
+                }
+                self.forced_outputs.insert((node_id, p), v);
+            }
+            Some(_) => return false,
+            None => {
+                self.forced_outputs.remove(&(node_id, p));
+            }
+        }
+        true
     }
 
     /// Text on an output of the last scan; `None` for ports that are not strings.

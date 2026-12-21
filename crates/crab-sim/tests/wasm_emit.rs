@@ -3132,3 +3132,74 @@ temp_centi=2345
     assert_eq!(module.io().zigbee_inventory, [200, i32::MIN, i32::MIN]);
     assert_eq!(module.io().zigbee_channels.get(&64), Some(&2345));
 }
+
+#[test]
+fn conditional_variable_writers_share_state_in_order_in_simulation_and_wasm() {
+    let lib = library();
+    let project = Project::from_sources(
+        "status",
+        "[project]\nname = \"status\"\n[board]\nfqbn = \"esp32:esp32:esp32\"\n",
+        r#"
+[[var]]
+name = "status"
+type = "bool"
+[[block]]
+id = "reader"
+type = "var_get"
+var = "status"
+[[block]]
+id = "value"
+type = "digital_in"
+pin = 4
+[[block]]
+id = "enable"
+type = "digital_in"
+pin = 5
+[[block]]
+id = "on_change"
+type = "var_set"
+var = "status"
+write_on_change = true
+[[block]]
+id = "enabled"
+type = "var_set"
+var = "status"
+write_enable = true
+const = { in = true }
+[[link]]
+from = "value.out"
+to = "on_change.in"
+[[link]]
+from = "enable.out"
+to = "enabled.en"
+"#,
+        "",
+    )
+    .unwrap();
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    let watched = built.watched.iter().position(|p| p == "reader.out").unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    let mut sim = Simulation::new(&project.logic, &lib).unwrap();
+    for (value, en, expected) in [
+        (0, 1, 1), // Both write: the later writer wins.
+        (0, 0, 1), // The earlier writer does not repeat an unchanged value.
+        (1, 0, 1),
+        (0, 0, 0),
+        (1, 0, 1),
+        (0, 1, 1), // Conflict after initialization: same priority.
+        (0, 0, 1),
+    ] {
+        module.io_mut().gpio_in.insert(4, value);
+        module.io_mut().gpio_in.insert(5, en);
+        sim.set_pin_level(4, f64::from(value));
+        sim.set_pin_level(5, f64::from(en));
+        sim.step(10).unwrap();
+        module.step(10).unwrap();
+        assert_eq!(module.outputs()[watched], Word::int(expected));
+        assert_eq!(sim.output("reader", "out"), Some(f64::from(expected)));
+    }
+}

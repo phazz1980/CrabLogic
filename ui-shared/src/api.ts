@@ -1615,6 +1615,8 @@ export type SimEdit = "bool" | "number" | "text";
 export interface SimPort {
   value: boolean | number | string;
   edit?: SimEdit;
+  /** A simulation override that can be released. */
+  forced?: boolean;
   /** Shown in the tooltip, such as «Пин 34: отсчёты АЦП». */
   hint?: string;
   /** Set when a bool output flips often: about this many hertz. */
@@ -1677,10 +1679,10 @@ export function simSpeed(speed: number): Promise<void> {
 }
 
 /** Sets an output that is set by hand; rejects when the port is computed by the schematic. */
-export function simSet(port: string, value: boolean | number | string): Promise<void> {
+export function simSet(port: string, value: boolean | number | string | null): Promise<void> {
   if (!hasBackend()) {
     try {
-      mockSimEngine().set(port, value);
+      if (value !== null) mockSimEngine().set(port, value);
       return mockCall(undefined);
     } catch (e) {
       return Promise.reject(e);

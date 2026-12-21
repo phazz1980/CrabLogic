@@ -50,12 +50,14 @@ pub struct SimFrame {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SimPort {
     pub value: Value,
-    /// `None` (null) — the schema computes the output.
+    /// `None` — the output is read-only.
     #[serde(flatten)]
     pub edit: Option<Edit>,
     /// A bool output that flips faster than the frames can show: about this many hertz.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hz: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
 }
 
 /// Recent flips of a bool output, in simulated milliseconds; a fixed ring, nothing allocated.
@@ -468,6 +470,38 @@ impl Runner {
         }
     }
 
+    /// Only computed numeric / Bool outputs not already editable by bench or variable controls.
+    fn force_edit(&self, block: &str, port: &str) -> Option<Edit> {
+        if !matches!(
+            self.sim.computed(block),
+            Some(Computed::Builtin | Computed::Module)
+        ) || self.editable(block, port)
+            || self.sim.bench_input(block, port).is_some()
+        {
+            return None;
+        }
+        let (edit, int) = match self.sim.output_type(block, port)? {
+            SignalType::Bool => ("bool", false),
+            SignalType::Int => ("number", true),
+            SignalType::Float => ("number", false),
+            _ => return None,
+        };
+        Some(Edit {
+            edit,
+            hint: Some(
+                if self.sim.output_forced(block, port) {
+                    "Форсировано · правый щелчок — снять"
+                } else {
+                    "Щелчок — форсировать в симуляции"
+                }
+                .to_owned(),
+            ),
+            min: None,
+            max: None,
+            int,
+        })
+    }
+
     fn value_of(&self, block: &str, port: &str) -> Option<Value> {
         let ty = self.sim.output_type(block, port)?;
         if ty == SignalType::String {
@@ -496,9 +530,24 @@ impl Runner {
             .zip(&self.flips)
             .filter_map(|((block, port), flips)| {
                 let value = self.value_of(block, port)?;
-                let edit = self.edit_of(block, port);
-                let hz = flips.as_ref().and_then(|f| f.hz(time, window));
-                Some((format!("{block}.{port}"), SimPort { value, edit, hz }))
+                let edit = self
+                    .edit_of(block, port)
+                    .or_else(|| self.force_edit(block, port));
+                let forced = self.sim.output_forced(block, port);
+                let hz = if forced {
+                    None
+                } else {
+                    flips.as_ref().and_then(|f| f.hz(time, window))
+                };
+                Some((
+                    format!("{block}.{port}"),
+                    SimPort {
+                        value,
+                        edit,
+                        hz,
+                        forced,
+                    },
+                ))
             })
             .collect();
         SimFrame {
@@ -515,16 +564,26 @@ impl Runner {
         let (block, port) = key
             .split_once('.')
             .ok_or_else(|| format!("«{key}»: нужен «блок.порт»"))?;
-        if self.edit_of(block, port).is_none() {
-            return Err(format!(
-                "выход «{key}» вычисляется схемой, задать его нельзя"
-            ));
-        }
         let number = match value {
             Value::Bool(on) => Some(f64::from(u8::from(*on))),
             Value::Number(n) => n.as_f64(),
             _ => None,
         };
+        if self.edit_of(block, port).is_none() {
+            if self.force_edit(block, port).is_none() {
+                return Err(format!("выход «{key}» недоступен для ввода"));
+            }
+            let force = match (value, self.sim.output_type(block, port)) {
+                (Value::Null, _) => None,
+                (Value::Bool(_), Some(SignalType::Bool)) => number,
+                (Value::Number(_), Some(SignalType::Int | SignalType::Float)) => number,
+                _ => return Err(format!("«{key}»: неверный тип значения")),
+            };
+            if !self.sim.force_output(block, port, force) {
+                return Err(format!("не удалось форсировать «{key}»"));
+            }
+            return Ok(());
+        }
         match self.sim.bench_input(block, port) {
             Some(BenchInput::Digital { pin }) => {
                 let on = number.ok_or_else(|| format!("«{key}»: нужно 0/1"))? != 0.0;
@@ -599,17 +658,26 @@ mod tests {
             .get("delay.out")
             .expect("timer output in the frame");
         assert_eq!(delay.value, Value::Bool(false));
-        assert_eq!(delay.edit, None);
+        assert_eq!(delay.edit.as_ref().map(|e| e.edit), Some("bool"));
+        assert!(!delay.forced);
         // The analog input reads the bench pin: a number the user sets.
         let sensor = frame.ports.get("sensor.out").expect("sensor output");
         assert_eq!(sensor.edit.as_ref().map(|e| e.edit), Some("number"));
     }
 
     #[test]
-    fn computed_output_cannot_be_set() {
+    fn computed_output_can_be_forced_and_released() {
         let (project, lib) = pump();
         let mut runner = Runner::new(project, lib).expect("simulation of pump");
-        assert!(runner.set("delay.out", &Value::Bool(true)).is_err());
+        runner.set("delay.out", &Value::Bool(true)).unwrap();
+        runner.sim.step(SCAN_MS).unwrap();
+        let frame = runner.frame();
+        assert_eq!(frame.ports["delay.out"].value, Value::Bool(true));
+        assert!(frame.ports["delay.out"].forced);
+        runner.set("delay.out", &Value::Null).unwrap();
+        assert_eq!(runner.frame().ports["delay.out"].value, Value::Bool(false));
+        assert!(!runner.frame().ports["delay.out"].forced);
+        assert!(runner.set("delay.out", &Value::from(3)).is_err());
         assert!(runner.set("nonsense", &Value::Bool(true)).is_err());
     }
 

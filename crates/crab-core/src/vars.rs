@@ -2,7 +2,7 @@
 //!
 //! On the sheets a variable is used through blocks `var_get` (read, output `out`)
 //! and `var_set` (write, input `in`) with parameter `var = "<name>"`. A variable can
-//! be read in any number of places and on any sheet, and written in one place.
+//! be read in any number of places; multiple writers must each have change detection or an enable input.
 //! A variable nobody writes keeps its initial value, which makes it a setpoint.
 
 use std::collections::BTreeMap;

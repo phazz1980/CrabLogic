@@ -39,7 +39,15 @@ function Row({ v, onError }: { v: DebugValue; onError: (e: unknown) => void }) {
   return (
     <tr className="odd:bg-accent/40">
       <td className={TD}>{v.label}</td>
-      <td className={cn(TD, "font-mono", v.forced && "text-(--md-warning)")} title={v.forced ? "Значение форсировано" : undefined}>
+      <td
+        className={cn(TD, "font-mono", v.forced && "bg-[#ffb74d] font-bold text-[#301700]")}
+        title={v.forced ? "ПКМ — снять форсировку этого значения" : undefined}
+        onContextMenu={v.forced ? (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          send("release");
+        } : undefined}
+      >
         {valueText(v)}
         {v.forced ? " F" : ""}
       </td>

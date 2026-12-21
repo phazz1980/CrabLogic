@@ -1377,3 +1377,50 @@ fn sparkplug_metric_names_are_case_and_space_sensitive() {
     );
     assert!(!report.has_errors(), "{:#?}", report.diagnostics);
 }
+
+#[test]
+fn multiple_variable_writers_each_need_change_detection_or_enable() {
+    for (first, second, error) in [
+        ("write_on_change = true", "write_on_change = true", None),
+        ("write_enable = true", "write_enable = true", None),
+        ("write_on_change = true", "write_enable = true", None),
+        ("write_enable = true", "write_on_change = true", None),
+        ("", "write_enable = true", Some("w1")),
+        ("write_enable = true", "", Some("w2")),
+        ("write_on_change = false", "write_enable = true", Some("w1")),
+    ] {
+        let src = format!(
+            r#"
+[[var]]
+name = "status"
+type = "bool"
+[[block]]
+id = "reader"
+type = "var_get"
+var = "status"
+[[block]]
+id = "w1"
+type = "var_set"
+var = "status"
+{first}
+const = {{ in = false }}
+[[block]]
+id = "w2"
+type = "var_set"
+var = "status"
+{second}
+const = {{ in = true }}
+"#
+        );
+        let report = check_src(&src);
+        if let Some(block) = error {
+            let errors: Vec<_> = report.errors().collect();
+            assert_eq!(errors.len(), 1, "{first} / {second}: {errors:?}");
+            assert_eq!(errors[0].kind, DiagKind::VariableWriters);
+            assert_eq!(errors[0].block.as_deref(), Some(block));
+        } else {
+            assert!(!report.has_errors(), "{:?}", report.diagnostics);
+            assert_eq!(report.order, [1, 2, 0], "read sees both writers");
+        }
+    }
+}

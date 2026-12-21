@@ -184,7 +184,7 @@ pub(super) fn check_vars(
         }
     }
 
-    let mut writers: HashMap<&str, usize> = HashMap::new();
+    let mut writers: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut readers: Vec<(&str, usize)> = Vec::new();
     for (i, block) in logic.blocks.iter().enumerate() {
         if defs[i].is_none() {
@@ -202,21 +202,43 @@ pub(super) fn check_vars(
             continue;
         }
         if block.kind == crate::vars::VAR_SET {
-            if let Some(&prev) = writers.get(name) {
-                report.block_error(
-                    DiagKind::VariableWriters,
-                    &block.id,
-                    format!(
-                        "переменная «{name}» уже записывается блоком «{}»",
-                        logic.blocks[prev].id
-                    ),
-                );
-            } else {
-                writers.insert(name, i);
-            }
+            writers.entry(name).or_default().push(i);
         } else {
             readers.push((name, i));
         }
+    }
+    let conditional = |i: usize| {
+        logic.blocks[i].write_on_change() || defs[i].is_some_and(|d| d.input("en").is_some())
+    };
+    // Iterate declarations, not the hash map, to keep diagnostics deterministic.
+    for (i, block) in logic.blocks.iter().enumerate() {
+        let Some(name) = block.var_name() else {
+            continue;
+        };
+        let Some(group) = writers.get(name) else {
+            continue;
+        };
+        if block.kind != crate::vars::VAR_SET
+            || defs[i].is_none()
+            || group.len() < 2
+            || conditional(i)
+        {
+            continue;
+        }
+        let first = group[0];
+        if i == first && !group.iter().copied().any(conditional) {
+            // Keep the conventional error on subsequent blocks for wholly unconditional groups.
+            continue;
+        }
+        let other = if i == first { group[1] } else { first };
+        report.block_error(
+            DiagKind::VariableWriters,
+            &block.id,
+            format!(
+                "переменная «{name}» уже записывается блоком «{}»: для нескольких записей включите детектор изменения или вход en у каждого блока записи",
+                logic.blocks[other].id
+            ),
+        );
     }
     for var in &logic.vars {
         let used = logic.blocks.iter().any(|b| {
@@ -234,13 +256,17 @@ pub(super) fn check_vars(
     }
     readers
         .into_iter()
-        .filter_map(|(name, to)| {
-            writers.get(name).map(|&from| Edge {
-                link: None,
-                from,
-                to,
-                order: false,
-            })
+        .flat_map(|(name, to)| {
+            writers
+                .get(name)
+                .into_iter()
+                .flatten()
+                .map(move |&from| Edge {
+                    link: None,
+                    from,
+                    to,
+                    order: false,
+                })
         })
         .collect()
 }

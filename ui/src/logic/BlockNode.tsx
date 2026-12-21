@@ -334,11 +334,12 @@ function SimOutputLabel({
       ? decodeZigbeeError(sim.value)
       : null;
   const hint =
-    [zbError?.detail, sim.hint, sim.hz === undefined ? undefined : simHzTitle(sim.hz)]
+    [zbError?.detail, sim.hint, sim.forced && "ПКМ — снять форсировку этого значения", sim.hz === undefined ? undefined : simHzTitle(sim.hz)]
       .filter(Boolean)
       .join(" · ") || undefined;
-  const colour: CSSProperties | undefined =
-    isBool && on ? { background: "var(--signal-bool)", color: "var(--md-surface)" } : undefined;
+  const colour: CSSProperties | undefined = sim.forced
+    ? { background: "#ffb74d", color: "#301700", borderColor: "#8a4200", outlineColor: "#8a4200" }
+    : isBool && on ? { background: "var(--signal-bool)", color: "var(--md-surface)" } : undefined;
 
   return (
     <span
@@ -351,6 +352,7 @@ function SimOutputLabel({
           "border-(--md-outline-variant) bg-(--md-surface-container-highest) text-(--md-on-surface-variant)",
         !isBool && !zbError && "border-(--md-outline-variant) bg-(--md-surface-container-highest) text-(--md-on-surface)",
         zbError && "border-destructive/60 bg-(--md-surface-container-highest) text-destructive",
+        sim.forced && "ring-1 ring-(--md-warning)",
         editable
           ? "pointer-events-auto nodrag nopan cursor-pointer outline outline-1 outline-(--md-primary)"
           : hint
@@ -369,12 +371,18 @@ function SimOutputLabel({
           : undefined
       }
       onDoubleClick={editable ? (e) => e.stopPropagation() : undefined}
+      onContextMenu={sim.forced ? (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onSimSet(key, null);
+      } : undefined}
     >
       {zbError
         ? `${sim.value} · ${zbError.short}`
         : typeof sim.value === "string" && sim.value === ""
           ? '""'
           : formatSimLabel(sim)}
+      {sim.forced && <strong className="ml-1 border-l border-current/40 pl-1">F</strong>}
     </span>
   );
 }

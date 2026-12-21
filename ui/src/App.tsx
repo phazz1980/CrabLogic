@@ -520,10 +520,12 @@ export default function App() {
 
   /** A hand-set value: forced on the board while the debug link is on, else set in the simulation. */
   const simSet = useCallback(
-    async (port: string, value: boolean | number | string) => {
+    async (port: string, value: boolean | number | string | null) => {
       try {
-        if (debugOnRef.current) await api.debugSet(port, value);
-        else await api.simSet(port, value);
+        if (debugOnRef.current) {
+          if (value === null) await api.debugRelease(port);
+          else await api.debugSet(port, value);
+        } else await api.simSet(port, value);
       } catch (e) {
         showError(e);
       }

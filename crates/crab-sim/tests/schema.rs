@@ -817,3 +817,62 @@ fn an_unused_tag_with_an_empty_input_does_not_stop_the_simulation() {
     let mut s = Simulation::for_project(&p, &lib).unwrap();
     s.step(10).unwrap();
 }
+
+#[test]
+fn simulation_force_overrides_the_wire_without_changing_the_computed_value() {
+    let (lib, _) = Library::load(repo("library")).unwrap();
+    let logic: crab_core::Logic = toml::from_str(
+        r#"
+[[block]]
+id = "source"
+type = "not"
+const = { in = false }
+
+[[block]]
+id = "consumer"
+type = "not"
+
+[[link]]
+from = "source.out"
+to = "consumer.in"
+"#,
+    )
+    .unwrap();
+    let mut s = Simulation::new(&logic, &lib).unwrap();
+    s.step(10).unwrap();
+    assert!(on(&s, "source", "out"));
+    assert!(!on(&s, "consumer", "out"));
+    assert!(s.force_output("source", "out", Some(0.0)));
+    for _ in 0..3 {
+        s.step(10).unwrap();
+        assert!(!on(&s, "source", "out"));
+        assert!(on(&s, "consumer", "out"));
+    }
+    assert!(s.force_output("source", "out", None));
+    assert!(on(&s, "source", "out"));
+    s.step(10).unwrap();
+    assert!(!on(&s, "consumer", "out"));
+    assert!(!s.force_output("source", "not_a_port", Some(1.0)));
+    assert!(!s.force_output("source", "out", Some(f64::NAN)));
+    assert!(s.force_output("source", "out", Some(0.0)));
+    s.reset().unwrap();
+    assert!(!s.output_forced("source", "out"));
+}
+
+#[test]
+fn simulation_can_force_user_wasm_bool_output() {
+    let (mut lib, _) = Library::load(repo("library")).unwrap();
+    let dir = repo("skills/crablogic-block/examples/window_check/project");
+    assert!(lib.add_project_dir(dir.join("library")).unwrap().is_empty());
+    let project = Project::load(dir).unwrap();
+    let mut s = Simulation::for_project(&project, &lib).unwrap();
+    assert_eq!(s.computed("win"), Some(Computed::Module));
+    s.set_pin_level(34, 0.0);
+    s.step(10).unwrap();
+    assert!(on(&s, "win", "below"));
+    assert!(s.force_output("win", "below", Some(0.0)));
+    s.step(10).unwrap();
+    assert!(!on(&s, "win", "below"));
+    assert!(s.force_output("win", "below", None));
+    assert!(on(&s, "win", "below"));
+}

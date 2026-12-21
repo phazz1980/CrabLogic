@@ -7,7 +7,7 @@ import type { DebugFrame, SimFrame, SimPort } from "./api";
 export function debugToSimFrame(frame: DebugFrame): SimFrame {
   const ports: Record<string, SimPort> = {};
   for (const [key, port] of Object.entries(frame.ports)) {
-    const hint = port.forced ? { hint: "Форсировано вручную" } : {};
+    const hint = port.forced ? { forced: true, hint: "Форсировано вручную" } : {};
     const v = port.value;
     if (typeof v === "boolean") ports[key] = { value: v, edit: "bool", ...hint };
     else if (typeof v === "number") ports[key] = { value: v, edit: "number", ...hint };

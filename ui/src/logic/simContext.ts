@@ -1,7 +1,7 @@
 import { createContext } from "react";
 
 /** Sets a hand-set output of the simulation, by its `block.port` key. */
-export type SimSetFn = (port: string, value: boolean | number | string) => void;
+export type SimSetFn = (port: string, value: boolean | number | string | null) => void;
 
 /**
  * Provided by the canvas: the setter of the simulation values shown on the blocks. Kept out of the
