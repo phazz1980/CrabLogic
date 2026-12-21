@@ -1020,6 +1020,36 @@ impl<'a, 'p> Emitter<'a, 'p> {
             self.web_setup(ui)?;
         }
         self.pull_string_tags();
+        // A feedback consumer can precede its reader in scan order. Seed the
+        // wires from restored storage before any block sees a default zero.
+        let mut readers = module.blocks.iter().map(|&i| &program.blocks[i])
+            .filter(|inst| inst.block.kind == "var_get").peekable();
+        if readers.peek().is_some() {
+            let seeded = self.state_i();
+            self.op(I::GlobalGet(seeded));
+            self.op(I::I32Eqz);
+            self.op(I::If(BlockType::Empty));
+            for inst in readers {
+                self.scratch_i = 0;
+                self.scratch_f = 0;
+                if self.text_block(inst)? {
+                    continue;
+                }
+                let name = inst.block.var_name().unwrap_or_default();
+                let dst = self.signals[&inst.outputs["out"]];
+                if let Some((n, ty)) = self.tag_of(&TagKind::Var(name.to_owned())) {
+                    self.tag_get(n, ty);
+                } else if let Some(&src) = self.vars.get(name) {
+                    self.op(I::GlobalGet(src));
+                } else {
+                    continue;
+                }
+                self.op(I::GlobalSet(dst));
+            }
+            self.c_i(1);
+            self.op(I::GlobalSet(seeded));
+            self.op(I::End);
+        }
         self.expander_poll();
         self.scratch_i = 0;
         self.scratch_f = 0;

@@ -43,11 +43,14 @@ fn compare(project_dir: &str, outputs: usize, steps: u32, dt: u32) {
     let manifest = Manifest::parse(&built.manifest).unwrap();
     let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
     let mut sim = Simulation::new(&project.logic, &lib).unwrap();
-    assert!(built.watched.len() == outputs, "{:?}", built.watched);
+    let ports = built.watched.iter().enumerate()
+        .filter(|(_, label)| !label.starts_with("var:"))
+        .collect::<Vec<_>>();
+    assert_eq!(ports.len(), outputs, "{:?}", built.watched);
     for step in 0..steps {
         sim.step(dt).unwrap();
         module.step(dt).unwrap();
-        for (i, label) in built.watched.iter().enumerate() {
+        for &(i, label) in &ports {
             let (block, port) = label.split_once('.').unwrap();
             let expected = word(&program, label, sim.output(block, port).unwrap());
             let got = module.outputs()[i];
@@ -1271,6 +1274,61 @@ fn retain_key(name: &str, ty: &str) -> i32 {
         hash = (hash ^ u32::from(b)).wrapping_mul(0x0100_0193);
     }
     hash as i32
+}
+
+#[test]
+fn feedback_reads_flash_before_first_scan() {
+    let lib = library();
+    let mut p = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_retain")).unwrap();
+    p.logic = toml::from_str(r#"
+[[var]]
+name = "x"
+type = "bool"
+retain = true
+init = true
+[[block]]
+id = "edge"
+type = "bit_change"
+[[block]]
+id = "write"
+type = "var_set"
+var = "x"
+write_enable = true
+const = { in = false }
+[[block]]
+id = "read"
+type = "var_get"
+var = "x"
+[[link]]
+from = "read.out"
+to = "edge.in"
+[[link]]
+from = "edge.out"
+to = "write.en"
+"#).unwrap();
+    let mut sim = Simulation::new(&p.logic, &lib).unwrap();
+    for _ in 0..2 {
+        assert_eq!(sim.output("read", "out"), Some(1.0));
+        for _ in 0..5 {
+            sim.step(10).unwrap();
+            assert_eq!(sim.var("x"), Some(1.0));
+        }
+        sim.reset().unwrap();
+    }
+    p.logic.vars[0].init = Some(ParamValue::Bool(false));
+    let built = Program::build(&p, &lib).unwrap().wasm_module_with(1, true).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let slot = |label| built.watched.iter().position(|s| s == label).unwrap();
+    for value in [0, 1] {
+        let mut io = crab_sim::mcu::StubIo::default();
+        io.retain.insert(retain_key("x", "bool"), value);
+        let mut m = McuModule::load_with(&built.wasm, &manifest, built.watched.len(), io).unwrap();
+        for _ in 0..10 {
+            m.step(10).unwrap();
+            assert_eq!(m.outputs()[slot("edge.out")], Word::int(0));
+            assert_eq!(m.outputs()[slot("read.out")], Word::int(value));
+        }
+    }
 }
 
 #[test]

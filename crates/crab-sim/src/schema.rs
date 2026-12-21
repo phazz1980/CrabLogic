@@ -207,7 +207,16 @@ impl Node {
 
     /// Web controls (switch, slider, number input) start at their `initial` parameter
     /// and are then changed by hand like any other input of the board.
-    fn apply_initial(&mut self) {
+    fn apply_initial(&mut self, vars: &HashMap<String, f64>, texts: &HashMap<String, String>) {
+        if self.def.info.kind == VAR_GET {
+            if let Some(name) = &self.var {
+                if let Some(value) = texts.get(name) {
+                    self.texts_out[0].clone_from(value);
+                } else if let Some(value) = vars.get(name) {
+                    self.outputs[0] = *value;
+                }
+            }
+        }
         for (out, sim) in self.outputs.iter_mut().zip(&self.sim_values) {
             if let Some(v) = sim {
                 *out = *v;
@@ -568,7 +577,9 @@ impl Simulation {
             .iter()
             .map(|v| (v.name.clone(), StructState::new(v)))
             .collect();
-        nodes.iter_mut().for_each(Node::apply_initial);
+        for node in &mut nodes {
+            node.apply_initial(&var_init, &var_text_init);
+        }
         let displays = nodes
             .iter()
             .filter_map(|n| {
@@ -759,7 +770,8 @@ impl Simulation {
             node.outputs.iter_mut().for_each(|v| *v = 0.0);
             node.texts_out.iter_mut().for_each(String::clear);
             node.inputs.iter_mut().for_each(|v| *v = 0.0);
-            node.apply_initial();
+            node.last_written = None;
+            node.apply_initial(&self.vars, &self.var_texts);
             if let Some(run) = &mut node.array {
                 run.behavior = arrays::behavior(run.op.0, run.op.1);
             }
