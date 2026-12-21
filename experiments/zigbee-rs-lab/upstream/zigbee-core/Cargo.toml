@@ -1,0 +1,57 @@
+[package]
+name = "zigbee-core"
+version = "0.1.0"
+
+description = "Core Zigbee layers in `no-std` — NWK, APS, security and ZDO; the implementation behind the `zigbee` crate"
+documentation = "https://docs.rs/zigbee-core"
+readme = "README.md"
+keywords = ["zigbee", "ieee802154", "embedded", "iot"]
+categories = ["network-programming", "no-std", "embedded"]
+license = "MIT OR Apache-2.0"
+
+authors = ["Stürmer, Benjamin <benjamin@stuermer.pro>"]
+repository = "https://github.com/zigbee-rs"
+edition = "2024"
+
+[features]
+default = ["log"]
+# `defmt?/alloc` carries `Format` for the `Vec`s this feature switches to
+alloc = ["defmt?/alloc"]
+in-memory-nib = ["alloc"]
+storage = ["dep:sequential-storage", "dep:embedded-storage-async"]
+log = ["dep:log"]
+defmt = [
+    "dep:defmt",
+    "heapless/defmt",
+    # deliberately not `sequential-storage?/defmt`: with its `_test` feature
+    # that derives `Format` on a std `Backtrace`, which breaks `cargo test`
+    "zigbee-mac/defmt",
+    "zigbee-types/defmt",
+]
+
+[dependencies]
+byte = "0.2.7"
+embedded-hal-async = "1.0"
+ccm = { version = "0.5.0", default-features = false }
+aes = "0.8.4"
+aead = { version = "0.5.0", default-features = false }
+itertools = { version = "0.14.0", default-features = false }
+embedded-storage-async = { version = "0.4.1", optional = true  }
+sequential-storage = { version = "7.2.0", optional = true  }
+spin = { version = "0.10.0", default-features = false, features = ["spin_mutex", "mutex", "rwlock"] }
+heapless = "0.9.1"
+thiserror = { version = "2.0.6", default-features = false  }
+log = { version = "0.4", optional = true  }
+defmt = { version = "1.0.1", optional = true  }
+defmt-or-log = { version = "0.2.3", default-features = false }
+
+zigbee-mac = { version = "0.1.0", path = "../zigbee-mac", default-features = false }
+zigbee-macros = { version = "0.1.0", path = "../zigbee-macros", default-features = false }
+zigbee-types = { version = "0.1.0", path = "../zigbee-types", default-features = false }
+
+[dev-dependencies]
+zigbee-mac = { version = "0.1.0", path = "../zigbee-mac", default-features = false, features = ["mock"]  }
+sequential-storage = { version = "7.2.0", features = ["_test"]  }
+
+[package.metadata.docs.rs]
+all-features = true

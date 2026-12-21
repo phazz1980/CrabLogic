@@ -1,0 +1,31 @@
+[package]
+name = "zigbee-types"
+version = "0.1.0"
+
+description = "Shared `no-std` types for the `zigbee` protocol stack: addresses, fixed-capacity collections and async primitives"
+documentation = "https://docs.rs/zigbee-types"
+readme = "README.md"
+keywords = ["zigbee", "ieee802154", "no-std", "embedded"]
+categories = ["network-programming", "no-std", "embedded"]
+license = "MIT OR Apache-2.0"
+
+authors = ["Stürmer, Benjamin <benjamin@stuermer.pro>"]
+repository = "https://github.com/zigbee-rs"
+edition = "2024"
+
+[features]
+# derive `defmt::Format` on the shared types
+defmt = ["dep:defmt", "heapless/defmt"]
+
+[dependencies]
+atomic-waker = "1.1"
+defmt = { version = "1.0.1", optional = true  }
+byte = "0.2.7"
+heapless = "0.9.1"
+spin = { version = "0.10.0", default-features = false, features = ["spin_mutex", "mutex", "rwlock"] }
+embedded-storage = "0.3.1"
+
+zigbee-macros = { version = "0.1.0", path = "../zigbee-macros", default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true

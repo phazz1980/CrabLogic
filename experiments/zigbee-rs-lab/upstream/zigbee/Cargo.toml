@@ -1,0 +1,48 @@
+[package]
+name = "zigbee"
+version = "0.1.0"
+
+description = "Zigbee protocol stack in `no-std`: the application-facing runtime on top of `zigbee-core`"
+documentation = "https://docs.rs/zigbee"
+readme = "README.md"
+keywords = ["zigbee", "ieee802154", "no-std", "embedded"]
+categories = ["network-programming", "no-std", "embedded"]
+license = "MIT OR Apache-2.0"
+
+authors = ["Stürmer, Benjamin <benjamin@stuermer.pro>"]
+repository = "https://github.com/zigbee-rs"
+edition = "2024"
+
+[features]
+default = ["log"]
+# persist the information bases to NOR flash; re-exports the flash storage
+# driver so an application only depends on this crate
+storage = ["zigbee-core/storage"]
+log = [
+    "dep:log",
+    "zigbee-base-device-behavior/log",
+    "zigbee-core/log",
+    "zigbee-mac/log",
+]
+defmt = [
+    "dep:defmt",
+    "zigbee-base-device-behavior/defmt",
+    "zigbee-cluster-library/defmt",
+    "zigbee-core/defmt",
+    "zigbee-mac/defmt",
+    "zigbee-types/defmt",
+]
+
+[dependencies]
+embedded-hal-async = "1.0"
+log = { version = "0.4", optional = true  }
+defmt = { version = "1.0.1", optional = true  }
+defmt-or-log = { version = "0.2.3", default-features = false }
+zigbee-core = { version = "0.1.0", path = "../zigbee-core", default-features = false }
+zigbee-cluster-library = { version = "0.1.0", path = "../zigbee-cluster-library", default-features = false }
+zigbee-base-device-behavior = { version = "0.1.0", path = "../zigbee-base-device-behavior", default-features = false }
+zigbee-mac = { version = "0.1.0", path = "../zigbee-mac", default-features = false }
+zigbee-types = { version = "0.1.0", path = "../zigbee-types", default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true

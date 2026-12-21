@@ -1,0 +1,37 @@
+[package]
+name = "zigbee-base-device-behavior"
+version = "0.1.0"
+
+description = "Zigbee base device behavior based on the official Zigbee Base Device Behavior Specification Rev 13"
+documentation = "https://docs.rs/zigbee-base-device-behavior"
+readme = "README.md"
+keywords = ["zigbee", "ieee802154", "base-device-behavior", "bdb"]
+categories = ["network-programming", "no-std", "embedded"]
+license = "MIT OR Apache-2.0"
+
+authors = ["Stürmer, Benjamin <benjamin@stuermer.pro>"]
+repository = "https://github.com/zigbee-rs"
+edition = "2024"
+
+[features]
+default = ["log"]
+log = ["dep:log", "zigbee-core/log"]
+defmt = ["dep:defmt", "zigbee-core/defmt", "zigbee-mac/defmt", "zigbee-types/defmt"]
+
+[dependencies]
+embedded-hal-async = "1.0"
+spin = { version = "0.10.0", default-features = false, features = ["spin_mutex", "mutex", "rwlock"] }
+thiserror = { version = "2.0.6", default-features = false }
+log = { version = "0.4", optional = true  }
+defmt = { version = "1.0.1", optional = true  }
+defmt-or-log = { version = "0.2.3", default-features = false }
+zigbee-core = { version = "0.1.0", path = "../zigbee-core", default-features = false }
+zigbee-mac = { version = "0.1.0", path = "../zigbee-mac", default-features = false }
+zigbee-types = { version = "0.1.0", path = "../zigbee-types", default-features = false }
+
+[dev-dependencies]
+zigbee-mac = { version = "0.1.0", path = "../zigbee-mac", default-features = false, features = ["mock"]  }
+zigbee-types = { version = "0.1.0", path = "../zigbee-types", default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true

@@ -1,0 +1,30 @@
+[package]
+name = "zigbee-cluster-library"
+version = "0.1.0"
+
+description = "Zigbee cluster library in `no-std` based on the official Zigbee Cluster Library Specification Rev 8"
+documentation = "https://docs.rs/zigbee-cluster-library"
+readme = "README.md"
+keywords = ["zigbee", "ieee802154", "cluster-library", "zcl"]
+categories = ["network-programming", "no-std", "embedded"]
+license = "MIT OR Apache-2.0"
+
+authors = ["Stürmer, Benjamin <benjamin@stuermer.pro>"]
+edition = "2024"
+
+[features]
+defmt = ["dep:defmt", "heapless/defmt", "zigbee-core/defmt"]
+
+[dependencies]
+byte = "0.2.7"
+defmt = { version = "1.0.1", optional = true  }
+embedded-hal-async = "1.0"
+heapless = "0.9.1"
+spin = { version = "0.10.0", default-features = false, features = ["spin_mutex", "mutex", "rwlock"] }
+
+zigbee-core = { version = "0.1.0", path = "../zigbee-core", default-features = false }
+zigbee-mac = { version = "0.1.0", path = "../zigbee-mac", default-features = false }
+zigbee-macros = { version = "0.1.0", path = "../zigbee-macros", default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true

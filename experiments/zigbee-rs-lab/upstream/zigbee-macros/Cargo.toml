@@ -1,0 +1,22 @@
+[package]
+name = "zigbee-macros"
+version = "0.1.0"
+
+description = "Declarative macros backing the `zigbee` protocol stack: frame (de)serialization and information bases"
+documentation = "https://docs.rs/zigbee-macros"
+readme = "README.md"
+keywords = ["zigbee", "macros", "no-std", "embedded"]
+categories = ["no-std", "embedded", "development-tools"]
+license = "MIT OR Apache-2.0"
+
+authors = ["Stürmer, Benjamin <benjamin@stuermer.pro>"]
+repository = "https://github.com/zigbee-rs"
+edition = "2024"
+
+[dependencies]
+
+[dev-dependencies]
+byte = "0.2.7"
+
+[package.metadata.docs.rs]
+all-features = true

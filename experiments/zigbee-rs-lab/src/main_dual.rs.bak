@@ -1,0 +1,597 @@
+#![no_std]
+#![no_main]
+
+mod radio_mux;
+mod shared_flash;
+
+use core::cell::RefCell;
+use core::ops::Range;
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering;
+
+use embassy_time::Delay;
+use embassy_time::Timer;
+use esp_alloc as _;
+use esp_backtrace as _;
+use esp_hal::timer::timg::TimerGroup;
+use esp_hal::usb::usb_serial_jtag::Config as UsbConfig;
+use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
+use esp_println::println;
+use esp_radio::ieee802154::Ieee802154;
+use esp_storage::FlashStorage;
+use heapless::String;
+use static_cell::StaticCell;
+use zigbee::CurrentPowerMode;
+use zigbee::CurrentPowerSourceLevel;
+use zigbee::DeviceConfig;
+use zigbee::LogicalType;
+use zigbee::NetworkConfig;
+use zigbee::PowerSource;
+use zigbee::TimingConfig;
+use zigbee::apl::descriptors::DeviceDescriptors;
+use zigbee::apl::descriptors::node_descriptor::FrequencyBands;
+use zigbee::apl::descriptors::node_descriptor::NodeDescriptor;
+use zigbee::apl::descriptors::node_power_descriptor::NodePowerDescriptor;
+use zigbee::apl::descriptors::node_power_descriptor::PowerSources;
+use zigbee::apl::descriptors::simple_descriptor::ClusterList;
+use zigbee::apl::descriptors::simple_descriptor::SimpleDescriptor;
+use zigbee::aps::aib;
+use zigbee::aps::apsde::ApsdeSapConfirmStatus;
+use zigbee::config::StackConfig;
+use zigbee::nwk::nib;
+use zigbee::nwk::nib::CapabilityInformation;
+use zigbee::zdo::ClusterReply;
+use zigbee::zdo::ClusterRequest;
+use zigbee::zdo::ClusterRequestHandler;
+use zigbee::zdo::config::DiscoveryType;
+use zigbee_cluster_library::clusters::general::basic;
+use zigbee_cluster_library::clusters::general::basic::BasicServer;
+use zigbee_cluster_library::clusters::general::identify;
+use zigbee_cluster_library::clusters::general::identify::IdentifyServer;
+use zigbee_cluster_library::clusters::general::on_off;
+use zigbee_cluster_library::clusters::general::on_off::OnOffServer;
+use zigbee_cluster_library::clusters::measurement::temperature;
+use zigbee_cluster_library::clusters::measurement::temperature::TemperatureMeasurementServer;
+use zigbee_cluster_library::profile;
+use zigbee_cluster_library::reporting::AttributeReportBuilder;
+use zigbee_cluster_library::reporting::AttributeReporting;
+use zigbee_cluster_library::reporting::ReportingTable;
+use zigbee_cluster_library::sender::ZclReportTarget;
+use zigbee_cluster_library::sender::ZclSender;
+use zigbee_cluster_library::server::UnsupportedClusterResponder;
+use zigbee_cluster_library::types::integers::Int16;
+use zigbee_mac::esp::Ieee802154Driver;
+use zigbee_mac::mlme::Mlme;
+use zigbee_types::IeeeAddress;
+use zigbee_types::ShortAddress;
+
+use crate::radio_mux::RadioManager;
+use crate::radio_mux::VirtualRadio;
+use crate::shared_flash::SharedFlash;
+
+esp_bootloader_esp_idf::esp_app_desc!();
+
+#[unsafe(no_mangle)]
+extern "Rust" fn _esp_println_timestamp() -> u64 {
+    esp_hal::time::Instant::now()
+        .duration_since_epoch()
+        .as_millis()
+}
+
+/// Disjoint flash regions for the two independent Zigbee stacks (4 KiB sectors).
+const FLASH_RANGE_SLOT0: Range<u32> = 0x3f_0000..0x3f_4000;
+const FLASH_RANGE_SLOT1: Range<u32> = 0x3f_4000..0x3f_8000;
+
+/// Wildcard Extended PAN ID: steer onto any open network.
+const EXTENDED_PAN_ID: u64 = 0;
+
+/// Scan duration exponent.
+const SCAN_DURATION: u8 = 5;
+
+/// Allocate address (bit 7), rx-on-when-idle (bit 3) cleared: polling end device.
+const CAPABILITY: u8 = 0x80;
+
+/// Staggered parent poll interval.
+const POLL_INTERVAL_MS: u32 = 500;
+
+const MIN_TEMPERATURE: i16 = -4000;
+const MAX_TEMPERATURE: i16 = 12_500;
+const DEFAULT_REPORT_INTERVAL_SECS: u32 = 30;
+const COORDINATOR_ENDPOINT: u8 = 1;
+
+// === Slot 0: On/Off Light (0x0100) ===
+static LIGHT_CLUSTERS: [u16; 3] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    on_off::CLUSTER_ID,
+];
+static EMPTY_CLUSTERS: [u16; 0] = [];
+static LIGHT_ENDPOINTS: [SimpleDescriptor; 1] = [SimpleDescriptor {
+    endpoint: 1,
+    profile_id: profile::HOME_AUTOMATION,
+    device_id: 0x0100,
+    device_version: 1,
+    input_clusters: ClusterList::new(&LIGHT_CLUSTERS),
+    output_clusters: ClusterList::new(&EMPTY_CLUSTERS),
+}];
+static LIGHT_BASIC: BasicServer = BasicServer {
+    zcl_version: 8,
+    application_version: 1,
+    stack_version: 0,
+    hw_version: 1,
+    manufacturer_name: "CrabLogic",
+    model_identifier: "Zigbee-Light",
+    power_source: 0x01,
+};
+static LIGHT_IDENTIFY: IdentifyServer = IdentifyServer::new();
+static LIGHT_REPORTING: ReportingTable<4> = ReportingTable::new();
+static LIGHT_ON_OFF: OnOffServer = OnOffServer::new().with_reporting(&LIGHT_REPORTING);
+static LIGHT_JOINED: AtomicBool = AtomicBool::new(false);
+static LIGHT_FORCE_REPORT: AtomicBool = AtomicBool::new(false);
+
+// === Slot 1: Temperature Sensor (0x0302) ===
+static TEMP_CLUSTERS: [u16; 3] = [
+    basic::CLUSTER_ID,
+    identify::CLUSTER_ID,
+    temperature::CLUSTER_ID,
+];
+static TEMP_ENDPOINTS: [SimpleDescriptor; 1] = [SimpleDescriptor {
+    endpoint: 1,
+    profile_id: profile::HOME_AUTOMATION,
+    device_id: 0x0302,
+    device_version: 1,
+    input_clusters: ClusterList::new(&TEMP_CLUSTERS),
+    output_clusters: ClusterList::new(&EMPTY_CLUSTERS),
+}];
+static TEMP_BASIC: BasicServer = BasicServer {
+    zcl_version: 8,
+    application_version: 1,
+    stack_version: 0,
+    hw_version: 1,
+    manufacturer_name: "CrabLogic",
+    model_identifier: "Zigbee-Temp",
+    power_source: 0x03,
+};
+static TEMP_IDENTIFY: IdentifyServer = IdentifyServer::new();
+static TEMP_REPORTING: ReportingTable<4> = ReportingTable::new();
+static TEMPERATURE: TemperatureMeasurementServer =
+    TemperatureMeasurementServer::new(MIN_TEMPERATURE, MAX_TEMPERATURE)
+        .with_reporting(&TEMP_REPORTING);
+static TEMP_JOINED: AtomicBool = AtomicBool::new(false);
+static TEMP_FORCE_REPORT: AtomicBool = AtomicBool::new(false);
+
+struct LightHandler;
+impl ClusterRequestHandler for LightHandler {
+    fn handle(&self, request: &ClusterRequest<'_>, out: &mut [u8]) -> Option<ClusterReply> {
+        let before = LIGHT_ON_OFF.on_off();
+        let h = (
+            LIGHT_BASIC,
+            &LIGHT_IDENTIFY,
+            &LIGHT_ON_OFF,
+            UnsupportedClusterResponder::new(&LIGHT_CLUSTERS),
+        );
+        println!(
+            "[S0 LIGHT ZCL RX] ep={} cluster={:#06x} unicast={} asdu={:02x?}",
+            request.dst_endpoint, request.cluster_id, request.unicast, request.asdu
+        );
+        let reply = h.handle(request, out);
+        let after = LIGHT_ON_OFF.on_off();
+        if before != after {
+            println!("[S0 LIGHT] state -> {}", u8::from(after));
+            LIGHT_FORCE_REPORT.store(true, Ordering::Relaxed);
+        }
+        if let Some(r) = reply {
+            println!(
+                "[S0 LIGHT ZCL TX] ep={} cluster={:#06x} len={} bytes={:02x?}",
+                r.src_endpoint,
+                r.cluster_id,
+                r.len,
+                &out[..r.len]
+            );
+        } else {
+            println!("[S0 LIGHT ZCL TX] ep={} (no reply)", request.dst_endpoint);
+        }
+        reply
+    }
+}
+
+struct TempHandler;
+impl ClusterRequestHandler for TempHandler {
+    fn handle(&self, request: &ClusterRequest<'_>, out: &mut [u8]) -> Option<ClusterReply> {
+        let h = (
+            TEMP_BASIC,
+            &TEMP_IDENTIFY,
+            &TEMPERATURE,
+            UnsupportedClusterResponder::new(&TEMP_CLUSTERS),
+        );
+        let reply = h.handle(request, out);
+        println!(
+            "[S1 TEMP ZCL] ep={} cluster={:#06x} reply={}",
+            request.dst_endpoint,
+            request.cluster_id,
+            reply.is_some()
+        );
+        reply
+    }
+}
+
+type ZigbeeFlash = zigbee::storage::FlashStorage<SharedFlash<'static>>;
+type LightStack = zigbee::Stack<'static, VirtualRadio, Delay, LightHandler, ZigbeeFlash>;
+type TempStack = zigbee::Stack<'static, VirtualRadio, Delay, TempHandler, ZigbeeFlash>;
+
+static SHARED_FLASH: StaticCell<RefCell<FlashStorage<'static>>> = StaticCell::new();
+static RADIO_MUX: StaticCell<RadioManager> = StaticCell::new();
+static LIGHT_STACK: StaticCell<LightStack> = StaticCell::new();
+static TEMP_STACK: StaticCell<TempStack> = StaticCell::new();
+
+fn stack_config(
+    endpoints: &'static [SimpleDescriptor<'static>],
+    channels: Range<u8>,
+) -> StackConfig<'static> {
+    StackConfig::new(
+        NetworkConfig {
+            extended_pan_id: IeeeAddress(EXTENDED_PAN_ID),
+            channels,
+            scan_duration: SCAN_DURATION,
+        },
+        DeviceConfig {
+            logical_type: LogicalType::EndDevice,
+            capability_information: CapabilityInformation(CAPABILITY),
+            discovery_type: DiscoveryType::default(),
+            tc_link_key_exchange: true,
+        },
+        TimingConfig {
+            poll_interval_ms: POLL_INTERVAL_MS,
+            ..TimingConfig::default()
+        },
+        DeviceDescriptors {
+            node: NodeDescriptor {
+                frequency_bands: FrequencyBands(0x08),
+                manufacturer_code: 0x1037,
+                maximum_buffer_size: 80,
+                maximum_incoming_transfer_size: 128,
+                maximum_outgoing_transfer_size: 128,
+                ..NodeDescriptor::default()
+            },
+            power: NodePowerDescriptor {
+                current_power_mode: CurrentPowerMode::Stimulated,
+                available_power_sources: PowerSources::new(&[PowerSource::DisposableBattery]),
+                current_power_source: PowerSource::DisposableBattery,
+                current_power_source_level: CurrentPowerSourceLevel::Full,
+            },
+            endpoints,
+        },
+    )
+}
+
+fn print_slot_status(slot: usize, name: &str, joined: bool) {
+    let nib = nib::get_ref_slot(slot);
+    let aib = aib::get_ref_slot(slot);
+    let parent = nib
+        .neighbor_table()
+        .iter()
+        .find(|n| n.relationship == zigbee::nwk::nib::relationship::PARENT)
+        .map_or(0xffff, |n| n.network_address.0);
+    println!(
+        "[S{} {}] joined={} ieee={:#018x} addr={:#06x} parent={:#06x} pan={:#06x} ch={} nwk_key={} link_key={}",
+        slot,
+        name,
+        joined,
+        nib.ieee_address().0,
+        nib.network_address(),
+        parent,
+        nib.panid(),
+        nib.channel_in_use(),
+        !nib.security_material_set().is_empty(),
+        !aib.device_key_pair_set().is_empty(),
+    );
+}
+
+fn print_status() {
+    print_slot_status(0, "LIGHT", LIGHT_JOINED.load(Ordering::Relaxed));
+    print_slot_status(1, "TEMP ", TEMP_JOINED.load(Ordering::Relaxed));
+    let t = TEMPERATURE.measured_value();
+    println!(
+        "[VALUES] light={} temp={} ({}.{:02} C)",
+        u8::from(LIGHT_ON_OFF.on_off()),
+        t,
+        t / 100,
+        (t % 100).abs()
+    );
+}
+
+fn print_help() {
+    println!("Commands: help | status | light 0|1 | temp <cdeg> | reset 0 | reset 1 | reset all");
+}
+
+#[embassy_executor::task]
+async fn light_stack_task(stack: &'static LightStack) {
+    let outcome = stack.run().await;
+    LIGHT_JOINED.store(false, Ordering::Relaxed);
+    println!("[S0 LIGHT] stopped: {:?}", outcome);
+}
+
+#[embassy_executor::task]
+async fn temp_stack_task(stack: &'static TempStack) {
+    // Stagger slot 1 slightly so slot 0 finishes its initial scan/join first.
+    Timer::after_millis(1200).await;
+    let outcome = stack.run().await;
+    TEMP_JOINED.store(false, Ordering::Relaxed);
+    println!("[S1 TEMP] stopped: {:?}", outcome);
+}
+
+#[embassy_executor::task]
+async fn light_report_task(stack: &'static LightStack) {
+    stack.wait_until_joined().await;
+    LIGHT_JOINED.store(true, Ordering::Relaxed);
+    print_slot_status(0, "LIGHT", true);
+
+    let cluster = on_off::CLUSTER.id();
+    let attr = on_off::ON_OFF.id();
+    let mut seq: u8 = 0;
+    let mut now_secs: u32 = 0;
+    let mut last_secs: u32 = 0;
+
+    loop {
+        Timer::after_secs(1).await;
+        now_secs += 1;
+        if nib::get_ref_slot(0).security_material_set().is_empty() {
+            LIGHT_JOINED.store(false, Ordering::Relaxed);
+            continue;
+        }
+        let val = LIGHT_ON_OFF.on_off();
+        let due = LIGHT_FORCE_REPORT.swap(false, Ordering::Relaxed)
+            || if LIGHT_REPORTING.configuration(cluster, attr).is_some() {
+                LIGHT_REPORTING.should_report(cluster, attr, now_secs, i64::from(u8::from(val)))
+            } else {
+                now_secs.saturating_sub(last_secs) >= DEFAULT_REPORT_INTERVAL_SECS
+            };
+        if !due {
+            continue;
+        }
+        seq = seq.wrapping_add(1);
+        let mut buf = [0u8; 32];
+        let Ok(report) = AttributeReportBuilder::new(&mut buf, seq)
+            .and_then(|f| f.push(&on_off::ON_OFF, val))
+            .and_then(AttributeReportBuilder::finish)
+        else {
+            continue;
+        };
+        match stack
+            .device()
+            .send_attribute_report(
+                ZclReportTarget {
+                    dst_short: ShortAddress::COORDINATOR.0,
+                    src_endpoint: 1,
+                    dst_endpoint: COORDINATOR_ENDPOINT,
+                    profile_id: profile::HOME_AUTOMATION,
+                },
+                report,
+                &mut Delay,
+            )
+            .await
+        {
+            Ok(c) if c.status == ApsdeSapConfirmStatus::Success => {
+                println!("[S0 LIGHT REPORT] on={} (seq={})", u8::from(val), seq);
+                LIGHT_REPORTING.reported(cluster, attr, now_secs, i64::from(u8::from(val)));
+                last_secs = now_secs;
+            }
+            Ok(c) => println!("[S0 LIGHT REPORT] failed: {:?}", c.status),
+            Err(e) => println!("[S0 LIGHT REPORT] error: {:?}", e),
+        }
+    }
+}
+
+#[embassy_executor::task]
+async fn temp_report_task(stack: &'static TempStack) {
+    stack.wait_until_joined().await;
+    TEMP_JOINED.store(true, Ordering::Relaxed);
+    print_slot_status(1, "TEMP ", true);
+
+    let cluster = temperature::CLUSTER.id();
+    let attr = temperature::MEASURED_VALUE.id();
+    let mut seq: u8 = 0;
+    let mut now_secs: u32 = 0;
+    let mut last_secs: u32 = 0;
+
+    loop {
+        Timer::after_secs(1).await;
+        now_secs += 1;
+        if nib::get_ref_slot(1).security_material_set().is_empty() {
+            TEMP_JOINED.store(false, Ordering::Relaxed);
+            continue;
+        }
+        let val = TEMPERATURE.measured_value();
+        let due = TEMP_FORCE_REPORT.swap(false, Ordering::Relaxed)
+            || if TEMP_REPORTING.configuration(cluster, attr).is_some() {
+                TEMP_REPORTING.should_report(cluster, attr, now_secs, i64::from(val))
+            } else {
+                now_secs.saturating_sub(last_secs) >= DEFAULT_REPORT_INTERVAL_SECS
+            };
+        if !due {
+            continue;
+        }
+        seq = seq.wrapping_add(1);
+        let mut buf = [0u8; 32];
+        let Ok(report) = AttributeReportBuilder::new(&mut buf, seq)
+            .and_then(|f| f.push(&temperature::MEASURED_VALUE, Int16(val)))
+            .and_then(AttributeReportBuilder::finish)
+        else {
+            continue;
+        };
+        match stack
+            .device()
+            .send_attribute_report(
+                ZclReportTarget {
+                    dst_short: ShortAddress::COORDINATOR.0,
+                    src_endpoint: 1,
+                    dst_endpoint: COORDINATOR_ENDPOINT,
+                    profile_id: profile::HOME_AUTOMATION,
+                },
+                report,
+                &mut Delay,
+            )
+            .await
+        {
+            Ok(c) if c.status == ApsdeSapConfirmStatus::Success => {
+                println!("[S1 TEMP REPORT] temp={} (seq={})", val, seq);
+                TEMP_REPORTING.reported(cluster, attr, now_secs, i64::from(val));
+                last_secs = now_secs;
+            }
+            Ok(c) => println!("[S1 TEMP REPORT] failed: {:?}", c.status),
+            Err(e) => println!("[S1 TEMP REPORT] error: {:?}", e),
+        }
+    }
+}
+
+async fn handle_command(
+    light: &'static LightStack,
+    temp: &'static TempStack,
+    line: &str,
+) {
+    let cmd = line.trim();
+    if cmd.is_empty() {
+        return;
+    }
+    println!("> {}", cmd);
+
+    if cmd == "help" {
+        print_help();
+    } else if cmd == "status" {
+        print_status();
+    } else if cmd == "light 0" {
+        LIGHT_ON_OFF.set_on_off(false);
+        LIGHT_FORCE_REPORT.store(true, Ordering::Relaxed);
+        print_status();
+    } else if cmd == "light 1" {
+        LIGHT_ON_OFF.set_on_off(true);
+        LIGHT_FORCE_REPORT.store(true, Ordering::Relaxed);
+        print_status();
+    } else if let Some(arg) = cmd.strip_prefix("temp ") {
+        match arg.trim().parse::<i16>() {
+            Ok(val) if (MIN_TEMPERATURE..=MAX_TEMPERATURE).contains(&val) => {
+                TEMPERATURE.set_measured_value(val);
+                TEMP_FORCE_REPORT.store(true, Ordering::Relaxed);
+                print_status();
+            }
+            _ => println!("[CMD] Invalid temp ({MIN_TEMPERATURE}..={MAX_TEMPERATURE})"),
+        }
+    } else if cmd == "reset 0" {
+        println!("[CMD] Forgetting slot 0 (LIGHT) and rebooting...");
+        light.forget_network().await;
+        Timer::after_millis(200).await;
+        esp_hal::system::software_reset();
+    } else if cmd == "reset 1" {
+        println!("[CMD] Forgetting slot 1 (TEMP) and rebooting...");
+        temp.forget_network().await;
+        Timer::after_millis(200).await;
+        esp_hal::system::software_reset();
+    } else if cmd == "reset all" {
+        println!("[CMD] Forgetting both slots and rebooting...");
+        light.forget_network().await;
+        temp.forget_network().await;
+        Timer::after_millis(200).await;
+        esp_hal::system::software_reset();
+    } else {
+        println!("[CMD] Unknown command: {}", cmd);
+        print_help();
+    }
+}
+
+#[embassy_executor::task]
+async fn usb_cmd_task(
+    mut usb: UsbSerialJtag<'static, esp_hal::Blocking>,
+    light: &'static LightStack,
+    temp: &'static TempStack,
+) {
+    let mut rx_buf = [0u8; 64];
+    let mut line: String<128> = String::new();
+    loop {
+        Timer::after_millis(20).await;
+        let count = usb.read_buffered(&mut rx_buf).unwrap_or(0);
+        for &b in &rx_buf[..count] {
+            if b == b'\r' || b == b'\n' {
+                if !line.is_empty() {
+                    handle_command(light, temp, line.as_str()).await;
+                    line.clear();
+                }
+            } else if b.is_ascii() {
+                let _ = line.push(b as char);
+            }
+        }
+    }
+}
+
+#[esp_rtos::main]
+async fn main(spawner: embassy_executor::Spawner) -> ! {
+    esp_println::logger::init_logger_from_env();
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+
+    let timg0 = TimerGroup::new(peripherals.TIMG0);
+    esp_rtos::start(timg0.timer0);
+
+    esp_alloc::heap_allocator!(size: 48 * 1024);
+
+    println!("=== CrabLogic zigbee-rs-lab DUAL STACK (S0=Light, S1=TempSensor) ===");
+    print_help();
+
+    let usb = UsbSerialJtag::new(
+        peripherals.USB_DEVICE,
+        peripherals.GPIO13,
+        peripherals.GPIO12,
+        UsbConfig::default(),
+    )
+    .expect("init usb_serial_jtag");
+
+    let raw_flash = SHARED_FLASH.init(RefCell::new(FlashStorage::new(peripherals.FLASH)));
+    let storage0 =
+        zigbee::storage::FlashStorage::new_in_slot(SharedFlash::new(raw_flash), FLASH_RANGE_SLOT0, 0)
+            .await;
+    let storage1 =
+        zigbee::storage::FlashStorage::new_in_slot(SharedFlash::new(raw_flash), FLASH_RANGE_SLOT1, 1)
+            .await;
+
+    let ieee802154 = Ieee802154::new(peripherals.IEEE802154).expect("init 802.15.4 radio");
+    let hw_driver = Ieee802154Driver::new(ieee802154, esp_radio::ieee802154::Config::default());
+    let mux: &'static RadioManager = RADIO_MUX.init(RadioManager::new(hw_driver));
+    mux.print_addresses();
+
+    let mac0 = Mlme::new(mux.virtual_radio(0));
+    let mac1 = Mlme::new(mux.virtual_radio(1));
+
+    // Both stacks target channel 11 (11..12) so slot 1 never pulls the shared
+    // radio off-channel from slot 0.
+    let cfg0 = stack_config(&LIGHT_ENDPOINTS, 11..12);
+    let cfg1 = stack_config(&TEMP_ENDPOINTS, 11..12);
+
+    TEMPERATURE.set_measured_value(2300);
+
+    let light_stack: &'static LightStack = LIGHT_STACK.init(LightStack::new_in_slot(
+        mac0,
+        Delay,
+        cfg0,
+        LightHandler,
+        storage0,
+        0,
+    ));
+    let temp_stack: &'static TempStack = TEMP_STACK.init(TempStack::new_in_slot(
+        mac1,
+        Delay,
+        cfg1,
+        TempHandler,
+        storage1,
+        1,
+    ));
+
+    print_status();
+
+    spawner.spawn(light_stack_task(light_stack).expect("spawn light_stack_task"));
+    spawner.spawn(temp_stack_task(temp_stack).expect("spawn temp_stack_task"));
+    spawner.spawn(light_report_task(light_stack).expect("spawn light_report_task"));
+    spawner.spawn(temp_report_task(temp_stack).expect("spawn temp_report_task"));
+    spawner.spawn(usb_cmd_task(usb, light_stack, temp_stack).expect("spawn usb_cmd_task"));
+
+    loop {
+        Timer::after_secs(60).await;
+    }
+}

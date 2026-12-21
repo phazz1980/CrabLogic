@@ -1,0 +1,1451 @@
+use core::sync::atomic::AtomicU8;
+use core::sync::atomic::Ordering;
+
+use byte::BytesExt;
+use byte::TryRead;
+use byte::TryWrite;
+
+use config::Config;
+use embedded_hal_async::delay::DelayNs;
+use zigbee_mac::mlme::Mlme;
+use zigbee_mac::radio::RadioDriver;
+use zigbee_types::IeeeAddress;
+use zigbee_types::ShortAddress;
+
+mod binding;
+pub mod config;
+mod discovery;
+mod management;
+use zigbee_types::StorageVec;
+use zigbee_types::sync::MultiWaiterEvent;
+use zigbee_types::sync::Signal;
+use zigbee_types::sync::SingleWaiterEvent;
+
+use crate::apl::descriptors::DeviceDescriptors;
+use crate::apl::descriptors::node_descriptor::LogicalType;
+use crate::aps::aib;
+use crate::aps::aib::DeviceKeyPairDescriptor;
+use crate::aps::aib::KeyAttribute;
+use crate::aps::aib::LinkKeyType;
+use crate::aps::aib::MAX_APS_BINDING_TABLE;
+use crate::aps::apsde::ApsdeSapConfirm;
+use crate::aps::apsde::ApsdeSapConfirmStatus;
+use crate::aps::apsde::ApsdeSapIndication;
+use crate::aps::apsde::ApsdeSapRequest;
+use crate::aps::apsme::Apsme;
+use crate::aps::frame::CommandFrame;
+use crate::aps::frame::Frame;
+use crate::aps::frame::command::Command;
+use crate::aps::frame::command::TransportKey;
+use crate::aps::types::TxOptions;
+use crate::nwk::frame::command::network_status::NetworkStatusCode;
+use crate::nwk::nib;
+use crate::nwk::nib::NWK_BROADCAST_ADDRESS_MIN;
+use crate::nwk::nib::NetworkSecurityMaterialDescriptor;
+use crate::nwk::nlme::KeepaliveMethod;
+use crate::nwk::nlme::NetworkError;
+use crate::nwk::nlme::Nlme;
+use crate::nwk::nlme::management::NlmeJoinConfirm;
+use crate::nwk::nlme::management::NlmeJoinRequest;
+use crate::nwk::nlme::management::NlmeJoinStatus;
+use crate::nwk::nlme::management::NlmeLeaveRequest;
+use crate::nwk::nlme::management::NlmeLeaveStatus;
+use crate::nwk::nlme::management::RejoinNetwork;
+use crate::security::SecurityContext;
+use crate::zdp;
+use crate::zdp::discovery::DescriptorReq;
+use crate::zdp::discovery::DeviceAnnce;
+use crate::zdp::discovery::NodeDescRsp;
+
+// number of MAC poll attempts when waiting for the Trust Center to deliver the
+// network key (4.4.10); wide enough to cover the router -> TC -> router
+// round-trip when the parent is not the coordinator
+const TRANSPORT_KEY_POLL_ATTEMPTS: u8 = 20;
+// receive loop plus application tasks waiting to talk to the network
+const MAX_JOIN_WAITERS: usize = 4;
+
+/// Where [`ZigbeeDevice::rejoin`] looks for a parent once the remembered one
+/// does not answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum RejoinScan {
+    /// Nowhere: only the remembered parent on the current channel is tried,
+    /// as the initialization procedure does (BDB 7.1 step 4).
+    CurrentChannel,
+    /// Scan `channels` for another router of the same network, which may
+    /// operate on a different channel (3.6.1.4.2).
+    Channels {
+        /// Channels to scan.
+        channels: core::ops::Range<u8>,
+        /// Scan duration exponent per channel.
+        scan_duration: u8,
+    },
+}
+
+/// Provides an interface between the application object, the device profile and
+/// the APS.
+///
+/// Owns the NWK and APS layers behind shared (`&self`) access: all methods take
+/// `&self` and rely on the MAC's interior mutability plus atomic counters, so a
+/// single `ZigbeeDevice` can be shared (e.g. as `&'static`) between a receive
+/// loop and the application's transmit path.
+pub struct ZigbeeDevice<R: RadioDriver, D> {
+    config: Config,
+    nlme: Nlme<R, D>,
+    apsme: Apsme,
+    // ZDP transaction sequence number (2.4.2), independent of the APS counter
+    zdp_seq: AtomicU8,
+    // set once the network key is installed; gates the receive loop and
+    // application tasks
+    joined: MultiWaiterEvent<MAX_JOIN_WAITERS>,
+    dropped_poll_frames: core::sync::atomic::AtomicU32,
+    // carries an inbound Node_Desc_rsp (2.4.4.2.3) to the procedure that
+    // asked for it, e.g. the BDB TC link key exchange
+    node_desc_rsp: Signal<NodeDescRsp>,
+    // set when a leave asked this device to rejoin (3.6.1.10.4 step 1)
+    rejoin_requested: SingleWaiterEvent,
+}
+
+// largest ZDP request this device sends: Device_annce
+const MAX_ZDP_REQUEST_SIZE: usize = 12;
+
+/// One inbound application-profile request handed to a
+/// [`ClusterRequestHandler`].
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ClusterRequest<'a> {
+    pub profile_id: u16,
+    pub cluster_id: u16,
+    pub src_endpoint: u8,
+    pub dst_endpoint: u8,
+    /// Whether the frame was addressed to this device alone; a broadcast must
+    /// not draw a ZCL Default Response (ZCL 2.5.12.2).
+    pub unicast: bool,
+    pub asdu: &'a [u8],
+}
+
+/// Where a response goes, and how much of the output buffer it filled.
+///
+/// The APS layer defines no convention for how an application profile answers
+/// a request (2.2.4.1.3), so the addressing belongs to whoever built the
+/// response rather than to the layer sending it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ClusterReply {
+    pub cluster_id: u16,
+    pub profile_id: u16,
+    /// Endpoint on the requester the response is addressed to.
+    pub dst_endpoint: u8,
+    /// Endpoint on this device the response is sent from.
+    pub src_endpoint: u8,
+    /// Bytes written to the output buffer.
+    pub len: usize,
+}
+
+impl ClusterReply {
+    /// Answer on the request's own cluster and profile with the endpoints
+    /// swapped, the convention the ZCL follows.
+    pub const fn matching(request: &ClusterRequest<'_>, len: usize) -> Self {
+        Self {
+            cluster_id: request.cluster_id,
+            profile_id: request.profile_id,
+            dst_endpoint: request.src_endpoint,
+            src_endpoint: request.dst_endpoint,
+            len,
+        }
+    }
+}
+
+/// Handler for inbound application-profile (non-ZDP) requests.
+///
+/// Implemented by cluster servers (e.g. the ZCL Basic cluster) to answer
+/// requests delivered by a receive loop. Takes `&self` so it can
+/// be shared with the receive task.
+pub trait ClusterRequestHandler {
+    /// Build a response ASDU for an application-profile request, writing it
+    /// into `out` and reporting where it goes, or `None` for no reply.
+    fn handle(&self, request: &ClusterRequest<'_>, out: &mut [u8]) -> Option<ClusterReply>;
+}
+
+/// Lets a handler be shared by reference, so a cluster server the application
+/// also reads from can live outside the receive task.
+impl<T: ClusterRequestHandler + ?Sized> ClusterRequestHandler for &T {
+    fn handle(&self, request: &ClusterRequest<'_>, out: &mut [u8]) -> Option<ClusterReply> {
+        (**self).handle(request, out)
+    }
+}
+
+/// Chains two handlers: the first to produce a response wins. Lets an
+/// application compose independent cluster servers (e.g. Basic-cluster reads
+/// plus a generic reporting responder) into the single handler
+/// a receive loop expects.
+impl<A: ClusterRequestHandler, B: ClusterRequestHandler> ClusterRequestHandler for (A, B) {
+    fn handle(&self, request: &ClusterRequest<'_>, out: &mut [u8]) -> Option<ClusterReply> {
+        self.0
+            .handle(request, out)
+            .or_else(|| self.1.handle(request, out))
+    }
+}
+
+/// Chains three handlers, left to right.
+impl<A, B, C> ClusterRequestHandler for (A, B, C)
+where
+    A: ClusterRequestHandler,
+    B: ClusterRequestHandler,
+    C: ClusterRequestHandler,
+{
+    fn handle(&self, request: &ClusterRequest<'_>, out: &mut [u8]) -> Option<ClusterReply> {
+        (&self.0, (&self.1, &self.2)).handle(request, out)
+    }
+}
+
+/// Chains four handlers, left to right.
+impl<A, B, C, D> ClusterRequestHandler for (A, B, C, D)
+where
+    A: ClusterRequestHandler,
+    B: ClusterRequestHandler,
+    C: ClusterRequestHandler,
+    D: ClusterRequestHandler,
+{
+    fn handle(&self, request: &ClusterRequest<'_>, out: &mut [u8]) -> Option<ClusterReply> {
+        (&self.0, (&self.1, &self.2, &self.3)).handle(request, out)
+    }
+}
+
+/// Chains five handlers, left to right.
+impl<A, B, C, D, E> ClusterRequestHandler for (A, B, C, D, E)
+where
+    A: ClusterRequestHandler,
+    B: ClusterRequestHandler,
+    C: ClusterRequestHandler,
+    D: ClusterRequestHandler,
+    E: ClusterRequestHandler,
+{
+    fn handle(&self, request: &ClusterRequest<'_>, out: &mut [u8]) -> Option<ClusterReply> {
+        (&self.0, (&self.1, &self.2, &self.3, &self.4)).handle(request, out)
+    }
+}
+
+/// A ZDP response, which always travels between the two ZDO endpoints on the
+/// Device Profile (2.4).
+const fn zdp_reply(cluster_id: u16, len: usize) -> ClusterReply {
+    ClusterReply {
+        cluster_id,
+        profile_id: zdp::PROFILE_ID,
+        dst_endpoint: zdp::ENDPOINT,
+        src_endpoint: zdp::ENDPOINT,
+        len,
+    }
+}
+
+impl<R: RadioDriver, D: DelayNs + Clone> ZigbeeDevice<R, D> {
+    /// Creates a new instance owning the given NWK management entity.
+    pub fn new(config: Config, nlme: Nlme<R, D>) -> Self {
+        let aps_counter_init = nlme.random_u8();
+        let zdp_seq_init = nlme.random_u8();
+        let aib = nlme.aib();
+        Self {
+            config,
+            nlme,
+            apsme: Apsme::new_with_aib(aps_counter_init, aib),
+            zdp_seq: AtomicU8::new(zdp_seq_init),
+            joined: MultiWaiterEvent::new(),
+            dropped_poll_frames: core::sync::atomic::AtomicU32::new(0),
+            node_desc_rsp: Signal::new(),
+            rejoin_requested: SingleWaiterEvent::new(),
+        }
+    }
+
+    /// Forgets the joined network so the next boot re-commissions: clears the
+    /// network address, the network key and the link keys negotiated with the
+    /// Trust Center.
+    ///
+    /// With flash-backed information bases, flush the storage before
+    /// resetting so this state survives the reboot.
+    pub fn forget_network(&self) {
+        let nib = self.nlme.nib();
+        nib.update_network_address(|value| *value = 0xffff);
+        nib.update_channel_in_use(|value| *value = 0);
+        nib.update_security_material_set(|set| set.clear());
+        // the counters are keyed by key sequence number, so they die with the keys
+        nib.update_incoming_frame_counters(|set| set.clear());
+        self.reset_trust_center_link_keys();
+    }
+
+    /// Drops the link keys negotiated with the Trust Center so commissioning
+    /// starts from the default TC link key again (4.4.10).
+    ///
+    /// Link keys are per-network: a stale key pair also carries its anti-replay
+    /// counters, which reject the Transport-Key of a new join.
+    pub fn reset_trust_center_link_keys(&self) {
+        let aib = self.nlme.aib();
+        aib.update_device_key_pair_set(|set| set.clear());
+        aib.update_trust_center_address(|value| *value = IeeeAddress(0xffff_ffff_ffff_ffff));
+    }
+
+    /// Access the owned NWK management entity (used by BDB during
+    /// commissioning).
+    pub fn nlme(&self) -> &Nlme<R, D> {
+        &self.nlme
+    }
+
+    // next ZDP transaction sequence number (2.4.2), wrapping
+    fn next_zdp_seq(&self) -> u8 {
+        self.zdp_seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    /// Configures the device.
+    pub fn configure(&self, _config: Config) {}
+
+    /// Indicates if the device is connected to a zigbee network.
+    pub fn is_connected(&self) -> bool {
+        false // TODO: check connection state
+    }
+
+    pub fn logical_type(&self) -> LogicalType {
+        self.config.device_type
+    }
+
+    pub fn send_keep_alive(&self) {}
+
+    /// APSDE-DATA.request (2.2.4.1.1).
+    ///
+    /// Builds an APS data frame for the given destination + endpoint +
+    /// cluster + profile and hands it to the NWK layer for encryption with
+    /// the active network key and transmission via the parent.
+    ///
+    /// [`DstAddrMode::Network`] addresses a destination directly;
+    /// [`DstAddrMode::None`] resolves the destination from the binding table
+    /// (2.2.8.4.1). Group and extended addressing return
+    /// [`ApsdeSapConfirmStatus::Unsupported`].
+    ///
+    /// With [`TxOptions::Acknowledged`] the frame requests an APS
+    /// acknowledgement and is retransmitted until one arrives or
+    /// `apscMaxFrameRetries` is exhausted (2.2.8.4.4); `delay` paces that
+    /// wait.
+    pub async fn data_request(
+        &self,
+        request: ApsdeSapRequest<'_>,
+        delay: &mut impl DelayNs,
+    ) -> ApsdeSapConfirm {
+        use crate::aps::types::Address;
+        use crate::aps::types::DstAddrMode;
+
+        let status = match (request.dst_addr_mode, request.dst_address) {
+            (DstAddrMode::Network, Address::Network(short)) => {
+                self.send_asdu(ShortAddress(short), &request, request.dst_endpoint, delay)
+                    .await
+            }
+            (DstAddrMode::None, _) => self.send_to_bindings(&request, delay).await,
+            _ => ApsdeSapConfirmStatus::Unsupported,
+        };
+
+        ApsdeSapConfirm {
+            dst_addr_mode: request.dst_addr_mode,
+            dst_address: request.dst_address,
+            dst_endpoint: request.dst_endpoint,
+            src_endpoint: request.src_endpoint,
+            status,
+            tx_time: 0,
+        }
+    }
+
+    /// Transmit one ASDU to a resolved destination, honoring the request's
+    /// acknowledgement option (2.2.8.4.3).
+    async fn send_asdu(
+        &self,
+        destination: ShortAddress,
+        request: &ApsdeSapRequest<'_>,
+        dst_endpoint: u8,
+        delay: &mut impl DelayNs,
+    ) -> ApsdeSapConfirmStatus {
+        let result = if request.tx_options == TxOptions::Acknowledged {
+            self.apsme
+                .unicast_data_acked(
+                    &self.nlme,
+                    destination,
+                    dst_endpoint,
+                    request.cluster_id,
+                    request.profile_id,
+                    request.src_endpoint.value,
+                    request.asdu,
+                    delay,
+                )
+                .await
+        } else {
+            self.apsme
+                .unicast_data(
+                    &self.nlme,
+                    destination,
+                    dst_endpoint,
+                    request.cluster_id,
+                    request.profile_id,
+                    request.src_endpoint.value,
+                    request.asdu,
+                )
+                .await
+        };
+
+        match result {
+            Ok(()) => ApsdeSapConfirmStatus::Success,
+            Err(NetworkError::FrameTooLong) => ApsdeSapConfirmStatus::AsduTooLong,
+            Err(NetworkError::SecurityError(_)) => ApsdeSapConfirmStatus::SecurityFail,
+            Err(NetworkError::NotJoined) => ApsdeSapConfirmStatus::NoShortAddress,
+            Err(e) => {
+                defmt_or_log::debug!("[ZDO] tx failed: {:?}", e);
+                ApsdeSapConfirmStatus::NoAck
+            }
+        }
+    }
+
+    /// Transmit an ASDU to every binding table entry matching the request's
+    /// source endpoint and cluster (2.2.8.4.1).
+    async fn send_to_bindings(
+        &self,
+        request: &ApsdeSapRequest<'_>,
+        delay: &mut impl DelayNs,
+    ) -> ApsdeSapConfirmStatus {
+        // the destinations are collected first: the AIB guard must not be held
+        // across a transmission
+        let mut destinations: heapless::Vec<(ShortAddress, u8), MAX_APS_BINDING_TABLE> =
+            heapless::Vec::new();
+        let mut unresolved = false;
+        let mut group_binding = false;
+
+        for binding in self
+            .nlme
+            .aib()
+            .binding_table()
+            .iter()
+            .filter(|b| b.matches(request.src_endpoint.value, request.cluster_id))
+        {
+            let (Some(ieee), Some(dst_endpoint)) = (binding.dst_ieee, binding.dst_endpoint) else {
+                // group addressing needs the group table (2.2.8.4.1)
+                group_binding = true;
+                continue;
+            };
+            match self.resolve_binding_address(ieee) {
+                Some(short) => {
+                    let _ = destinations.push((short, dst_endpoint));
+                }
+                None => unresolved = true,
+            }
+        }
+
+        if destinations.is_empty() {
+            return match (group_binding, unresolved) {
+                (_, true) => ApsdeSapConfirmStatus::NoShortAddress,
+                (true, _) => ApsdeSapConfirmStatus::Unsupported,
+                _ => ApsdeSapConfirmStatus::NoBoundDevice,
+            };
+        }
+
+        let mut status = ApsdeSapConfirmStatus::Success;
+        for (destination, dst_endpoint) in destinations {
+            let result = self
+                .send_asdu(destination, request, dst_endpoint, delay)
+                .await;
+            if result != ApsdeSapConfirmStatus::Success && status == ApsdeSapConfirmStatus::Success
+            {
+                status = result;
+            }
+        }
+        status
+    }
+
+    /// Resolve a binding's IEEE address to a network address.
+    ///
+    /// An end device only learns addresses from received frames, so the trust
+    /// center — the usual binding destination — is resolved from the AIB
+    /// instead. This stack does not issue a NWK_addr_req.
+    fn resolve_binding_address(&self, ieee: IeeeAddress) -> Option<ShortAddress> {
+        if ieee == *self.nlme.aib().trust_center_address() {
+            return Some(ShortAddress::COORDINATOR);
+        }
+        self.nlme.short_address_for_ieee(ieee)
+    }
+
+    /// 2.1.3.1 - Device Discovery
+    /// is the process whereby a Zigbee device can discover other Zigbee
+    /// devices.
+    pub fn start_device_discovery(&self) {
+        match self.config.device_discovery_type {
+            // TODO: unicast IEEE address request, then wait for the response
+            config::DiscoveryType::IEEE => todo!(),
+            // TODO: broadcast NWK address request with the known IEEE address, then wait for the
+            // response
+            config::DiscoveryType::NWK => todo!(),
+        }
+    }
+
+    /// Service discovery (2.1.3.2): discovers the capabilities of another
+    /// device.
+    pub fn start_service_discovery(&self) {}
+
+    /// Broadcast a ZDO Device_annce (2.4.3.1.11).
+    pub async fn device_annce(&self, annce: DeviceAnnce) -> Result<(), NetworkError> {
+        self.send_zdp_request(
+            ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
+            zdp::DEVICE_ANNCE,
+            annce,
+        )
+        .await
+    }
+
+    /// Broadcast a ZDO Device_annce for this device (2.4.3.1.11), announcing
+    /// the addresses it holds after a join or rejoin.
+    pub async fn announce_self(&self) -> Result<(), NetworkError> {
+        let nib = self.nlme.nib();
+        let annce = DeviceAnnce {
+            nwk_addr: ShortAddress(nib.network_address()),
+            ieee_addr: *nib.ieee_address(),
+            capability: *nib.capability_information(),
+        };
+        self.device_annce(annce).await
+    }
+
+    /// Network Manager (2.5.2.4): rejoin the network after communication with
+    /// it was lost.
+    ///
+    /// A Secure Rejoin is attempted first — it secures the Rejoin Request with
+    /// the active network key and completes in a single exchange. If that
+    /// fails, typically because a network key update was missed, a Trust
+    /// Center rejoin follows: the request goes out unsecured and the current
+    /// network key is obtained from the Trust Center (3.6.10.10, 4.6.3.3.2).
+    /// Both keep the Trust Center link key, so neither needs re-commissioning.
+    ///
+    /// The remembered parent is addressed first; if it does not answer and
+    /// `scan` names channels, they are scanned once for another router of the
+    /// same network (3.6.1.4.2). On success the end-device timeout is
+    /// renegotiated (3.6.10.2) and the device announces itself again.
+    ///
+    /// `extended_pan_id` names the network to return to: a leave zeroes
+    /// `nwkExtendedPANId` (3.6.1.10.1), so it cannot always be read back from
+    /// the NIB.
+    pub async fn rejoin(
+        &self,
+        extended_pan_id: IeeeAddress,
+        scan: RejoinScan,
+    ) -> Result<NlmeJoinConfirm, NetworkError> {
+        let capability_information = *self.nlme.nib().capability_information();
+        let (scan_channels, scan_duration) = match scan {
+            RejoinScan::CurrentChannel => (0..0, 0),
+            RejoinScan::Channels {
+                channels,
+                scan_duration,
+            } => (channels, scan_duration),
+        };
+        let request = |security_enabled, scan_channels| NlmeJoinRequest {
+            extended_pan_id,
+            rejoin_network: RejoinNetwork::NwkRejoin,
+            capability_information,
+            security_enabled,
+            scan_channels,
+            scan_duration,
+        };
+
+        defmt_or_log::debug!("[ZDO] secure rejoin, EPID={:?}", extended_pan_id);
+        let confirm = self.nlme.join(request(true, scan_channels)).await;
+        if confirm.status == NlmeJoinStatus::Success {
+            self.finish_rejoin().await?;
+            return Ok(confirm);
+        }
+        // no router of the network answered a beacon request: an unsecured
+        // request finds none either
+        if confirm.status == NlmeJoinStatus::NotPermitted {
+            defmt_or_log::warn!("[ZDO] secure rejoin found no parent");
+            return Ok(confirm);
+        }
+
+        defmt_or_log::warn!(
+            "[ZDO] secure rejoin failed ({:?}), falling back to trust center rejoin",
+            confirm.status
+        );
+        // the routers found by the secure attempt are tried again without a
+        // second scan
+        let confirm = self.nlme.join(request(false, 0..0)).await;
+        if confirm.status != NlmeJoinStatus::Success {
+            defmt_or_log::warn!("[ZDO] trust center rejoin failed ({:?})", confirm.status);
+            return Ok(confirm);
+        }
+
+        // 4.6.3.3.2: the unsecured rejoin leaves the device without a valid
+        // network key until the Trust Center transports the current one
+        self.poll_transport_key().await?;
+        self.finish_rejoin().await?;
+        Ok(confirm)
+    }
+
+    // pick up where a successful rejoin leaves off: the receive loop was
+    // parked by the leave or the link failure, the timeout is renegotiated
+    // with the (possibly new) parent, and the network is told which addresses
+    // this device holds now
+    async fn finish_rejoin(&self) -> Result<(), NetworkError> {
+        self.mark_rejoined();
+        // 3.6.10.2: renegotiated after every rejoin, even with the same parent
+        defmt_or_log::debug!("[ZDO] rejoined, negotiating end-device timeout");
+        match self.nlme.negotiate_end_device_timeout().await {
+            Ok(true) => defmt_or_log::debug!("[ZDO] timeout negotiation succeeded"),
+            Ok(false) => defmt_or_log::debug!("[ZDO] timeout negotiation unsuccessful"),
+            Err(error) => {
+                defmt_or_log::warn!("[ZDO] timeout negotiation error: {:?}", error);
+            }
+        }
+        defmt_or_log::debug!("[ZDO] announcing self");
+        let result = self.announce_self().await;
+        defmt_or_log::debug!("[ZDO] rejoin complete: {:?}", result);
+        result
+    }
+
+    /// Security Manager: poll for a Transport-Key command and install the
+    /// network key and Trust Center link key entry (4.4.10).
+    ///
+    /// Pre-NWK-key join path only: the frame is decrypted with the well-known
+    /// key before the network key is installed. Signals
+    /// [`Self::wait_until_joined`] on success, releasing a gated receive
+    /// loop, which handles all APS commands from then on.
+    pub async fn poll_transport_key(&self) -> Result<(), NetworkError> {
+        let mut buf = [0u8; 128];
+        let mut nwk_data = self
+            .nlme
+            .poll_parent_until_data(&mut buf, TRANSPORT_KEY_POLL_ATTEMPTS)
+            .await?;
+
+        // SAFETY: we can safely take a &mut since it references the buf above
+        let aps_buf = unsafe { nwk_data.payload_as_mut() };
+        let cx = self.nlme.security_context();
+        let aps_frame = cx.decrypt_aps_frame_in_place(aps_buf)?;
+
+        let Frame::ApsCommand(CommandFrame {
+            command: Command::TransportKey(transport_key),
+            ..
+        }) = aps_frame
+        else {
+            return Err(NetworkError::NoTransportKey);
+        };
+
+        match transport_key {
+            TransportKey::StandardNetworkKey(nwk_key) => {
+                defmt_or_log::debug!("[ZDO] received network key {:?}", nwk_key.key);
+
+                let aib = self.nlme.aib();
+                aib.update_trust_center_address(|value| *value = nwk_key.source_address);
+                aib.update_device_key_pair_set(|key_set| {
+                    if !key_set
+                        .iter()
+                        .any(|k| k.device_address == nwk_key.source_address)
+                    {
+                        let _ = key_set.push(DeviceKeyPairDescriptor {
+                            device_address: nwk_key.source_address,
+                            key_attributes: KeyAttribute::ProvisionalKey,
+                            link_key: zigbee_types::ByteArray(
+                                crate::security::TRUST_CENTER_LINK_KEY,
+                            ),
+                            outgoing_frame_counter: 0,
+                            incoming_frame_counter: 0,
+                            link_key_type: LinkKeyType::GlobalLinkKey,
+                        });
+                    }
+                });
+
+                let nib = self.nlme.nib();
+                nib.update_security_material_set(|sec_material| {
+                    sec_material.clear();
+                    let _ = sec_material.push(NetworkSecurityMaterialDescriptor {
+                        key_seq_number: nwk_key.sequence_number,
+                        key: nwk_key.key,
+                        network_key_type: 0x01,
+                    });
+                });
+                // the counters are keyed by key sequence number, so they die
+                // with the keys they belonged to
+                nib.update_incoming_frame_counters(|counters| counters.clear());
+                nib.update_active_key_seq_number(|value| *value = nwk_key.sequence_number);
+                self.mark_joined(true);
+            }
+            // only the network key completes the join (4.4.10); anything
+            // else here is a stale frame — fail instead of proceeding keyless
+            TransportKey::ApplicationLinkKey(_)
+            | TransportKey::TrustCenterLinkKey(_)
+            | TransportKey::Reserved(_) => return Err(NetworkError::NoTransportKey),
+        }
+
+        Ok(())
+    }
+
+    /// Security Manager: build and send an APS command frame (4.4).
+    ///
+    /// Delegates to APSME which owns `apsCounter` (4.4.11). When
+    /// `aps_secure` is true the frame is APS-encrypted with the link key for
+    /// `dest_ieee`; the NWK layer always applies network-key encryption.
+    pub async fn send_aps_command(
+        &self,
+        destination: ShortAddress,
+        dest_ieee: IeeeAddress,
+        command: Command,
+        aps_secure: bool,
+    ) -> Result<(), NetworkError> {
+        self.apsme
+            .send_command(&self.nlme, destination, dest_ieee, command, aps_secure)
+            .await
+    }
+
+    /// Number of undecodable frames observed while polling this parent.
+    pub fn dropped_poll_frames(&self) -> u32 {
+        self.dropped_poll_frames.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Wait until the network key is installed and the device is joined.
+    ///
+    /// Any number of tasks may wait at the same time.
+    pub async fn wait_until_joined(&self) {
+        self.joined.wait().await;
+    }
+
+    // open or close the join gate, keeping the APS layer's view in sync
+    fn mark_joined(&self, joined: bool) {
+        if joined {
+            self.joined.signal();
+        } else {
+            self.joined.reset();
+        }
+        self.apsme.set_joined(joined);
+    }
+
+    // close the receive loop's join gate on NLME-LEAVE.indication with a NULL
+    // device address (3.2.2.19); parks the loop until re-commissioned or
+    // rejoined
+    fn close_gate_on_leave_indication(&self) {
+        let Some(indication) = self.nlme.take_leave_indication() else {
+            return;
+        };
+        if indication.device_address.is_some() {
+            return;
+        }
+        defmt_or_log::info!(
+            "[ZDO] removed from the network (rejoin={})",
+            indication.rejoin
+        );
+        self.left_network(indication.rejoin);
+    }
+
+    /// Records that this device is off the network, and asks the higher layer
+    /// to bring it back when the leave requested a rejoin.
+    ///
+    /// Shared by the NWK leave command (3.6.1.10.4 step 1) and the ZDP
+    /// `Mgmt_Leave_req` (2.4.3.3.5), whose rejoin flags mean the same thing.
+    fn left_network(&self, rejoin: bool) {
+        self.mark_joined(false);
+        if rejoin {
+            self.rejoin_requested.signal();
+        }
+    }
+
+    /// Whether a leave asked this device to rejoin the network (3.6.1.10.4).
+    ///
+    /// Consumes the request: the receive loop is parked until the higher layer
+    /// rejoins and calls [`Self::mark_rejoined`].
+    pub fn take_rejoin_request(&self) -> bool {
+        if !self.rejoin_requested.is_set() {
+            return false;
+        }
+        self.rejoin_requested.reset();
+        true
+    }
+
+    /// Wait until a leave asks this device to rejoin the network
+    /// (3.6.1.10.4).
+    pub async fn wait_rejoin_request(&self) {
+        self.rejoin_requested.wait().await;
+    }
+
+    /// Re-open the receive loop's join gate after the higher layer rejoined
+    /// the network.
+    ///
+    /// A leave with the rejoin flag, or a lost parent link, parks the loop
+    /// until the device is back on the network.
+    pub fn mark_rejoined(&self) {
+        self.mark_joined(true);
+    }
+
+    /// Arm the TC link key exchange (BDB 10.2.5): key-transport commands
+    /// are honored and stale progress events are cleared. Disarm with
+    /// [`Self::end_tc_link_key_exchange`] when the exchange concludes.
+    pub fn begin_tc_link_key_exchange(&self) {
+        self.apsme.begin_tc_key_exchange();
+    }
+
+    /// Disarm the TC link key exchange; unsolicited key-transport commands
+    /// are ignored again.
+    pub fn end_tc_link_key_exchange(&self) {
+        self.apsme.end_tc_key_exchange();
+    }
+
+    /// Wait until the Trust Center delivered a new link key (4.4.10) and
+    /// report whether it was accepted.
+    ///
+    /// The receive loop installs the key as unverified into the AIB before
+    /// signaling. `false` means the transported key was rejected — it was the
+    /// one already held (BDB 10.2.5 step 9) — and the exchange has failed.
+    /// Bound the wait with an executor timeout.
+    pub async fn wait_tc_link_key_received(&self) -> bool {
+        self.apsme.tc_key_received.wait().await
+    }
+
+    /// Send a ZDO Node_Desc_req (2.4.3.1.3) asking `destination` for its own
+    /// node descriptor, discarding a response left over from an earlier
+    /// request.
+    ///
+    /// Await the answer with [`Self::wait_node_desc_rsp`]; the receive loop
+    /// must be running to deliver it.
+    pub async fn node_desc_req(&self, destination: ShortAddress) -> Result<(), NetworkError> {
+        self.node_desc_rsp.reset();
+        let request = DescriptorReq {
+            nwk_addr_of_interest: destination,
+        };
+        self.send_zdp_request(destination, zdp::NODE_DESC_REQ, request)
+            .await
+    }
+
+    // send a ZDP request from the ZDO endpoint to the ZDO of `destination`,
+    // broadcast for a broadcast address
+    async fn send_zdp_request(
+        &self,
+        destination: ShortAddress,
+        cluster_id: u16,
+        request: impl TryWrite,
+    ) -> Result<(), NetworkError> {
+        let mut asdu = [0u8; MAX_ZDP_REQUEST_SIZE];
+        let offset = &mut 0;
+        asdu.write_with(offset, self.next_zdp_seq(), byte::LE)?;
+        asdu.write_with(offset, request, ())?;
+        let asdu = &asdu[..*offset];
+
+        if destination.0 >= NWK_BROADCAST_ADDRESS_MIN {
+            return self
+                .apsme
+                .broadcast_data(
+                    &self.nlme,
+                    destination,
+                    zdp::ENDPOINT,
+                    cluster_id,
+                    zdp::PROFILE_ID,
+                    zdp::ENDPOINT,
+                    asdu,
+                )
+                .await;
+        }
+        self.apsme
+            .unicast_data(
+                &self.nlme,
+                destination,
+                zdp::ENDPOINT,
+                cluster_id,
+                zdp::PROFILE_ID,
+                zdp::ENDPOINT,
+                asdu,
+            )
+            .await
+    }
+
+    /// Wait for a Node_Desc_rsp (2.4.4.2.3).
+    ///
+    /// Bound the wait with an executor timeout.
+    pub async fn wait_node_desc_rsp(&self) -> NodeDescRsp {
+        self.node_desc_rsp.wait().await
+    }
+
+    /// Leave the network and forget it: announces the departure (3.6.1.10.1),
+    /// clears the NIB network attributes and the Trust Center link keys, and
+    /// parks the receive loop until the device is commissioned again.
+    ///
+    /// With flash-backed information bases, flush the storage afterwards so
+    /// the reset survives a reboot.
+    pub async fn leave_network(&self, rejoin: bool) -> NlmeLeaveStatus {
+        let confirm = self
+            .nlme
+            .leave(NlmeLeaveRequest {
+                device_address: None,
+                remove_children: false,
+                rejoin,
+            })
+            .await;
+        self.mark_joined(false);
+        self.reset_trust_center_link_keys();
+        confirm.status
+    }
+
+    /// Wait until the Trust Center answered the key verification (4.4.9)
+    /// and return the Confirm-Key status (0x00 = success, key marked
+    /// verified).
+    ///
+    /// Bound the wait with an executor timeout.
+    pub async fn wait_tc_link_key_verified(&self) -> u8 {
+        self.apsme.tc_key_verified.wait().await
+    }
+
+    /// Receive and dispatch one inbound APS data frame.
+    ///
+    /// ZDP requests (profile 0x0000) are answered internally from `cfg`;
+    /// application-profile frames are delegated to `handler`. Any produced
+    /// response is unicast back to the requester.
+    pub async fn poll_and_dispatch(
+        &self,
+        cfg: &DeviceDescriptors<'_>,
+        handler: &impl ClusterRequestHandler,
+    ) -> Result<(), NetworkError> {
+        let mut rx = [0u8; 256];
+        let indication = match self.apsme.poll_aps_frame(&self.nlme, &mut rx).await {
+            Ok(indication) => indication,
+            // ambient traffic we cannot decode (foreign or pre-key frames caught
+            // in the receive window) — normal, not a fault. Traced because a
+            // frame that was meant for us and failed to decrypt looks exactly
+            // like never having received one.
+            Err(e @ (NetworkError::ParseError | NetworkError::SecurityError(_))) => {
+                self.dropped_poll_frames.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                defmt_or_log::debug!("[ZDO] dropped undecodable frame on poll: {:?}", e);
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        self.dispatch(indication, cfg, handler).await
+    }
+
+    /// Passively receive and dispatch one inbound APS data frame (rx-on-when-
+    /// idle devices), like [`Self::poll_and_dispatch`] without polling the
+    /// parent.
+    pub async fn receive_and_dispatch(
+        &self,
+        cfg: &DeviceDescriptors<'_>,
+        handler: &impl ClusterRequestHandler,
+    ) -> Result<(), NetworkError> {
+        let mut rx = [0u8; 256];
+        let indication = match self.apsme.receive_aps_frame(&self.nlme, &mut rx).await {
+            Ok(indication) => indication,
+            // ambient traffic we cannot decode — normal, not a fault, but
+            // traced: see `poll_and_dispatch`
+            Err(e @ (NetworkError::ParseError | NetworkError::SecurityError(_))) => {
+                defmt_or_log::debug!("[ZDO] dropped undecodable frame on receive: {:?}", e);
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        self.dispatch(indication, cfg, handler).await
+    }
+
+    // answer one dispatched APSDE-DATA.indication, if any
+    async fn dispatch(
+        &self,
+        indication: Option<ApsdeSapIndication<'_>>,
+        cfg: &DeviceDescriptors<'_>,
+        handler: &impl ClusterRequestHandler,
+    ) -> Result<(), NetworkError> {
+        use crate::aps::types::Address;
+
+        let mut out = [0u8; 128];
+
+        // a NWK Leave command consumed by the NWK layer surfaces here as an
+        // NLME-LEAVE.indication rather than as a dispatchable frame
+        self.close_gate_on_leave_indication();
+
+        // non-dispatchable frame (NWK command handled by the NWK layer; an APS
+        // command is handled at its arrival point): wait for the next frame
+        let Some(indication) = indication else {
+            return Ok(());
+        };
+        let Address::Network(src) = indication.src_address else {
+            return Ok(());
+        };
+        let profile = indication.profile_id;
+        let cluster = indication.cluster_id;
+        let src_endpoint = indication.src_endpoint.value;
+        let dst_endpoint = indication.dst_endpoint;
+
+        defmt_or_log::debug!(
+            "[ZDO] rx profile={:#06x} cluster={:#06x} from {:#06x} ep {}->{}",
+            profile,
+            cluster,
+            src,
+            src_endpoint,
+            dst_endpoint
+        );
+
+        // deferred until after the response below has actually gone out: the
+        // leave procedure clears the NWK security material this reply is
+        // encrypted with, so executing it first would leave the reply
+        // unsendable.
+        let mut leave_after_reply = None;
+
+        // a broadcast is answered differently from a unicast, both for
+        // Match_Desc_req (2.4.4.2.7) and Mgmt_Leave_req (3.6.1.10.3 step 1)
+        let nwk_dst = match indication.dst_address {
+            Address::Network(dst) => dst,
+            _ => self.nlme.nib().network_address(),
+        };
+
+        let response = if profile == zdp::PROFILE_ID && cluster == zdp::MGMT_LEAVE_REQ {
+            self.build_mgmt_leave_rsp(indication.asdu, ShortAddress(nwk_dst), &mut out)
+                .map(|(len, request)| {
+                    leave_after_reply = request;
+                    zdp_reply(zdp::MGMT_LEAVE_RSP, len)
+                })
+        } else if profile == zdp::PROFILE_ID && cluster == zdp::NODE_DESC_RSP {
+            // answer to our own Node_Desc_req: hand it to whoever is waiting
+            if let Some((_, response)) = zdp_frame::<NodeDescRsp>(indication.asdu) {
+                self.node_desc_rsp.signal(response);
+            }
+            None
+        } else if profile == zdp::PROFILE_ID {
+            self.build_zdp_response(cluster, indication.asdu, nwk_dst, cfg, &mut out)
+                .map(|(rsp_cluster, len)| zdp_reply(rsp_cluster, len))
+        } else {
+            let request = ClusterRequest {
+                profile_id: profile,
+                cluster_id: cluster,
+                src_endpoint,
+                dst_endpoint,
+                unicast: nwk_dst < NWK_BROADCAST_ADDRESS_MIN,
+                asdu: indication.asdu,
+            };
+            // the handler owns the response addressing: this layer knows
+            // nothing about how the profile answers
+            handler.handle(&request, &mut out)
+        };
+
+        if let Some(reply) = response {
+            defmt_or_log::debug!(
+                "[ZDO] tx response cluster={:#06x} ({} bytes) to {:#06x}",
+                reply.cluster_id,
+                reply.len,
+                src
+            );
+            self.apsme
+                .unicast_data(
+                    &self.nlme,
+                    ShortAddress(src),
+                    reply.dst_endpoint,
+                    reply.cluster_id,
+                    reply.profile_id,
+                    reply.src_endpoint,
+                    &out[..reply.len],
+                )
+                .await?;
+        } else {
+            defmt_or_log::trace!("[ZDO] no response for cluster {:#06x}", cluster);
+        }
+
+        if let Some(request) = leave_after_reply {
+            // read before `leave` consumes the request
+            let rejoin = request.rejoin;
+            let confirm = self.nlme.leave(request).await;
+            defmt_or_log::info!(
+                "[ZDO] leaving network after Mgmt_Leave_req: {:?} (rejoin={})",
+                confirm.status,
+                rejoin
+            );
+            // a self-leave yields a confirm, not an indication (3.2.2.18), so
+            // close the gate here
+            self.left_network(rejoin);
+        }
+        Ok(())
+    }
+}
+
+impl<R: RadioDriver, D: DelayNs + Clone> ZigbeeDevice<R, D> {
+    // build the ZDP response to a request served by this device, echoing the
+    // request's transaction sequence number; None for no response
+    fn build_zdp_response(
+        &self,
+        cluster: u16,
+        asdu: &[u8],
+        nwk_dst: u16,
+        cfg: &DeviceDescriptors<'_>,
+        out: &mut [u8],
+    ) -> Option<(u16, usize)> {
+        let broadcast = nwk_dst >= NWK_BROADCAST_ADDRESS_MIN;
+        match cluster {
+            zdp::NWK_ADDR_REQ => {
+                let (seq, request): (u8, zdp::discovery::NwkAddrReq) = zdp_frame(asdu)?;
+                defmt_or_log::info!(
+                    "[ZDO] NWK_addr_req seq={} ieee={:#018x} broadcast={}",
+                    seq,
+                    request.ieee_addr.0,
+                    broadcast
+                );
+                let response = self.answer_nwk_addr_req(request, broadcast, cfg)?;
+                defmt_or_log::info!(
+                    "[ZDO] NWK_addr_rsp seq={} status={:?} nwk={:#06x}",
+                    seq,
+                    response.status,
+                    response.nwk_addr_remote_dev.0
+                );
+                zdp_response(seq, zdp::NWK_ADDR_RSP, response, out)
+            }
+            zdp::IEEE_ADDR_REQ => {
+                let (seq, request): (u8, zdp::discovery::IeeeAddrReq) = zdp_frame(asdu)?;
+                defmt_or_log::info!(
+                    "[ZDO] IEEE_addr_req seq={} nwk={:#06x} broadcast={}",
+                    seq,
+                    request.nwk_addr_of_interest.0,
+                    broadcast
+                );
+                let response = self.answer_ieee_addr_req(request, broadcast, cfg)?;
+                defmt_or_log::info!(
+                    "[ZDO] IEEE_addr_rsp seq={} status={:?} ieee={:#018x}",
+                    seq,
+                    response.status,
+                    response.ieee_addr_remote_dev.0
+                );
+                zdp_response(seq, zdp::IEEE_ADDR_RSP, response, out)
+            }
+            zdp::NODE_DESC_REQ => {
+                let (seq, request): (u8, DescriptorReq) = zdp_frame(asdu)?;
+                defmt_or_log::info!(
+                    "[ZDO] Node_Desc_req seq={} nwk={:#06x} broadcast={}",
+                    seq,
+                    request.nwk_addr_of_interest.0,
+                    broadcast
+                );
+                let response = self.answer_node_desc_req(request, broadcast, cfg)?;
+                defmt_or_log::info!(
+                    "[ZDO] Node_Desc_rsp seq={} status={:?} nwk={:#06x}",
+                    seq,
+                    response.status,
+                    response.nwk_addr_of_interest.0
+                );
+                zdp_response(seq, zdp::NODE_DESC_RSP, response, out)
+            }
+            zdp::POWER_DESC_REQ => {
+                let (seq, request): (u8, DescriptorReq) = zdp_frame(asdu)?;
+                defmt_or_log::info!(
+                    "[ZDO] Power_Desc_req seq={} nwk={:#06x} broadcast={}",
+                    seq,
+                    request.nwk_addr_of_interest.0,
+                    broadcast
+                );
+                let response = self.answer_power_desc_req(request, broadcast, cfg)?;
+                defmt_or_log::info!(
+                    "[ZDO] Power_Desc_rsp seq={} status={:?} nwk={:#06x}",
+                    seq,
+                    response.status,
+                    response.nwk_addr_of_interest.0
+                );
+                zdp_response(seq, zdp::POWER_DESC_RSP, response, out)
+            }
+            zdp::SIMPLE_DESC_REQ => {
+                let (seq, request): (u8, zdp::discovery::SimpleDescReq) = zdp_frame(asdu)?;
+                defmt_or_log::info!(
+                    "[ZDO] Simple_Desc_req seq={} nwk={:#06x} ep={} broadcast={}",
+                    seq,
+                    request.nwk_addr_of_interest.0,
+                    request.endpoint,
+                    broadcast
+                );
+                let response = self.answer_simple_desc_req(request, broadcast, cfg)?;
+                if let Some(desc) = response.simple_descriptor {
+                    defmt_or_log::info!(
+                        "[ZDO] Simple_Desc_rsp seq={} status={:?} ep={} profile={:#06x} device_id={:#06x} ver={} in={:?} out={:?}",
+                        seq,
+                        response.status,
+                        desc.endpoint,
+                        desc.profile_id,
+                        desc.device_id,
+                        desc.device_version,
+                        desc.input_clusters,
+                        desc.output_clusters
+                    );
+                } else {
+                    defmt_or_log::info!(
+                        "[ZDO] Simple_Desc_rsp seq={} status={:?} ep={} descriptor=none",
+                        seq,
+                        response.status,
+                        request.endpoint
+                    );
+                }
+                zdp_response(seq, zdp::SIMPLE_DESC_RSP, response, out)
+            }
+            zdp::ACTIVE_EP_REQ => {
+                let (seq, request): (u8, DescriptorReq) = zdp_frame(asdu)?;
+                defmt_or_log::info!(
+                    "[ZDO] Active_EP_req seq={} nwk={:#06x} broadcast={}",
+                    seq,
+                    request.nwk_addr_of_interest.0,
+                    broadcast
+                );
+                let mut endpoints = [0u8; discovery::MAX_ENDPOINTS];
+                let response =
+                    self.answer_active_ep_req(request, broadcast, cfg, &mut endpoints)?;
+                defmt_or_log::info!(
+                    "[ZDO] Active_EP_rsp seq={} status={:?} eps={:?}",
+                    seq,
+                    response.status,
+                    response.active_ep_list
+                );
+                zdp_response(seq, zdp::ACTIVE_EP_RSP, response, out)
+            }
+            zdp::MATCH_DESC_REQ => {
+                let (seq, request): (u8, zdp::discovery::MatchDescReq<'_>) = zdp_frame(asdu)?;
+                defmt_or_log::info!(
+                    "[ZDO] Match_Desc_req seq={} nwk={:#06x} profile={:#06x} in={:?} out={:?} broadcast={}",
+                    seq,
+                    request.nwk_addr_of_interest.0,
+                    request.profile_id,
+                    request.input_clusters,
+                    request.output_clusters,
+                    broadcast
+                );
+                let mut matches = [0u8; discovery::MAX_ENDPOINTS];
+                let response =
+                    self.answer_match_desc_req(&request, broadcast, cfg, &mut matches)?;
+                defmt_or_log::info!(
+                    "[ZDO] Match_Desc_rsp seq={} status={:?} matches={:?}",
+                    seq,
+                    response.status,
+                    response.match_list
+                );
+                zdp_response(seq, zdp::MATCH_DESC_RSP, response, out)
+            }
+            zdp::BIND_REQ | zdp::UNBIND_REQ => {
+                let bind = cluster == zdp::BIND_REQ;
+                let (seq, response) = self.answer_bind_req(asdu, cfg, bind)?;
+                defmt_or_log::info!(
+                    "[ZDO] {}_rsp seq={} status={:?}",
+                    if bind { "Bind" } else { "Unbind" },
+                    seq,
+                    response.status
+                );
+                zdp_response(seq, cluster | zdp::RESPONSE_CLUSTER_FLAG, response, out)
+            }
+            _ => None,
+        }
+    }
+}
+
+// split a ZDP frame into its transaction sequence number and payload
+fn zdp_frame<'a, T: TryRead<'a, ()>>(asdu: &'a [u8]) -> Option<(u8, T)> {
+    let (&seq, payload) = asdu.split_first()?;
+    let (frame, _) = T::try_read(payload, ()).ok()?;
+    Some((seq, frame))
+}
+
+// write a ZDP response echoing the request's transaction sequence number
+fn zdp_response(
+    seq: u8,
+    cluster_id: u16,
+    frame: impl TryWrite,
+    out: &mut [u8],
+) -> Option<(u16, usize)> {
+    let offset = &mut 0;
+    out.write_with(offset, seq, byte::LE).ok()?;
+    out.write_with(offset, frame, ()).ok()?;
+    Some((cluster_id, *offset))
+}
+
+#[cfg(test)]
+mod tests {
+    use zigbee_mac::Address;
+    use zigbee_mac::mlme::AssociationResponse;
+    use zigbee_mac::mlme::MacConfig;
+    use zigbee_mac::mlme::MacError;
+    use zigbee_mac::mlme::ScanResult;
+    use zigbee_mac::mlme::ScanType;
+
+    use zigbee_mac::mock::MockRadio;
+
+    use super::*;
+    // NIB and AIB are process-wide singletons
+    use crate::NoDelay;
+    use crate::TEST_MUTEX;
+    use crate::apl::descriptors::node_descriptor::DescriptorCapabilities;
+    use crate::apl::descriptors::node_descriptor::FrequencyBands;
+    use crate::apl::descriptors::node_descriptor::MacCapabilities;
+    use crate::apl::descriptors::node_descriptor::NodeDescriptor;
+    use crate::apl::descriptors::node_descriptor::ServerMask;
+    use crate::apl::descriptors::node_power_descriptor::CurrentPowerMode;
+    use crate::apl::descriptors::node_power_descriptor::CurrentPowerSourceLevel;
+    use crate::apl::descriptors::node_power_descriptor::NodePowerDescriptor;
+    use crate::apl::descriptors::node_power_descriptor::PowerSource;
+    use crate::apl::descriptors::node_power_descriptor::PowerSources;
+    use crate::apl::descriptors::simple_descriptor::ClusterList;
+    use crate::apl::descriptors::simple_descriptor::SimpleDescriptor;
+
+    // requests naming anything else take the error paths under test
+    const OUR_NWK_ADDR: u16 = 0x1234;
+    const OTHER_NWK_ADDR: u16 = 0x9999;
+
+    const NODE: NodeDescriptor = NodeDescriptor {
+        logical_type: LogicalType::EndDevice,
+        frequency_bands: FrequencyBands(0x08),
+        mac_capabilities: MacCapabilities(0x88),
+        manufacturer_code: 0x1037,
+        maximum_buffer_size: 80,
+        maximum_incoming_transfer_size: 128,
+        maximum_outgoing_transfer_size: 128,
+        complex_descriptor_available: false,
+        user_descriptor_available: false,
+        server_mask: ServerMask(0),
+        descriptor_capabilities: DescriptorCapabilities(0),
+    };
+
+    const POWER: NodePowerDescriptor = NodePowerDescriptor {
+        current_power_mode: CurrentPowerMode::Synchronized,
+        available_power_sources: PowerSources::new(&[PowerSource::ConstantMainPower]),
+        current_power_source: PowerSource::ConstantMainPower,
+        current_power_source_level: CurrentPowerSourceLevel::Full,
+    };
+
+    const ENDPOINTS: [SimpleDescriptor; 1] = [SimpleDescriptor {
+        endpoint: 1,
+        profile_id: 0x0104,
+        device_id: 0x0302,
+        device_version: 1,
+        input_clusters: ClusterList::new(&[0x0000, 0x0402]),
+        output_clusters: ClusterList::new(&[0x0019]),
+    }];
+
+    fn cfg(logical_type: LogicalType) -> DeviceDescriptors<'static> {
+        DeviceDescriptors {
+            node: NodeDescriptor {
+                logical_type,
+                ..NODE
+            },
+            power: POWER,
+            endpoints: &ENDPOINTS,
+        }
+    }
+
+    fn make_device(logical_type: LogicalType) -> ZigbeeDevice<MockRadio, NoDelay> {
+        let mlme = Mlme::new(MockRadio::acking().with_ieee_address(0xa4c1_0000_0000_0001));
+        let nlme = Nlme::new(mlme, NoDelay);
+        let config = Config {
+            device_type: logical_type,
+            ..Config::default()
+        };
+        ZigbeeDevice::new(config, nlme)
+    }
+
+    // 2.4.3.1.3-2.4.3.1.6: seq, NWKAddrOfInterest
+    fn descriptor_req(seq: u8, addr_of_interest: u16) -> [u8; 3] {
+        let [lo, hi] = addr_of_interest.to_le_bytes();
+        [seq, lo, hi]
+    }
+
+    // 2.4.4.2.3-2.4.4.2.6: each error response carries the fields of its own
+    // figure, count fields included and set to zero
+    #[test]
+    fn discovery_error_responses_carry_their_count_fields() {
+        let _guard = TEST_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        nib::try_init();
+        nib::reset();
+        aib::try_init();
+        let mut out = [0u8; 32];
+
+        let router = make_device(LogicalType::Router);
+        // Nlme::new stamped the IEEE address, the short one is ours to set
+        nib::get_ref().update_network_address(|value| *value = OUR_NWK_ADDR);
+
+        // 2.4.4.2.3: seq, status, NWKAddrOfInterest and no count field
+        let (cluster, len) = router
+            .build_zdp_response(
+                zdp::NODE_DESC_REQ,
+                &descriptor_req(0x07, OTHER_NWK_ADDR),
+                OUR_NWK_ADDR,
+                &cfg(LogicalType::Router),
+                &mut out,
+            )
+            .expect("a unicast Node_Desc_req naming another device is answered");
+        assert_eq!(cluster, zdp::NODE_DESC_RSP);
+        assert_eq!(&out[..len], &[0x07, 0x81, 0x99, 0x99]);
+
+        // 2.4.4.2.4: same shape
+        let (cluster, len) = router
+            .build_zdp_response(
+                zdp::POWER_DESC_REQ,
+                &descriptor_req(0x08, OTHER_NWK_ADDR),
+                OUR_NWK_ADDR,
+                &cfg(LogicalType::Router),
+                &mut out,
+            )
+            .expect("a unicast Power_Desc_req naming another device is answered");
+        assert_eq!(cluster, zdp::POWER_DESC_RSP);
+        assert_eq!(&out[..len], &[0x08, 0x81, 0x99, 0x99]);
+
+        // 2.4.4.2.5: a zero Length replaces the descriptor
+        let (cluster, len) = router
+            .build_zdp_response(
+                zdp::SIMPLE_DESC_REQ,
+                &[0x09, 0x99, 0x99, 0x01],
+                OUR_NWK_ADDR,
+                &cfg(LogicalType::Router),
+                &mut out,
+            )
+            .expect("a unicast Simple_Desc_req naming another device is answered");
+        assert_eq!(cluster, zdp::SIMPLE_DESC_RSP);
+        assert_eq!(&out[..len], &[0x09, 0x81, 0x99, 0x99, 0x00]);
+
+        // 2.4.4.2.6: ActiveEPCount is set to 0 and only ActiveEPList omitted
+        let (cluster, len) = router
+            .build_zdp_response(
+                zdp::ACTIVE_EP_REQ,
+                &descriptor_req(0x0a, OTHER_NWK_ADDR),
+                OUR_NWK_ADDR,
+                &cfg(LogicalType::Router),
+                &mut out,
+            )
+            .expect("a unicast Active_EP_req naming another device is answered");
+        assert_eq!(cluster, zdp::ACTIVE_EP_RSP);
+        assert_eq!(
+            &out[..len],
+            &[0x0a, 0x81, 0x99, 0x99, 0x00],
+            "Active_EP_rsp must carry ActiveEPCount = 0 (2.4.4.2.6); a four-byte \
+             response is short by that field and reads as malformed"
+        );
+    }
+
+    #[test]
+    fn a_leave_requesting_a_rejoin_asks_the_higher_layer_back() {
+        let device = make_device(LogicalType::EndDevice);
+        device.left_network(true);
+        assert!(device.take_rejoin_request());
+    }
+
+    #[test]
+    fn a_leave_without_the_rejoin_flag_stays_off_the_network() {
+        let device = make_device(LogicalType::EndDevice);
+        device.left_network(false);
+        assert!(!device.take_rejoin_request());
+    }
+
+    // 2.4.4.2.6 keeps the count on the INV_REQUESTTYPE path too
+    #[test]
+    fn active_ep_rsp_invalid_request_type_carries_the_count() {
+        let _guard = TEST_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        nib::try_init();
+        nib::reset();
+        aib::try_init();
+        let mut out = [0u8; 32];
+
+        let end_device = make_device(LogicalType::EndDevice);
+        nib::get_ref().update_network_address(|value| *value = OUR_NWK_ADDR);
+
+        let (cluster, len) = end_device
+            .build_zdp_response(
+                zdp::ACTIVE_EP_REQ,
+                &descriptor_req(0x0b, OTHER_NWK_ADDR),
+                OUR_NWK_ADDR,
+                &cfg(LogicalType::EndDevice),
+                &mut out,
+            )
+            .expect("a unicast Active_EP_req naming another device is answered");
+        assert_eq!(cluster, zdp::ACTIVE_EP_RSP);
+        assert_eq!(
+            &out[..len],
+            &[0x0b, 0x80, 0x99, 0x99, 0x00],
+            "Active_EP_rsp must carry ActiveEPCount = 0 (2.4.4.2.6)"
+        );
+    }
+}
