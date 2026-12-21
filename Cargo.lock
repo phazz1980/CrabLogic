@@ -1404,7 +1404,7 @@ dependencies = [
 
 [[package]]
 name = "crab-ai"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-build",
  "crab-codegen",
@@ -1421,7 +1421,7 @@ dependencies = [
 
 [[package]]
 name = "crab-app"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "chrono",
  "crab-ai",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "crab-blocks"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-core",
  "wasm-encoder",
@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "crab-build"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-codegen",
  "crab-core",
@@ -1465,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "crab-cli"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "chrono",
  "clap",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "crab-codegen"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-blocks",
  "crab-core",
@@ -1503,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "crab-core"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.2.17",
@@ -1520,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "crab-debug"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-core",
  "crab-netfind",
@@ -1533,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "crab-editor"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "chrono",
  "crab-ai",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "crab-kernel"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "libm",
  "serde",
@@ -1573,7 +1573,7 @@ dependencies = [
 
 [[package]]
 name = "crab-layout"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-core",
  "serde",
@@ -1582,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "crab-mcp"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-ai",
  "crab-build",
@@ -1595,11 +1595,11 @@ dependencies = [
 
 [[package]]
 name = "crab-netfind"
-version = "2.9.4"
+version = "2.10.0"
 
 [[package]]
 name = "crab-pdf"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-core",
  "crab-layout",
@@ -1608,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "crab-pdf-render"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-core",
  "crab-pdf",
@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "crab-schematic"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-core",
  "crab-pdf",
@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "crab-server"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "axum",
  "crab-app",
@@ -1644,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "crab-sim"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-blocks",
  "crab-codegen",
@@ -1661,11 +1661,11 @@ dependencies = [
 
 [[package]]
 name = "crab-sparkplug"
-version = "2.9.4"
+version = "2.10.0"
 
 [[package]]
 name = "crab-tauri"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "chrono",
  "crab-ai",
@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "crab-telemetry"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-core",
  "serde",
@@ -1705,14 +1705,14 @@ dependencies = [
 
 [[package]]
 name = "crab-ui-format"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "crab-web"
-version = "2.9.4"
+version = "2.10.0"
 dependencies = [
  "crab-ai",
  "crab-blocks",
