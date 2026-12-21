@@ -39,24 +39,19 @@ export const VARIABLE_TYPES: readonly string[] = [
   "unsigned int",
   "long",
   "unsigned long",
-  "long long",
-  "unsigned long long",
   "int8_t",
   "uint8_t",
   "int16_t",
   "uint16_t",
   "int32_t",
   "uint32_t",
-  "int64_t",
-  "uint64_t",
   "float",
-  "double",
   "String",
 ];
 
 export const DEFAULT_VARIABLE_TYPE = "int32_t";
 const SELECTABLE_VARIABLE_TYPES: readonly string[] = [
-  "bool", "int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t", "int64_t", "uint64_t", "float", "String",
+  "bool", "int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t", "float", "String",
 ];
 
 export function isSelectableVariableType(type: string): boolean {
@@ -65,14 +60,14 @@ export function isSelectableVariableType(type: string): boolean {
 
 /** Keep a legacy type visible only as the stored value; never offer it for selection. */
 export function variableTypeChoices(current: string | undefined): readonly string[] {
-  return current && !isSelectableVariableType(current) ? [current, ...SELECTABLE_VARIABLE_TYPES] : SELECTABLE_VARIABLE_TYPES;
+  return current && VARIABLE_TYPES.includes(current) && !isSelectableVariableType(current) ? [current, ...SELECTABLE_VARIABLE_TYPES] : SELECTABLE_VARIABLE_TYPES;
 }
 
 /** Port type of a variable's read or write block, from the variable type. */
 export function variablePortTy(ty: string): PortTy {
   if (ty === "bool") return "bool";
   if (ty === "String") return "string";
-  if (ty === "float" || ty === "double") return "float";
+  if (ty === "float") return "float";
   return "int";
 }
 

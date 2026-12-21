@@ -11,6 +11,7 @@ describe("port position", () => {
   });
 
   it("centres a single port of a get/set tag and shares the side between two ports", () => {
+    expect(portY("set", 0, 1, 20)).toBe(10);
     expect(portY("get", 0, 1, 20)).toBe(10);
     expect(portY("set", 0, 2, 40)).toBe(10);
     expect(portY("set", 1, 2, 40)).toBe(30);

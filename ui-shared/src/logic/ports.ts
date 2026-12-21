@@ -10,7 +10,7 @@ export const ROW_H = 20;
 
 /**
  * Vertical centre of port `index` of `count` ports, measured from the top of the block.
- * Boxes: header, then one row per port. Get/set tags: ports share the side evenly.
+ * Boxes: header, then one row per port. Variable tags use a second row only for the optional en input.
  */
 export function portY(shape: ViewShape, index: number, count: number, h: number): number {
   if (shape === "box") return HEADER_H + ROW_H * (index + 0.5);

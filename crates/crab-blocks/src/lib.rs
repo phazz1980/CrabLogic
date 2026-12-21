@@ -360,6 +360,8 @@ impl Behavior for Pulse {
 /// Deadline form (`specs/generator-deadline`): the same steps in WASM and in the simulation.
 #[derive(Default)]
 struct Generator {
+    pulse_running: bool,
+    pulse_high: bool,
     start: u32,
     /// Zeroed state is "running since time 0" (as the old formula measured from 0).
     off_phase: bool,
@@ -370,10 +372,27 @@ impl Behavior for Generator {
     fn step(&mut self, ctx: &Ctx, out: &mut [f64]) {
         if !ctx.flag(0) {
             self.idle = true;
+            self.pulse_running = false;
             out[0] = 0.0;
             return;
         }
         let now = ctx.now_ms as u32;
+        if ctx.param(2) != 0.0 {
+            let period = num::ms(ctx.param(3)).max(1);
+            let elapsed = now.wrapping_sub(self.start);
+            if !self.pulse_running {
+                self.pulse_running = true;
+                self.start = now;
+                self.pulse_high = true;
+            } else if elapsed >= period {
+                self.start = now.wrapping_sub(elapsed % period);
+                self.pulse_high = !self.pulse_high;
+            } else {
+                self.pulse_high = false;
+            }
+            out[0] = b(self.pulse_high);
+            return;
+        }
         let on = num::ms(ctx.param(0));
         let off = num::ms(ctx.param(1));
         if self.idle {

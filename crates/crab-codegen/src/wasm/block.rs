@@ -538,6 +538,58 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 self.op(I::GlobalGet(active));
                 Ty::I
             }
+            "generator" if matches!(inst.params.get("single_cycle"), Some(ParamValue::Bool(true))) => {
+                let (start, running, high) = (self.state_i(), self.state_i(), self.state_i());
+                let (period, elapsed) = (self.tmp_i(), self.tmp_i());
+                self.flag(inst, 0);
+                self.op(I::If(BlockType::Empty));
+                // A zero input period means one millisecond.
+                self.param_ms(inst, 3);
+                self.op(I::LocalTee(period));
+                self.op(I::LocalGet(period));
+                self.op(I::I32Eqz);
+                self.op(I::I32Or);
+                self.op(I::LocalSet(period));
+                self.op(I::GlobalGet(running));
+                self.op(I::If(BlockType::Empty));
+                self.op(I::GlobalGet(GLOBAL_NOW));
+                self.op(I::GlobalGet(start));
+                self.op(I::I32Sub);
+                self.op(I::LocalTee(elapsed));
+                self.op(I::LocalGet(period));
+                self.op(I::I32GeU);
+                self.op(I::If(BlockType::Empty));
+                // Keep the phase after a late scan.
+                self.op(I::GlobalGet(GLOBAL_NOW));
+                self.op(I::LocalGet(elapsed));
+                self.op(I::LocalGet(period));
+                self.op(I::I32RemU);
+                self.op(I::I32Sub);
+                self.op(I::GlobalSet(start));
+                self.op(I::GlobalGet(high));
+                self.op(I::I32Eqz);
+                self.op(I::GlobalSet(high));
+                self.op(I::Else);
+                self.c_i(0);
+                self.op(I::GlobalSet(high));
+                self.op(I::End);
+                self.op(I::Else);
+                self.op(I::GlobalGet(GLOBAL_NOW));
+                self.op(I::GlobalSet(start));
+                self.c_i(1);
+                self.op(I::GlobalSet(running));
+                self.c_i(1);
+                self.op(I::GlobalSet(high));
+                self.op(I::End);
+                self.op(I::Else);
+                self.c_i(0);
+                self.op(I::GlobalSet(running));
+                self.c_i(0);
+                self.op(I::GlobalSet(high));
+                self.op(I::End);
+                self.op(I::GlobalGet(high));
+                Ty::I
+            }
             "generator" => {
                 // Deadline form (`specs/generator-deadline`): one subtraction and one compare per
                 // scan; the division happens only when a scan skipped more than one phase.
@@ -823,7 +875,29 @@ impl<'a, 'p> Emitter<'a, 'p> {
                     self.op(I::If(BlockType::Empty));
                 }
                 let from = self.input(inst, 0);
-                self.var_write(&name, from);
+                if inst.block.write_on_change() {
+                    let ty = self.var_ty(&name);
+                    self.coerce(from, ty);
+                    let current = self.tmp(ty);
+                    let previous = self.global(ty, &ParamValue::Int(0));
+                    let initialized = self.state_i();
+                    self.op(I::LocalTee(current));
+                    self.op(I::GlobalGet(previous));
+                    self.op(if ty == Ty::F { I::F32Ne } else { I::I32Ne });
+                    self.op(I::GlobalGet(initialized));
+                    self.op(I::I32Eqz);
+                    self.op(I::I32Or);
+                    self.op(I::If(BlockType::Empty));
+                    self.c_i(1);
+                    self.op(I::GlobalSet(initialized));
+                    self.op(I::LocalGet(current));
+                    self.op(I::GlobalSet(previous));
+                    self.op(I::LocalGet(current));
+                    self.var_write(&name, ty);
+                    self.op(I::End);
+                } else {
+                    self.var_write(&name, from);
+                }
                 if enable {
                     self.op(I::End);
                 }

@@ -172,8 +172,7 @@ const = { in = "x" }
 [[block]]
 id = "bchg"
 type = "bit_change"
-bit = 1
-const = { in = 2 }
+const = { in = true }
 
 [[block]]
 id = "rt"

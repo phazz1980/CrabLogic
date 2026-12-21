@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "rea
 import { SettingsIcon } from "@/components/SettingsIcon";
 import * as api from "@crab/shared/api";
 import type { BlockInfo, I2cTree, ParamInfo, VariableInfo } from "@crab/shared/api";
-import { isSelectableVariableType, variableTypeChoices } from "@crab/shared/logic/tags";
+import { VariableTypeSelect } from "@/components/VariableTypeSelect";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { I2cDialog } from "@/components/I2cDialog";
@@ -567,18 +567,8 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
           {variable && (
             <label className="flex items-center justify-between gap-2 px-1 py-0.5 text-xs">
               <span>Тип переменной</span>
-              <select
-                aria-label="Тип переменной"
-                className={INPUT_CLASS}
-                value={variable.ty}
-                onChange={(e) => void setVarType(e.target.value)}
-              >
-                {variableTypeChoices(variable.ty).map((v) => (
-                  <option key={v} value={v} disabled={!isSelectableVariableType(v)}>
-                    {v}
-                  </option>
-                ))}
-              </select>
+              <VariableTypeSelect label="Тип переменной" value={variable.ty}
+                onChange={v => void setVarType(v)} className={INPUT_CLASS} />
             </label>
           )}
           {varBlock && (

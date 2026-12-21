@@ -32,6 +32,7 @@ export function TreeRow({
   ty,
   detail,
   detailWarn = false,
+  variable = false,
   missing,
   missingTitle,
   onDragStart,
@@ -46,6 +47,7 @@ export function TreeRow({
   detail: string;
   /** The detail is a problem (a tag with no pin): orange. */
   detailWarn?: boolean;
+  variable?: boolean;
   missing: boolean;
   missingTitle: string;
   onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
@@ -76,13 +78,14 @@ export function TreeRow({
       }}
       className="flex cursor-default items-center gap-2 rounded-[4px] px-2 py-0.5 text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
     >
+      {variable && missing && <span title={missingTitle} className="size-1.5 shrink-0 rounded-full bg-(--md-warning)" />}
       <span
-        className={cn("min-w-0 flex-1 truncate", missing ? "text-[var(--md-warning)]" : typeClass(ty))}
+        className={cn("min-w-0 flex-1 truncate", missing && !variable ? "text-[var(--md-warning)]" : typeClass(ty))}
         title={missing ? `${name}: ${missingTitle}` : name}
       >
         {name}
       </span>
-      <span className={cn("shrink-0 text-[11px]", detailWarn ? "text-[var(--md-warning)]" : "text-muted-foreground")}>
+      <span className={cn("shrink-0 text-[11px]", detailWarn ? "text-[var(--md-warning)]" : variable ? typeClass(ty) : "text-muted-foreground")}>
         {detail}
       </span>
       {action}

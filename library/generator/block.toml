@@ -3,7 +3,7 @@ type = "generator"
 name = "Генератор"
 symbol = "GEN"
 group = "Таймеры"
-description = "Мигает выходом: time_on включён, time_off выключен, пока разрешён входом en."
+description = "При en = true чередует включение и паузу или выдаёт периодический импульс на один цикл."
 memory = true
 
 [[input]]
@@ -20,6 +20,7 @@ fast = true
 [[param]]
 name = "time_on"
 type = "duration"
+when = "not single_cycle"
 default = "500ms"
 min = 1
 description = "Время включённого состояния"
@@ -27,6 +28,23 @@ description = "Время включённого состояния"
 [[param]]
 name = "time_off"
 type = "duration"
+when = "not single_cycle"
 default = "500ms"
 min = 1
 description = "Время выключенного состояния"
+
+[[param]]
+name = "single_cycle"
+label = "Импульс на один цикл"
+type = "bool"
+default = false
+static = true
+
+[[param]]
+name = "period"
+label = "Период импульсов"
+type = "duration"
+when = "single_cycle"
+default = "1s"
+min = 1
+description = "Интервал между началами импульсов"

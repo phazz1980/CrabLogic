@@ -134,7 +134,7 @@ struct BitChange {
 
 impl Behavior for BitChange {
     fn step(&mut self, ctx: &Ctx, out: &mut [f64]) {
-        let now = bit(ctx);
+        let now = ctx.flag(0);
         out[0] = b(self.init && now != self.prev);
         self.prev = now;
         self.init = true;

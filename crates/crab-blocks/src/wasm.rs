@@ -230,7 +230,7 @@ fn bit_write(e: &mut dyn WasmEmit) -> Result<Option<WTy>, String> {
 fn bit_change(e: &mut dyn WasmEmit) -> Result<Option<WTy>, String> {
     let (prev, init) = (e.state(WTy::I), e.state(WTy::I));
     let now = e.tmp(WTy::I);
-    read_bit(e)?;
+    e.flag(0);
     e.op(Instruction::LocalSet(now));
     e.op(Instruction::GlobalGet(init));
     e.op(Instruction::LocalGet(now));

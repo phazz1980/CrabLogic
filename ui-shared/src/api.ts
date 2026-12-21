@@ -397,6 +397,8 @@ export interface ViewBlock {
   label: string;
   group: string;
   shape: ViewShape;
+  retained?: boolean;
+  write_on_change?: boolean;
   sheet: number;
   x: number;
   y: number;

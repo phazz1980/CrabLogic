@@ -19,6 +19,7 @@ pub const VAR_PARAM: &str = "var";
 /// Parameter of a `var_set` block adding the bool input `en`: the value is written
 /// only while it is true ("разрешение записи"). Set per block, not per variable.
 pub const WRITE_ENABLE: &str = "write_enable";
+pub const WRITE_ON_CHANGE: &str = "write_on_change";
 
 /// Storage type of a variable. On the sheets it carries the signal of
 /// [`VarType::signal`]; the sketch stores it in the declared C++ type.
@@ -42,10 +43,6 @@ pub enum VarType {
     Long,
     #[serde(rename = "unsigned long")]
     UnsignedLong,
-    #[serde(rename = "long long")]
-    LongLong,
-    #[serde(rename = "unsigned long long")]
-    UnsignedLongLong,
     #[serde(rename = "int8_t")]
     Int8,
     #[serde(rename = "uint8_t")]
@@ -58,21 +55,15 @@ pub enum VarType {
     Int32,
     #[serde(rename = "uint32_t")]
     Uint32,
-    #[serde(rename = "int64_t")]
-    Int64,
-    #[serde(rename = "uint64_t")]
-    Uint64,
     #[serde(rename = "float")]
     Float,
-    #[serde(rename = "double")]
-    Double,
     /// Text.
     #[serde(rename = "String", alias = "string")]
     String,
 }
 
 impl VarType {
-    pub const ALL: [VarType; 22] = [
+    pub const ALL: [VarType; 17] = [
         VarType::Bool,
         VarType::Char,
         VarType::Byte,
@@ -82,18 +73,13 @@ impl VarType {
         VarType::UnsignedInt,
         VarType::Long,
         VarType::UnsignedLong,
-        VarType::LongLong,
-        VarType::UnsignedLongLong,
         VarType::Int8,
         VarType::Uint8,
         VarType::Int16,
         VarType::Uint16,
         VarType::Int32,
         VarType::Uint32,
-        VarType::Int64,
-        VarType::Uint64,
         VarType::Float,
-        VarType::Double,
         VarType::String,
     ];
 
@@ -109,18 +95,13 @@ impl VarType {
             VarType::UnsignedInt => "unsigned int",
             VarType::Long => "long",
             VarType::UnsignedLong => "unsigned long",
-            VarType::LongLong => "long long",
-            VarType::UnsignedLongLong => "unsigned long long",
             VarType::Int8 => "int8_t",
             VarType::Uint8 => "uint8_t",
             VarType::Int16 => "int16_t",
             VarType::Uint16 => "uint16_t",
             VarType::Int32 => "int32_t",
             VarType::Uint32 => "uint32_t",
-            VarType::Int64 => "int64_t",
-            VarType::Uint64 => "uint64_t",
             VarType::Float => "float",
-            VarType::Double => "double",
             VarType::String => "String",
         }
     }
@@ -137,7 +118,7 @@ impl VarType {
     pub fn signal(self) -> SignalType {
         match self {
             VarType::Bool => SignalType::Bool,
-            VarType::Float | VarType::Double => SignalType::Float,
+            VarType::Float => SignalType::Float,
             VarType::String => SignalType::String,
             _ => SignalType::Int,
         }
@@ -152,9 +133,6 @@ impl VarType {
             VarType::Word | VarType::Uint16 => (0, u16::MAX.into()),
             VarType::Int | VarType::Long | VarType::Int32 => (i32::MIN.into(), i32::MAX.into()),
             VarType::UnsignedInt | VarType::UnsignedLong | VarType::Uint32 => (0, u32::MAX.into()),
-            VarType::LongLong | VarType::Int64 | VarType::UnsignedLongLong | VarType::Uint64 => {
-                (i64::MIN, i64::MAX)
-            }
             _ => return None,
         })
     }
@@ -204,6 +182,15 @@ impl Logic {
 }
 
 impl Block {
+    /// Each writer remembers its own last permitted input, independently of the variable.
+    pub fn write_on_change(&self) -> bool {
+        self.kind == VAR_SET
+            && matches!(
+                self.params.get(WRITE_ON_CHANGE),
+                Some(ParamValue::Bool(true))
+            )
+    }
+
     /// Name of the variable a `var_get` / `var_set` block accesses.
     pub fn var_name(&self) -> Option<&str> {
         if self.kind != VAR_GET && self.kind != VAR_SET {
@@ -366,7 +353,7 @@ pub(crate) fn builtin_blocks() -> BTreeMap<String, LibraryBlock> {
                         of_block: String::new(),
                     }];
                     if !get {
-                        params.push(ParamDef {
+                        let enable = ParamDef {
                             name: WRITE_ENABLE.to_owned(),
                             kind: ParamKind::Bool,
                             default: Some(ParamValue::Bool(false)),
@@ -385,7 +372,15 @@ pub(crate) fn builtin_blocks() -> BTreeMap<String, LibraryBlock> {
                             static_only: false,
                             choices: Vec::new(),
                             of_block: String::new(),
-                        });
+                        };
+                        let on_change = ParamDef {
+                            name: WRITE_ON_CHANGE.to_owned(),
+                            label: Some("Записывать только при изменении".to_owned()),
+                            description: "Первая разрешённая запись выполняется сразу. Затем значение записывается, когда вход отличается от последнего записанного этим блоком.".to_owned(),
+                            static_only: true,
+                            ..enable.clone()
+                        };
+                        params.extend([enable, on_change]);
                     }
                     params
                 },

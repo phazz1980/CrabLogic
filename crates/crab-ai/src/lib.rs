@@ -232,7 +232,7 @@ pub fn tools() -> Vec<Tool> {
             description: "Создать или изменить переменную (тег). Переменную, которую никто не записывает, можно использовать как уставку.",
             input_schema: json!({"type": "object", "properties": {
                 "name": {"type": "string"},
-                "type": {"type": "string", "description": "тип переменной: bool, char, byte, short, word, int, unsigned int, long, unsigned long, long long, unsigned long long, int8_t…uint64_t, float, double, String"},
+                "type": {"type": "string", "description": "тип переменной: bool, char, byte, short, word, int, unsigned int, long, unsigned long, int8_t…uint32_t, float, String"},
                 "init": {"description": "начальное значение"},
                 "description": {"type": "string"},
                 "retain": {"type": "boolean", "description": "сохранять во флеш (EEPROM): восстанавливается после перезагрузки"},
@@ -731,7 +731,7 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
             let name = s("name")?;
             let ty: VarType = serde_json::from_value(args.get("type").cloned().unwrap_or_default())
                 .map_err(|_| {
-                    "type: тип переменной (bool, byte, int, long, float, double, String…)"
+                    "type: тип переменной (bool, int8_t…uint32_t, float, String…)"
                         .to_owned()
                 })?;
             let init = match args.get("init") {

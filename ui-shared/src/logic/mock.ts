@@ -675,9 +675,10 @@ export function blockSize(
   shape: ViewShape,
 ): { w: number; h: number } {
   if (shape !== "box") {
-    const w = Math.ceil((textWidth(label, 11) + 18) / GRID) * GRID;
-    const h = shape === "set" && inputs.length > 1 ? TAG_H * 2 : TAG_H;
-    return { w, h };
+    const en = shape === "set" && inputs.length > 1;
+    const icons = shape === "set" ? 28 : 16;
+    const w = Math.ceil((textWidth(label, 12) + (en ? 32 : 12) + icons) / GRID) * GRID;
+    return { w: Math.max(w, 50), h: en ? TAG_H * 2 : TAG_H };
   }
   const rows = Math.max(inputs.length, outputs.length, 1);
   const portsW =

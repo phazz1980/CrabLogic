@@ -3,23 +3,13 @@ type = "bit_change"
 name = "Детектор изменения бита"
 symbol = "d bit"
 group = "Базовые элементы"
-description = "Выдаёт true на один цикл, когда выбранный бит целого числа изменился."
+description = "Выдаёт true на один цикл, при изменении логического входа в любую сторону."
 memory = true
 
 [[input]]
 name = "in"
-type = "int"
+type = "bool"
 
 [[output]]
 name = "out"
 type = "bool"
-
-[[param]]
-name = "bit"
-label = "бит"
-type = "int"
-default = 0
-description = "Номер бита, 0 — младший"
-min = 0
-max = 31
-

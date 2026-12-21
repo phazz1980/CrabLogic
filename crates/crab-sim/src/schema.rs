@@ -72,6 +72,8 @@ struct Node {
     wasm: Option<(PathBuf, Option<SystemTime>)>,
     /// Variable a `var_get` / `var_set` block accesses.
     var: Option<String>,
+    write_on_change: bool,
+    last_written: Option<ParamValue>,
     /// Array an array block works on.
     array: Option<ArrayRun>,
     /// Structure a `struct_pack` / `struct_unpack` block works on.
@@ -479,6 +481,8 @@ impl Simulation {
                 module,
                 wasm,
                 var: block.var_name().map(str::to_owned),
+                write_on_change: block.write_on_change(),
+                last_written: None,
                 array: split_kind(&def.info.kind).map(|(op, ty)| ArrayRun {
                     name: text_param_of(block, ARRAY_PARAM),
                     dest: Some(text_param_of(block, DEST_PARAM)).filter(|d| !d.is_empty()),
@@ -822,9 +826,25 @@ impl Simulation {
                     && node.inputs.get(1).is_none_or(|en| *en != 0.0)
                 {
                     if text {
-                        self.var_texts.insert(var.clone(), node.texts_in[0].clone());
+                        let value = &node.texts_in[0];
+                        if !node.write_on_change
+                            || !matches!(&node.last_written, Some(ParamValue::Text(old)) if old == value)
+                        {
+                            self.var_texts.insert(var.clone(), value.clone());
+                            if node.write_on_change {
+                                node.last_written = Some(ParamValue::Text(value.clone()));
+                            }
+                        }
                     } else {
-                        self.vars.insert(var.clone(), node.inputs[0]);
+                        let value = node.inputs[0];
+                        if !node.write_on_change
+                            || node.last_written != Some(ParamValue::Float(value))
+                        {
+                            self.vars.insert(var.clone(), value);
+                            if node.write_on_change {
+                                node.last_written = Some(ParamValue::Float(value));
+                            }
+                        }
                     }
                 }
             } else if let Some(run) = &mut node.array {

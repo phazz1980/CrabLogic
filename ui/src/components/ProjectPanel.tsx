@@ -523,6 +523,7 @@ export function ProjectPanel({
     <TreeRow
       key={v.name}
       name={v.name}
+      variable
       ty={variablePortTy(v.ty)}
       detail={v.ty}
       missing={!v.used}
@@ -893,6 +894,7 @@ export function ProjectPanel({
                   <TreeRow
                     key={v.name}
                     name={v.name}
+                    variable
                     ty={variablePortTy(v.ty)}
                     detail={v.ty}
                     missing={!v.used}

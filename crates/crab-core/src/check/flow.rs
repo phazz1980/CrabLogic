@@ -18,10 +18,7 @@ pub(super) fn check_float_accumulators(
         }
     }
     for var in &logic.vars {
-        if !matches!(
-            var.ty,
-            crate::vars::VarType::Float | crate::vars::VarType::Double
-        ) {
+        if var.ty != crate::vars::VarType::Float {
             continue;
         }
         let of_var = |kind: &str| -> Vec<usize> {

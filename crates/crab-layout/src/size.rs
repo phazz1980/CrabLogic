@@ -67,12 +67,15 @@ pub fn widget_tag(block: &Block, def: Option<&BlockDef>) -> bool {
 pub fn block_size(block: &Block, def: Option<&BlockDef>) -> (i32, i32) {
     let text = block_title(block, def);
     match block.kind.as_str() {
-        VAR_GET => (tag_width(&text), TAG_H),
-        _ if widget_tag(block, def) => (tag_width(&text), TAG_H),
-        VAR_SET => {
+        VAR_GET | VAR_SET => {
+            // Leave room for the inline icons. Only the extra en pin needs another row.
             let en = def.is_some_and(|d| d.inputs.len() > 1);
-            (tag_width(&text), if en { TAG_H * 2 } else { TAG_H })
+            let icons = if block.kind == VAR_SET { 28.0 } else { 16.0 };
+            let padding = if en { 32.0 } else { 12.0 };
+            let width = up_to_grid(text_w(&text, 12.0) + padding + icons);
+            (width.max(50), if en { TAG_H * 2 } else { TAG_H })
         }
+        _ if widget_tag(block, def) => (tag_width(&text), TAG_H),
         _ => {
             let (ins, outs): (Vec<&PortDef>, Vec<&PortDef>) = def.map_or_else(
                 || (Vec::new(), Vec::new()),

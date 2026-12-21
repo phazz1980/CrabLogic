@@ -3,8 +3,9 @@ import * as api from "@crab/shared/api";
 import type { VariableInfo } from "@crab/shared/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { VariableTypeSelect } from "./VariableTypeSelect";
 import { cn } from "@/lib/utils";
-import { DEFAULT_VARIABLE_TYPE, isSelectableVariableType, isVariableName, VARIABLE_TYPES, variableTypeChoices } from "@crab/shared/logic/tags";
+import { DEFAULT_VARIABLE_TYPE, isVariableName, VARIABLE_TYPES } from "@crab/shared/logic/tags";
 
 function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
@@ -15,7 +16,7 @@ const FIELD_CLASS =
   "h-9 w-full border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** Integer types of `set_variable`; the rest of the numeric types take any number. */
-const INTEGER_TYPES = new Set(VARIABLE_TYPES.filter((t) => t !== "float" && t !== "double" && t !== "bool" && t !== "String"));
+const INTEGER_TYPES = new Set(VARIABLE_TYPES.filter((t) => t !== "float" && t !== "bool" && t !== "String"));
 
 /**
  * Reads the initial value as the type takes it: empty is no value (null), a bool is true or
@@ -125,18 +126,7 @@ export function VariableDialog({ variable, onClose, onSaved }: VariableDialogPro
 
             <label className="flex flex-col gap-1 text-sm">
               <span className="text-muted-foreground">Тип</span>
-              <select
-                aria-label="Тип"
-                value={ty}
-                onChange={(e) => setTy(e.target.value)}
-                className={FIELD_CLASS}
-              >
-                {variableTypeChoices(variable?.ty).map((t) => (
-                  <option key={t} value={t} disabled={!isSelectableVariableType(t)}>
-                    {t}
-                  </option>
-                ))}
-              </select>
+              <VariableTypeSelect label="Тип" value={ty} onChange={setTy} className={FIELD_CLASS} />
             </label>
 
             <label className="flex flex-col gap-1 text-sm">

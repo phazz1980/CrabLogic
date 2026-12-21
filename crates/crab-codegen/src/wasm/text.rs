@@ -546,9 +546,34 @@ impl Emitter<'_, '_> {
                     self.flag(inst, 1);
                     self.op(I::If(BlockType::Empty));
                 }
+                if inst.block.write_on_change() {
+                    let previous = self.text_buffer(&ParamValue::Text(String::new()));
+                    let initialized = self.state_i();
+                    self.text_call(
+                        5,
+                        [
+                            A::C(0),
+                            A::C(0),
+                            from.ptr(),
+                            from.len(),
+                            previous.ptr(),
+                            A::G(previous.len),
+                        ],
+                    );
+                    self.op(I::GlobalGet(initialized));
+                    self.op(I::I32And);
+                    self.op(I::I32Eqz);
+                    self.op(I::If(BlockType::Empty));
+                    self.copy_str(previous, from);
+                    self.c_i(1);
+                    self.op(I::GlobalSet(initialized));
+                }
                 self.copy_str(var, from);
                 if let Some(n) = tag {
                     self.publish_text(n, var);
+                }
+                if inst.block.write_on_change() {
+                    self.op(I::End);
                 }
                 if enable {
                     self.op(I::End);

@@ -62,6 +62,84 @@ fn stateless_blocks_match_the_simulation() {
 }
 
 #[test]
+fn generator_single_cycle_and_bool_change_in_simulation_and_wasm() {
+    let lib = library();
+    let project = Project::from_sources(
+        "pulse",
+        "[project]\nname = \"pulse\"\n[board]\nfqbn = \"esp32:esp32:esp32\"\n",
+        r#"
+[[block]]
+id = "gen"
+type = "generator"
+single_cycle = true
+period = "30ms"
+[[block]]
+id = "enable"
+type = "not"
+const = { in = false }
+[[link]]
+from = "enable.out"
+to = "gen.en"
+[[block]]
+id = "chg"
+type = "bit_change"
+[[link]]
+from = "gen.out"
+to = "chg.in"
+"#,
+        "",
+    )
+    .unwrap();
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    assert_eq!(
+        built
+            .tune_params
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["period"]
+    );
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    let mut sim = Simulation::new(&project.logic, &lib).unwrap();
+    for (dt, pulse, changed) in [
+        (10, 1, 0),
+        (10, 0, 1),
+        (10, 0, 0),
+        (10, 1, 1),
+        (10, 0, 1),
+        (80, 1, 1),
+        (30, 0, 1),
+        (30, 1, 1),
+    ] {
+        sim.step(dt).unwrap();
+        module.step(dt).unwrap();
+        for (id, expected) in [("gen", pulse), ("chg", changed)] {
+            let slot = built
+                .watched
+                .iter()
+                .position(|s| *s == format!("{id}.out"))
+                .unwrap();
+            assert_eq!(module.outputs()[slot], Word::int(expected), "{id}");
+            assert_eq!(sim.output(id, "out"), Some(f64::from(expected)), "{id}");
+        }
+    }
+    let slot = |label| built.watched.iter().position(|s| s == label).unwrap();
+    assert!(module.force(slot("enable.out"), Word::int(0)));
+    module.step(10).unwrap();
+    assert_eq!(module.outputs()[slot("gen.out")], Word::int(0));
+    assert!(module.unforce(slot("enable.out")));
+    module.set_params(&temporary_words(0, Some(Word::int(50))));
+    for expected in [1, 0, 0, 0, 0, 1] {
+        module.step(10).unwrap();
+        assert_eq!(module.outputs()[slot("gen.out")], Word::int(expected));
+    }
+}
+
+#[test]
 fn timers_and_memory_blocks_match_the_simulation() {
     compare("crates/crab-sim/tests/fixtures/wasm_timers", 10, 120, 50);
 }
@@ -1193,6 +1271,67 @@ fn retain_key(name: &str, ty: &str) -> i32 {
         hash = (hash ^ u32::from(b)).wrapping_mul(0x0100_0193);
     }
     hash as i32
+}
+
+#[test]
+fn variable_writer_remembers_its_input_across_other_writes() {
+    let lib = library();
+    for (kind, value, original, other) in [
+        ("bool", "false", Word::int(0), Word::int(1)),
+        ("int", "42", Word::int(42), Word::int(7)),
+        ("float", "1.5", Word::float(1.5), Word::float(7.0)),
+        ("string", "\"abc\"", Word::int(0), Word::int(0)),
+    ] {
+        let logic = format!(
+            r#"
+[[var]]
+name = "x"
+type = "{kind}"
+[[block]]
+id = "writer"
+type = "var_set"
+var = "x"
+write_on_change = true
+write_enable = true
+const = {{ in = {value} }}
+[[block]]
+id = "reader"
+type = "var_get"
+var = "x"
+"#
+        );
+        let project = Project::from_sources("write", "[project]\nname = \"write\"\n[board]\nfqbn = \"esp32:esp32:esp32\"\n", &logic, "[[sheet]]\nnumber = 2\nname = \"read\"\n[block.reader]\nx = 40.0\ny = 40.0\nsheet = 2\n").unwrap();
+        let built = Program::build(&project, &lib)
+            .unwrap()
+            .wasm_module_with(1, true)
+            .unwrap();
+        let manifest = Manifest::parse(&built.manifest).unwrap();
+        let mut m = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+        let mut sim = Simulation::new(&project.logic, &lib).unwrap();
+        m.step(10).unwrap();
+        sim.step(10).unwrap();
+        if kind == "string" {
+            let (&id, first) = m.text_tags().iter().next().unwrap();
+            assert_eq!(first, b"abc");
+            assert_eq!(sim.var_text("x"), Some("abc"));
+            m.set_text_tag(id, b"other".to_vec());
+            sim.set_var_text("x", "other");
+            m.step(10).unwrap();
+            sim.step(10).unwrap();
+            assert_eq!(m.text_tags()[&id], b"other");
+            assert_eq!(sim.var_text("x"), Some("other"));
+        } else {
+            let id = (0..16).find(|&id| m.tag(id).is_some()).unwrap();
+            assert_eq!(m.tag(id), Some(original), "{kind}");
+            m.set_tag(id, other);
+            let external = if kind == "bool" { 1.0 } else { 7.0 };
+            sim.set_var("x", external);
+            m.step(10).unwrap();
+            sim.step(10).unwrap();
+            assert_eq!(m.tag(id), Some(other), "{kind}");
+            assert_eq!(sim.var("x"), Some(external), "{kind}");
+        }
+    }
 }
 
 #[test]

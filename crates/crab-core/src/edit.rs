@@ -1017,6 +1017,7 @@ impl Project {
             b.kind = want.to_owned();
             if !write {
                 b.params.remove(WRITE_ENABLE);
+                b.params.remove(crate::vars::WRITE_ON_CHANGE);
             }
         }
         Ok(())

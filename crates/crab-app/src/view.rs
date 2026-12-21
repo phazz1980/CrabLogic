@@ -79,6 +79,8 @@ pub struct ViewBlock {
     pub group: String,
     /// `box`, `get` (reads a variable) or `set` (writes a variable).
     pub shape: &'static str,
+    pub retained: bool,
+    pub write_on_change: bool,
     pub sheet: u32,
     pub x: f32,
     pub y: f32,
@@ -687,6 +689,8 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
         label: crab_layout::block_title(block, def),
         group: def.map_or_else(String::new, |d| d.info.group.clone()),
         shape,
+        retained: block.var_name().and_then(|name| p.logic.var(name)).is_some_and(|var| var.retain),
+        write_on_change: block.write_on_change(),
         sheet: pos.sheet,
         x: pos.x as f32,
         y: pos.y as f32,

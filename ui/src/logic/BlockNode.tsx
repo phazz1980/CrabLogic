@@ -186,16 +186,43 @@ function BoxBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
 /** Get/set block: a rounded tag with the variable name, ports on its side. */
 function TagBody({ block, selected }: { block: ViewBlock; selected: boolean }) {
   const isSet = block.shape === "set";
+  const variable = block.kind === "var_get" || block.kind === "var_set";
+  const port = block.inputs[0] ?? block.outputs[0];
   return (
     <div
       className={cn(
         "absolute inset-0 flex items-center justify-center rounded-[4px] border px-1 text-xs font-medium whitespace-nowrap",
         "bg-(--md-secondary-container) text-(--md-on-secondary-container)",
+        variable && "gap-1",
+        isSet && block.inputs.length > 1 && "pl-5",
         selected ? "border-(--md-primary) outline-2 outline-(--md-primary)" : "border-(--md-outline)",
       )}
-      style={{ height: block.h }}
+      style={{
+        height: block.h,
+        borderColor: variable && port ? signalColor(port.ty) : undefined,
+        borderWidth: variable ? 2 : undefined,
+      }}
     >
-      <span className="truncate" title={block.label}>
+      {variable && (block.retained || block.write_on_change) && (
+        <span className="flex shrink-0 items-center gap-0.5 leading-none [&_svg]:block">
+          {block.retained && (
+            <span role="img" aria-label="Сохранение во flash" title="Значение хранится во flash и восстанавливается после перезапуска">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4 3h12l5 5v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" />
+                <path d="M7 3v6h9V3M7 21v-8h10v8M13 5v2" />
+              </svg>
+            </span>
+          )}
+          {block.write_on_change && (
+            <span role="img" aria-label="Запись только при изменении" title="Запись только при изменении входа">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 3 21 21H3Z" />
+              </svg>
+            </span>
+          )}
+        </span>
+      )}
+      <span className="min-w-0 truncate leading-4" title={block.label}>
         {block.label}
       </span>
       {isSet &&

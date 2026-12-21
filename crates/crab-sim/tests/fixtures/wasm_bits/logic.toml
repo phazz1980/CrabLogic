@@ -74,7 +74,6 @@ bit = 5
 [[block]]
 id = "chg"
 type = "bit_change"
-bit = 4
 
 [[block]]
 id = "split"
@@ -152,7 +151,7 @@ to = "wr.in"
 from = "rd.out"
 to = "wr.value"
 [[link]]
-from = "di.out"
+from = "rd.out"
 to = "chg.in"
 [[link]]
 from = "di.out"
