@@ -31,6 +31,8 @@ pub struct Live {
     pub forced: Vec<Option<Value>>,
     /// History of each entry for charts: (seconds since start, value).
     pub history: Vec<Vec<(f64, f64)>>,
+    /// Per-output cursor, including samples evicted from history.
+    pub history_total: Vec<u64>,
     /// Ordinary serial output of the sketch, newest last; the oldest lines are dropped.
     pub console: Vec<String>,
     /// Console lines received since the start, dropped ones included.
@@ -234,6 +236,7 @@ impl MasterSession {
             texts: vec![None; table.texts.len()],
             forced: vec![None; n],
             history: vec![Vec::new(); n],
+            history_total: vec![0; n],
             status: "Подключение...".into(),
             tune_open: true,
             ..Default::default()
@@ -811,7 +814,7 @@ fn handle_line(
             if scope_active {
                 continue;
             }
-            push_point(h, t, y);
+            push_point(&mut l, *i, t, y);
         }
         l.frames += 1;
         return true;
@@ -880,7 +883,9 @@ fn handle_line(
 }
 
 /// A point of a chart; the oldest ones go when there are too many.
-fn push_point(h: &mut Vec<(f64, f64)>, t: f64, y: f64) {
+fn push_point(live: &mut Live, index: usize, t: f64, y: f64) {
+    let h = &mut live.history[index];
+    live.history_total[index] += 1;
     h.push((t, y));
     let excess = h.len().saturating_sub(HISTORY);
     h.drain(..excess);
@@ -1062,9 +1067,9 @@ fn apply_events(
         let t = (board_now - age).max(last.map_or(0.0, |p| p.0));
         let y = f64::from(u8::from(val != 0));
         if let Some((_, prev)) = last.filter(|p| p.1 != y) {
-            push_point(h, t, prev);
+            push_point(l, *i, t, prev);
         }
-        push_point(h, t, y);
+        push_point(l, *i, t, y);
         l.values[*i] = Some(Value::Bool(val != 0));
         changed = true;
     }
@@ -1079,7 +1084,7 @@ fn apply_events(
             if h.len() >= 2 && h[h.len() - 2].1 == y {
                 h.last_mut().expect("not empty").0 = board_now;
             } else {
-                push_point(h, board_now, y);
+                push_point(l, *i, board_now, y);
             }
             changed = true;
         }
@@ -1137,7 +1142,7 @@ fn apply_scope(
         let age = f64::from(now.wrapping_sub(ms)) / 1000.0;
         let h = &mut l.history[*i];
         let t = (board_now - age).max(h.last().map_or(0.0, |p| p.0));
-        push_point(h, t, y);
+        push_point(l, *i, t, y);
         l.values[*i] = Some(v);
         changed = true;
     }
@@ -1556,6 +1561,7 @@ mod tests {
             values: vec![None; 2],
             forced: vec![None; 2],
             history: vec![Vec::new(); 2],
+            history_total: vec![0; 2],
             ..Default::default()
         }));
         let mut asked = vec![0];
@@ -1857,6 +1863,7 @@ mod tests {
             values: vec![None; 2],
             forced: vec![None; 2],
             history: vec![Vec::new(); 2],
+            history_total: vec![0; 2],
             ..Default::default()
         }))
     }

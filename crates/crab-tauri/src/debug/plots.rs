@@ -6,11 +6,14 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 pub struct Trace {
     name: String,
     digital: bool,
+    cursor: u64,
+    reset: bool,
     points: Vec<(f64, f64)>,
 }
 
 #[derive(Serialize)]
 pub struct Frame {
+    session: u32,
     now: f64,
     online: bool,
     traces: Vec<Trace>,
@@ -63,7 +66,11 @@ pub fn pin_plot(app: AppHandle, pinned: bool) -> Result<(), String> {
 #[tauri::command]
 pub fn remove_plot(app: AppHandle, port: String) -> Result<(), String> {
     with_running(&app, |run| {
-        if let Some(output) = run.outputs.iter().find(|o| o.key == port && o.text.is_none()) {
+        if let Some(output) = run
+            .outputs
+            .iter()
+            .find(|o| o.key == port && o.text.is_none())
+        {
             if output.ty != SignalType::Bool {
                 run.session.send(crab_debug::Command::Scope {
                     index: output.index,
@@ -80,7 +87,12 @@ pub fn remove_plot(app: AppHandle, port: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn plot_frame(app: AppHandle, seconds: u32) -> Result<Frame, String> {
+pub fn plot_frame(
+    app: AppHandle,
+    seconds: u32,
+    session: Option<u32>,
+    cursors: Option<std::collections::HashMap<String, u64>>,
+) -> Result<Frame, String> {
     with_running(&app, |run| {
         let ports = run.plots.lock().unwrap_or_else(|e| e.into_inner());
         let selected: Vec<_> = ports
@@ -88,7 +100,7 @@ pub fn plot_frame(app: AppHandle, seconds: u32) -> Result<Frame, String> {
             .filter_map(|p| run.outputs.iter().find(|o| o.key == *p))
             .collect();
         drop(ports);
-        let mut frame = run.session.read_live(|live| {
+        Ok(run.session.read_live(|live| {
             let now = live
                 .clock
                 .map_or(0.0, |clock| clock.elapsed().as_secs_f64());
@@ -97,73 +109,52 @@ pub fn plot_frame(app: AppHandle, seconds: u32) -> Result<Frame, String> {
                 .iter()
                 .map(|o| {
                     let h = &live.history[o.index];
-                    let first = h.partition_point(|(t, _)| *t < start).saturating_sub(1);
+                    let cursor = live.history_total[o.index];
+                    let previous = cursors
+                        .as_ref()
+                        .filter(|_| session == Some(run.tune_id))
+                        .and_then(|map| map.get(&o.key).copied());
+                    let (first, reset) = history_start(h, cursor, previous, start);
                     Trace {
                         name: o.key.clone(),
                         digital: o.ty == SignalType::Bool,
-                        points: h[first..].to_vec(),
+                        cursor,
+                        reset,
+                        points: h[first..]
+                            .iter()
+                            .copied()
+                            .filter(|p| p.1.is_finite())
+                            .collect(),
                     }
                 })
                 .collect();
             Frame {
+                session: run.tune_id,
                 now,
                 traces,
                 online: live.connected && live.schema_matches == Some(true),
             }
-        });
-        for trace in &mut frame.traces {
-            trace.points.retain(|(_, y)| y.is_finite());
-            compact(
-                &mut trace.points,
-                trace.digital,
-                frame.now,
-                seconds.clamp(1, 120),
-            );
-        }
-        Ok(frame)
+        }))
     })
 }
 
-// Keep both edges of each pixel column and the extrema in chronological order.
-fn compact(points: &mut Vec<(f64, f64)>, digital: bool, now: f64, seconds: u32) {
-    if digital {
-        points.dedup_by(|a, b| a.1 == b.1);
-        return;
+// Sequence numbers distinguish edges with identical board timestamps.
+fn history_start(h: &[(f64, f64)], total: u64, previous: Option<u64>, start: f64) -> (usize, bool) {
+    if let Some(count) = previous
+        .and_then(|p| total.checked_sub(p))
+        .filter(|&count| count <= h.len() as u64)
+    {
+        return (h.len() - count as usize, false);
     }
-    if points.len() <= 4000 {
-        return;
-    }
-    let column = |t: f64| ((t - now) * 1000.0 / f64::from(seconds)).floor() as i64;
-    let mut out = Vec::with_capacity(4004);
-    for group in points.chunk_by(|a, b| column(a.0) == column(b.0)) {
-        let mut low = 0;
-        let mut high = 0;
-        for (i, &(_, y)) in group.iter().enumerate() {
-            if y < group[low].1 {
-                low = i;
-            }
-            if y > group[high].1 {
-                high = i;
-            }
-        }
-        let indices = [0, low.min(high), low.max(high), group.len() - 1];
-        for (i, &index) in indices.iter().enumerate() {
-            if i == 0 || index != indices[i - 1] {
-                out.push(group[index]);
-            }
-        }
-    }
-    *points = out;
+    (h.partition_point(|p| p.0 < start).saturating_sub(1), true)
 }
 
 #[test]
-fn compact_keeps_peaks_and_edges() {
-    let mut points = vec![(0., 0.); 5000];
-    points[50].1 = 9.;
-    points[100].1 = -5.;
-    compact(&mut points, false, 1., 1);
-    assert_eq!(points, [(0., 0.), (0., 9.), (0., -5.), (0., 0.)]);
-    let mut edges = vec![(0., 0.), (1., 0.), (2., 1.), (3., 0.)];
-    compact(&mut edges, true, 3., 3);
-    assert_eq!(edges, [(0., 0.), (2., 1.), (3., 0.)]);
+fn history_cursor_handles_equal_times_and_eviction() {
+    let h = [(1., 0.), (2., 0.), (2., 1.), (3., 1.)];
+    assert_eq!(history_start(&h, 11, Some(9), 1.), (2, false));
+    assert_eq!(history_start(&h, 11, Some(11), 1.), (4, false));
+    assert_eq!(history_start(&h, 11, Some(6), 3.), (2, true));
+    assert_eq!(history_start(&h, 11, Some(12), 1.), (0, true));
+    assert_eq!(history_start(&h, 11, None, 2.), (0, true));
 }

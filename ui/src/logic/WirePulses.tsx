@@ -1,86 +1,164 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useReactFlow } from "@xyflow/react";
 import { onSimFrame, simFrame } from "./simStore";
 import { pulseDue, wirePulseTiming } from "./wirePulse";
+import { liveRenderer, rgb } from "./liveRenderer";
 
-interface Pulse {
-  id: number;
-  delay: number;
-  duration: number;
+type Wire = { source: string; path: string; color: string; offset?: number; speed?: number };
+type Route = Wire & {
+  previous: import("@crab/shared/api").SimPort | undefined;
+  last: number;
+  geometry?: ReturnType<typeof samplePath>;
+  pulses: number[];
+};
+const Routes = createContext(new Set<Route>());
+
+export function PulseProvider({ children }: { children: ReactNode }) {
+  const [routes] = useState(() => new Set<Route>());
+  return <Routes.Provider value={routes}>{children}</Routes.Provider>;
 }
 
-function PulseSprite({ pulse: { delay, duration }, path, color }: { pulse: Pulse; path: string; color: string }) {
-  const show = useRef<SVGSetElement>(null);
-  const move = useRef<SVGAnimateMotionElement>(null);
-  useLayoutEffect(() => {
-    // SMIL's numeric begin is relative to the SVG clock, not to this element's insertion.
-    show.current?.beginElementAt(delay / 1000);
-    move.current?.beginElementAt(delay / 1000);
-  }, [delay]);
-  return (
-    <g visibility="hidden">
-      <set ref={show} attributeName="visibility" to="visible" begin="indefinite" dur={`${duration}ms`} />
-      <animateMotion ref={move} begin="indefinite" dur={`${duration}ms`} path={path} calcMode="paced" />
-      <circle r={5} fill={color} opacity={0.34} />
-      <circle r={2.4} fill={color} />
-      <circle r={1.25} fill="white" />
-    </g>
-  );
-}
-
-/** A separate SVG overlay; the sampled state never changes the base wire's appearance. */
-export function WirePulses({ source, path, color, offset, speed }: {
-  source: string;
-  path: string;
-  color: string;
-  offset?: number;
-  speed?: number;
-}) {
-  const [pulses, setPulses] = useState<Pulse[]>([]);
-  const measure = useRef<SVGPathElement>(null);
-  const seq = useRef(0);
+export const WirePulses = memo(function WirePulses({ source, path, color, offset, speed }: Wire) {
+  const routes = useContext(Routes);
   useEffect(() => {
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let previous = simFrame()?.ports[source];
-    let lastPulse = -Infinity;
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-    const clear = () => {
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
-      lastPulse = -Infinity;
-      setPulses((old) => old.length ? [] : old);
+    const route: Route = {
+      source,
+      path,
+      color,
+      offset,
+      speed,
+      previous: simFrame()?.ports[source],
+      last: -Infinity,
+      pulses: [],
     };
-    const unsubscribe = onSimFrame(() => {
-      const value = simFrame()?.ports[source];
+    routes.add(route);
+    return () => {
+      routes.delete(route);
+    };
+  }, [routes, source, path, color, offset, speed]);
+  return null;
+});
+
+// Sample once, outside the document, then interpolate without layout reads.
+function samplePath(wire: Wire) {
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", wire.path);
+  const length = path.getTotalLength();
+  const segments = Math.min(8192, Math.max(1, Math.ceil(length / 4)));
+  const xy = new Float32Array((segments + 1) * 2);
+  for (let i = 0; i <= segments; i++) {
+    const p = path.getPointAtLength((length * i) / segments);
+    xy[2 * i] = p.x;
+    xy[2 * i + 1] = p.y;
+  }
+  return { xy, segments, ...wirePulseTiming(length, wire.offset, wire.speed) };
+}
+
+export function FlowPulses() {
+  const store = useReactFlow();
+  return <PulseLayer viewport={store.getViewport} />;
+}
+
+export function PulseLayer({ viewport }: { viewport?: () => { x: number; y: number; zoom: number } }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const routes = useContext(Routes);
+  useEffect(() => {
+    const canvas = ref.current!;
+    const surface = liveRenderer(canvas, true);
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const palette = new Map<string, number[]>();
+    const theme = new MutationObserver(() => palette.clear());
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+    const colorOf = (color: string) => {
+      let value = palette.get(color);
+      if (!value) {
+        const name = color.match(/^var\((--[^)]+)\)$/)?.[1];
+        value = rgb(name ? getComputedStyle(canvas).getPropertyValue(name).trim() : color);
+        palette.set(color, value);
+      }
+      return value;
+    };
+    let data = new Float32Array(1024);
+    let timer: number | undefined;
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+    };
+    const clear = () => {
+      stop();
+      for (const route of routes) {
+        route.pulses.length = 0;
+        route.last = -Infinity;
+      }
+      surface.begin(canvas.clientWidth, canvas.clientHeight);
+    };
+    const draw = () => {
       const now = performance.now();
-      if (!value || motion.matches) {
-        if (previous) clear();
-      } else if (pulseDue(previous, value, now - lastPulse)) {
-        const len = measure.current?.getTotalLength() ?? 0;
-        if (len > 0) {
-          lastPulse = now;
-          const pulse = { id: ++seq.current, ...wirePulseTiming(len, offset, speed) };
-          setPulses((old) => [...old, pulse]);
-          const timer = setTimeout(() => {
-            timers.delete(timer);
-            setPulses((old) => old.filter(({ id }) => id !== pulse.id));
-          }, pulse.delay + pulse.duration + 50);
-          timers.add(timer);
+      const { x, y, zoom: z } = viewport?.() ?? { x: 0, y: 0, zoom: 1 };
+      const w = canvas.clientWidth,
+        h = canvas.clientHeight;
+      let active = false,
+        k = 0;
+      for (const route of routes) {
+        if (!route.geometry || !route.pulses.length) continue;
+        const { duration, xy, segments } = route.geometry;
+        while (route.pulses.length && now >= route.pulses[0] + duration) route.pulses.shift();
+        if (!route.pulses.length) continue;
+        active = true;
+        for (const begin of route.pulses) {
+          if (begin > now) break;
+          const p = ((now - begin) / duration) * segments;
+          const i = Math.min(segments - 1, Math.floor(p));
+          const f = p - i;
+          const a = x + z * (xy[2 * i] * (1 - f) + xy[2 * i + 2] * f);
+          const b = y + z * (xy[2 * i + 1] * (1 - f) + xy[2 * i + 3] * f);
+          if (a < -10 || b < -10 || a > w + 10 || b > h + 10) continue;
+          if (k + 5 > data.length) {
+            const larger = new Float32Array(data.length * 2);
+            larger.set(data);
+            data = larger;
+          }
+          data[k++] = a;
+          data[k++] = b;
+          data.set(colorOf(route.color), k);
+          k += 3;
         }
       }
-      previous = value;
+      surface.begin(w, h);
+      if (k) surface.points(data, k / 5, 7.5 * z);
+      if (!active) stop();
+    };
+    const unsubscribe = onSimFrame(() => {
+      const frame = simFrame();
+      if (!frame) {
+        clear();
+        return;
+      }
+      const now = performance.now();
+      for (const route of routes) {
+        const value = frame.ports[route.source];
+        if (!value) {
+          route.pulses.length = 0;
+          route.last = -Infinity;
+        } else if (!document.hidden && !motion.matches && pulseDue(route.previous, value, now - route.last)) {
+          route.geometry ??= samplePath(route);
+          route.pulses.push(now + route.geometry.delay);
+          route.last = now;
+          timer ??= window.setInterval(draw, 40);
+        }
+        route.previous = value;
+      }
     });
+    document.addEventListener("visibilitychange", clear);
     motion.addEventListener("change", clear);
     return () => {
+      stop();
       unsubscribe();
+      document.removeEventListener("visibilitychange", clear);
       motion.removeEventListener("change", clear);
-      clear();
+      theme.disconnect();
+      surface.dispose();
     };
-  }, [source, path, offset, speed]);
-
-  return (
-    <g aria-hidden="true" pointerEvents="none" className="crab-wire-pulses">
-      <path ref={measure} d={path} fill="none" stroke="none" />
-      {pulses.map((pulse) => <PulseSprite key={pulse.id} pulse={pulse} path={path} color={color} />)}
-    </g>
-  );
+  }, [routes, viewport]);
+  return <canvas ref={ref} aria-hidden className="pointer-events-none absolute inset-0 z-[3] size-full" />;
 }

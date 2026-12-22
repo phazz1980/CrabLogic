@@ -56,6 +56,7 @@ import { SimEdge, WireBendContext } from "@/logic/SimEdge";
 import { groupSimPorts, sameSimPorts } from "@crab/shared/logic/simFormat";
 import { linkedTextInputs } from "@/logic/liveText";
 import { simFrame, useSimFrame } from "@/logic/simStore";
+import { FlowPulses, PulseProvider } from "./WirePulses";
 import { findFocusBlock, STRUCT_DRAG_TYPE, TAG_DRAG_TYPE, UART_DRAG_TYPE, VAR_DRAG_TYPE, type FocusRequest } from "@crab/shared/logic/tags";
 import {
   DEFAULT_LOGIC_ZOOM,
@@ -846,6 +847,7 @@ function CanvasInner({
                     </div>
                   ) : (
                     <WireBendContext.Provider value={onBend}>
+                    <PulseProvider>
                     <ReactFlow
                       className="logic-canvas"
                       nodes={nodes}
@@ -904,7 +906,9 @@ function CanvasInner({
                           </svg>
                         </ControlButton>
                       </Controls>
+                      {(simOn || debugOn) && <FlowPulses />}
                     </ReactFlow>
+                    </PulseProvider>
                     </WireBendContext.Provider>
                   )}
 
