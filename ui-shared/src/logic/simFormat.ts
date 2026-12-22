@@ -24,11 +24,12 @@ export function formatSimValue(value: boolean | number | string): string {
  * at the frame rate; every other port shows its value as usual.
  */
 export function formatSimLabel(port: SimPort): string {
-  if (port.hz !== undefined) return "≈";
+  if (port.hz !== undefined) return simHzTitle(port.hz);
+  if (port.changing) return "≈";
   return formatSimValue(port.value);
 }
 
-/** Tooltip of a fast signal: «≈25 Гц». */
+/** Frequency shown on a fast signal. */
 export function simHzTitle(hz: number): string {
   return `≈${hz} Гц`;
 }
@@ -105,6 +106,7 @@ export function sameSimPort(a: SimPort | undefined, b: SimPort | undefined): boo
     a.forced === b.forced &&
     a.hint === b.hint &&
     a.hz === b.hz &&
+    a.changing === b.changing &&
     a.min === b.min &&
     a.max === b.max &&
     a.int === b.int
@@ -135,7 +137,7 @@ export function simEdgeLook(source: SimPort | undefined): {
   flow: boolean;
 } {
   if (source && typeof source.value === "boolean") {
-    if (source.hz !== undefined) return { width: 2, opacity: 1, flow: true };
+    if (source.changing || source.hz !== undefined) return { width: 2, opacity: 1, flow: true };
     return source.value
       ? { width: 3, opacity: 1, flow: false }
       : { width: 1.5, opacity: 0.7, flow: false };

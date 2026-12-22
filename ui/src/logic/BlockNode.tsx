@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { HEADER_H, inHandle, outHandle, portY, ROW_H, signalColor } from "@crab/shared/logic/ports";
 import { PortMenuContext } from "@/logic/portMenuContext";
 import { SimSetContext } from "@/logic/simContext";
-import { formatSimLabel, normalizeSimNumber, simHzTitle } from "@crab/shared/logic/simFormat";
+import { formatSimLabel, normalizeSimNumber } from "@crab/shared/logic/simFormat";
 import { GoToBlockContext, OpenPageContext, refLabel, SheetRefMenuContext, type SheetRef } from "@/logic/sheetRefs";
 import { decodeZigbeeError } from "@/logic/zigbeeError";
 
@@ -335,13 +335,13 @@ function SimOutputLabel({
 
   const isBool = typeof sim.value === "boolean";
   // A fast-flipping bool is shown as active: its value changes faster than the frames.
-  const on = sim.value === true || sim.hz !== undefined;
+  const on = sim.value === true || sim.changing || sim.hz !== undefined;
   const zbError =
     blockKind === "zigbee_join" && port === "error" && typeof sim.value === "number"
       ? decodeZigbeeError(sim.value)
       : null;
   const hint =
-    [zbError?.detail, sim.hint, sim.forced && "ПКМ — снять форсировку этого значения", sim.hz === undefined ? undefined : simHzTitle(sim.hz)]
+    [zbError?.detail, sim.hint, sim.forced && "ПКМ — снять форсировку этого значения"]
       .filter(Boolean)
       .join(" · ") || undefined;
   const colour: CSSProperties | undefined = sim.forced

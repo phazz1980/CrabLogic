@@ -56,6 +56,7 @@ fn run() {
     let mut held = Vec::with_capacity(HELD_MAX);
     loop {
         let n = usb::read(&mut buf, READ_WAIT_MS);
+        snapshot::expire_scope();
         if n > 0 {
             usb_input(&buf[..n], &mut held, &mut events);
         }
@@ -171,6 +172,11 @@ fn handle(event: Event, from_net: bool) {
                 return snapshot::answer_debug_text(&name, slot)
             }
             Ok(Command::Events { name }) => return snapshot::answer_events(&name),
+            Ok(Command::ScopeMask { name, numbers, bits }) => return snapshot::scope_mask(&name, numbers, bits),
+            Ok(Command::ScopeAdd { name, slot }) => return snapshot::scope_add(&name, slot),
+            Ok(Command::ScopeDel { name, slot }) => return snapshot::scope_del(&name, slot),
+            Ok(Command::ScopeClear) => return snapshot::scope_clear(),
+            Ok(Command::ScopeRead) => return snapshot::answer_scope_read(),
             Ok(Command::Log) => return snapshot::answer_log(),
             Ok(Command::Journal(on)) => return snapshot::answer_trace(on),
             Ok(Command::CoreInfo) => return super::coredump::answer_info(),

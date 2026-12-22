@@ -29,12 +29,9 @@ const FRAME_MIN_GAP: Duration = Duration::from_millis(30);
 const RELOAD_POLL: Duration = Duration::from_millis(500);
 /// Lines of messages kept.
 const NOTE_LINES: usize = 50;
-/// Flips of a bool output kept for the rate.
-const FLIP_RING: usize = 16;
-/// The rate looks back this many frames of simulated time.
-const FLIP_WINDOW_FRAMES: f64 = 8.0;
-/// Flips in the window that make a signal fast: slower ones the frames show as they are.
-const FLIP_MIN: usize = 4;
+// Measure a full cycle between edges of the same polarity.
+const FAST_ON_MS: u64 = 100;
+const FAST_OFF_MS: u64 = 200;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SimFrame {
@@ -49,6 +46,7 @@ pub struct SimFrame {
 /// Value of an output and how it is set by hand.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SimPort {
+    pub changing: bool,
     pub value: Value,
     /// `None` — the output is read-only.
     #[serde(flatten)]
@@ -64,39 +62,32 @@ pub struct SimPort {
 #[derive(Debug, Clone, Default)]
 struct Flips {
     last: Option<bool>,
-    times: [u64; FLIP_RING],
-    head: usize,
+    times: [u64; 2],
     len: usize,
+    rate: Option<u32>,
 }
 
 impl Flips {
-    /// Notes the value after a scan; the first value seen is not a flip.
     fn observe(&mut self, value: bool, time_ms: u64) {
         if self.last == Some(!value) {
-            self.times[self.head] = time_ms;
-            self.head = (self.head + 1) % FLIP_RING;
-            self.len = (self.len + 1).min(FLIP_RING);
+            if self.len == 2 {
+                let period = time_ms.saturating_sub(self.times[0]);
+                self.rate = match period {
+                    0 | FAST_OFF_MS.. => None,
+                    p if p <= FAST_ON_MS || self.rate.is_some() => {
+                        Some((1000.0 / p as f64).round() as u32)
+                    }
+                    _ => None,
+                };
+            }
+            self.times = [self.times[1], time_ms];
+            self.len = (self.len + 1).min(2);
         }
         self.last = Some(value);
     }
 
-    /// The rate of the flips in `(now - window, now]`, when there are enough of them; two flips
-    /// make one period.
-    fn hz(&self, now_ms: u64, window_ms: u64) -> Option<u32> {
-        let mut n = 0usize;
-        let (mut oldest, mut newest) = (u64::MAX, 0);
-        for &t in &self.times[..self.len] {
-            if t + window_ms > now_ms {
-                n += 1;
-                oldest = oldest.min(t);
-                newest = newest.max(t);
-            }
-        }
-        if n < FLIP_MIN || newest <= oldest {
-            return None;
-        }
-        let hz = ((n - 1) as f64 * 500.0 / (newest - oldest) as f64).round() as u32;
-        Some(hz.max(1))
+    fn hz(&self, now_ms: u64) -> Option<u32> {
+        self.rate.filter(|_| now_ms.saturating_sub(self.times[1]) < FAST_OFF_MS)
     }
 
     fn clear(&mut self) {
@@ -279,13 +270,6 @@ impl Runner {
                 }
             }
         }
-    }
-
-    /// Simulated time the rate looks back over: a few frames at the current speed.
-    fn flip_window_ms(&self) -> u64 {
-        (FRAME_EVERY.as_secs_f64() * 1000.0 * self.speed * FLIP_WINDOW_FRAMES)
-            .round()
-            .max(1.0) as u64
     }
 
     fn note(&mut self, text: String) {
@@ -523,7 +507,6 @@ impl Runner {
 
     fn frame(&self) -> SimFrame {
         let time = self.sim.time_ms();
-        let window = self.flip_window_ms();
         let ports = self
             .ports
             .iter()
@@ -537,11 +520,12 @@ impl Runner {
                 let hz = if forced {
                     None
                 } else {
-                    flips.as_ref().and_then(|f| f.hz(time, window))
+                    flips.as_ref().and_then(|f| f.hz(time))
                 };
                 Some((
                     format!("{block}.{port}"),
                     SimPort {
+                        changing: hz.is_some(),
                         value,
                         edit,
                         hz,
@@ -703,16 +687,19 @@ mod tests {
 
     #[test]
     fn fast_flips_give_the_rate() {
-        // 10 flips 20 ms apart: a period of 40 ms.
-        assert_eq!(flipping(10, 20).hz(200, 264), Some(25));
-        // The ring keeps the last 16 of 40 flips 10 ms apart: one flip a scan.
-        assert_eq!(flipping(40, 10).hz(400, 264), Some(50));
-    }
-
-    #[test]
-    fn slow_or_old_flips_give_no_rate() {
-        assert_eq!(flipping(3, 20).hz(60, 264), None);
-        assert_eq!(flipping(10, 20).hz(10_000, 264), None);
+        assert_eq!(flipping(10, 20).hz(200), Some(25));
+        assert_eq!(flipping(40, 10).hz(400), Some(50));
+        assert_eq!(flipping(4, 250).hz(1000), None);
+        assert_eq!(flipping(4, 75).hz(300), None);
+        let mut f = flipping(4, 50);
+        assert_eq!(f.hz(200), Some(10));
+        assert_eq!(f.hz(400), None);
+        f.observe(true, 275);
+        f.observe(false, 350);
+        assert_eq!(f.hz(350), Some(7));
+        f.observe(true, 450);
+        f.observe(false, 550);
+        assert_eq!(f.hz(550), None);
     }
 
     #[test]

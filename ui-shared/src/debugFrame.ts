@@ -9,7 +9,12 @@ export function debugToSimFrame(frame: DebugFrame): SimFrame {
   for (const [key, port] of Object.entries(frame.ports)) {
     const hint = port.forced ? { forced: true, hint: "Форсировано вручную" } : {};
     const v = port.value;
-    if (typeof v === "boolean") ports[key] = { value: v, edit: "bool", ...hint };
+    if (typeof v === "boolean") ports[key] = {
+      value: v, edit: "bool", ...hint,
+      ...(port.pulseTimes && { pulseTimes: port.pulseTimes }),
+      ...(port.hz !== undefined && { hz: port.hz }),
+      ...(port.changing && { changing: true }),
+    };
     else if (typeof v === "number") ports[key] = { value: v, edit: "number", ...hint };
     else if (typeof v === "string") ports[key] = { value: v, ...hint };
   }

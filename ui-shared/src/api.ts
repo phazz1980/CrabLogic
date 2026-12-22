@@ -1615,6 +1615,8 @@ export type SimEdit = "bool" | "number" | "text";
 
 /** One output of the simulation; `edit` absent means the schematic computes it. */
 export interface SimPort {
+  changing?: boolean;
+  pulseTimes?: number[];
   value: boolean | number | string;
   edit?: SimEdit;
   /** A simulation override that can be released. */
@@ -1720,6 +1722,11 @@ export function onSim(cb: (frame: SimFrame) => void): () => void {
 
 /** One port of the board: its live value, and whether a hand force holds it. */
 export interface DebugPort {
+  integer?: boolean;
+  changing?: boolean;
+  hz?: number;
+  /** Buffered transitions in the performance.now() clock domain. */
+  pulseTimes?: number[];
   value: unknown;
   forced: boolean;
 }

@@ -1,5 +1,14 @@
 import type { Sample } from "./plot";
 
+// Match the canvas playback delay. Only advance through received history.
+export const PLOT_DELAY = 0.35;
+export function advancePlotTime(current: number, latest: number, elapsed: number) {
+  const error = latest - PLOT_DELAY - current;
+  if (latest < current || error > 1) return Math.max(0, latest - PLOT_DELAY);
+  const rate = 1 + Math.max(-0.1, Math.min(0.1, error * 0.5));
+  return Math.min(latest, current + Math.max(0, elapsed) * rate);
+}
+
 export interface PlotFrame {
   session: number;
   now: number;

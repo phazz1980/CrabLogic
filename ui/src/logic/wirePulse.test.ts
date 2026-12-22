@@ -14,6 +14,8 @@ describe("wire pulses", () => {
   });
 
   it("limits rapid changes and uses an available measured frequency for cadence", () => {
+    expect(pulseDue({ value: false }, { value: true }, 99)).toBe(false);
+    expect(pulseDue({ value: false }, { value: true }, 100)).toBe(true);
     expect(pulseDue({ value: 1 }, { value: 2 }, MIN_PULSE_GAP_MS - 1)).toBe(false);
     expect(pulseDue({ value: true }, { value: true, hz: 2 }, 499)).toBe(false);
     expect(pulseDue({ value: true }, { value: true, hz: 2 }, 500)).toBe(true);

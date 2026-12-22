@@ -2,6 +2,29 @@
 use super::{with_running, AppHandle, Manager, Serialize, SignalType};
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
+fn update_capture(run: &super::Running) {
+    let plots = run.plots.lock().unwrap_or_else(|e| e.into_inner());
+    let visible = run.visible.lock().unwrap_or_else(|e| e.into_inner());
+    let mut indices = Vec::new();
+    for key in plots.iter().chain(visible.iter()) {
+        if let Some(o) = run.outputs.iter().find(|o| o.text.is_none() && o.key == *key) {
+            if !indices.contains(&o.index) {
+                indices.push(o.index);
+            }
+        }
+    }
+    *run.capture.lock().unwrap_or_else(|e| e.into_inner()) = indices;
+}
+
+#[tauri::command]
+pub fn visible_outputs(app: AppHandle, ports: Vec<String>) -> Result<(), String> {
+    with_running(&app, |run| {
+        *run.visible.lock().unwrap_or_else(|e| e.into_inner()) = ports;
+        update_capture(run);
+        Ok(())
+    })
+}
+
 #[derive(Serialize)]
 pub struct Trace {
     name: String,
@@ -23,7 +46,7 @@ pub struct Frame {
 pub async fn open_plot(app: AppHandle, port: Option<String>) -> Result<(), String> {
     if let Some(port) = port {
         with_running(&app, |run| {
-            let output = run
+            run
                 .outputs
                 .iter()
                 .find(|o| o.key == port && o.text.is_none())
@@ -31,12 +54,8 @@ pub async fn open_plot(app: AppHandle, port: Option<String>) -> Result<(), Strin
             let mut ports = run.plots.lock().unwrap_or_else(|e| e.into_inner());
             if !ports.contains(&port) {
                 ports.push(port);
-                if output.ty != SignalType::Bool {
-                    run.session.send(crab_debug::Command::Scope {
-                        index: output.index,
-                        on: true,
-                    });
-                }
+                drop(ports);
+                update_capture(run);
             }
             Ok(())
         })?;
@@ -66,22 +85,11 @@ pub fn pin_plot(app: AppHandle, pinned: bool) -> Result<(), String> {
 #[tauri::command]
 pub fn remove_plot(app: AppHandle, port: String) -> Result<(), String> {
     with_running(&app, |run| {
-        if let Some(output) = run
-            .outputs
-            .iter()
-            .find(|o| o.key == port && o.text.is_none())
-        {
-            if output.ty != SignalType::Bool {
-                run.session.send(crab_debug::Command::Scope {
-                    index: output.index,
-                    on: false,
-                });
-            }
-        }
         run.plots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|s| s != &port);
+        update_capture(run);
         Ok(())
     })
 }

@@ -81,7 +81,7 @@ export function PulseLayer({ viewport }: { viewport?: () => { x: number; y: numb
     let data = new Float32Array(1024);
     let timer: number | undefined;
     const stop = () => {
-      window.clearInterval(timer);
+      if (timer !== undefined) cancelAnimationFrame(timer);
       timer = undefined;
     };
     const clear = () => {
@@ -126,7 +126,7 @@ export function PulseLayer({ viewport }: { viewport?: () => { x: number; y: numb
       }
       surface.begin(w, h);
       if (k) surface.points(data, k / 5, 7.5 * z);
-      if (!active) stop();
+      timer = active ? requestAnimationFrame(draw) : undefined;
     };
     const unsubscribe = onSimFrame(() => {
       const frame = simFrame();
@@ -140,11 +140,15 @@ export function PulseLayer({ viewport }: { viewport?: () => { x: number; y: numb
         if (!value) {
           route.pulses.length = 0;
           route.last = -Infinity;
-        } else if (!document.hidden && !motion.matches && pulseDue(route.previous, value, now - route.last)) {
-          route.geometry ??= samplePath(route);
-          route.pulses.push(now + route.geometry.delay);
-          route.last = now;
-          timer ??= window.setInterval(draw, 40);
+        } else if (!document.hidden && !motion.matches) {
+          const times = value.pulseTimes ?? (pulseDue(route.previous, value, now - route.last) ? [now] : []);
+          for (const time of times) {
+            if (time <= route.last) continue;
+            route.geometry ??= samplePath(route);
+            route.pulses.push(time + route.geometry.delay);
+            route.last = time;
+            timer ??= requestAnimationFrame(draw);
+          }
         }
         route.previous = value;
       }

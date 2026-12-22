@@ -143,8 +143,9 @@ describe("frame diff", () => {
 });
 
 describe("fast signal", () => {
-  it("shows ≈ instead of the value and the rate in the tooltip", () => {
-    expect(formatSimLabel({ value: true, hz: 25 })).toBe("≈");
+  it("shows frequency directly on the signal once measured", () => {
+    expect(formatSimLabel({ value: true, hz: 25 })).toBe("≈25 Гц");
+    expect(formatSimLabel({ value: false, changing: true })).toBe("≈");
     expect(formatSimLabel({ value: false })).toBe("0");
     expect(simHzTitle(25)).toBe("≈25 Гц");
   });

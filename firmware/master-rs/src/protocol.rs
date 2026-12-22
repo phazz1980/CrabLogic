@@ -104,6 +104,7 @@ pub enum Command {
     },
     /// `scope clear`: removes all scope channels.
     ScopeClear,
+    ScopeMask { name: String, numbers: u128, bits: u128 },
     /// `scope read`: drains captured samples for all subscribed channels.
     ScopeRead,
     /// Forces output `index` to the raw 32-bit `word`.
@@ -561,6 +562,11 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
             name: name(one(&mut args)?)?,
         },
         "scope" => match one(&mut args)? {
+            "mask" => Command::ScopeMask {
+                name: name(one(&mut args)?)?,
+                numbers: u128::from_str_radix(one(&mut args)?, 16).map_err(|_| ParseError::BadIndex)?,
+                bits: u128::from_str_radix(one(&mut args)?, 16).map_err(|_| ParseError::BadIndex)?,
+            },
             "add" => {
                 let module = name(one(&mut args)?)?;
                 let slot = one(&mut args)?
@@ -1326,6 +1332,8 @@ mod tests {
 
     #[test]
     fn scope_commands_parse_and_format() {
+        assert_eq!(typed("scope mask sheet1 10000000000000001 a"),
+            Command::ScopeMask { name: "sheet1".into(), numbers: (1 << 64) | 1, bits: 10 });
         assert_eq!(
             typed("scope add sheet1 2"),
             Command::ScopeAdd {

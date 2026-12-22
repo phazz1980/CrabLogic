@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { PlotHistory, SampleRing } from "./plotRing";
+import { advancePlotTime, PlotHistory, SampleRing } from "./plotRing";
+
+it("scrolls between packets, stops at the last sample and resets across sessions", () => {
+  let t = 1;
+  for (let i = 0; i < 60; i++) {
+    const latest = 1.35 + Math.floor(i / 9) * 0.15;
+    const next = advancePlotTime(t, latest, 1 / 60);
+    expect(next - t).toBeGreaterThan(0.014);
+    expect(next - t).toBeLessThan(0.019);
+    t = next;
+  }
+  expect(advancePlotTime(t, 2.3, 1)).toBe(2.3);
+  expect(advancePlotTime(t, 0.2, 1 / 60)).toBe(0);
+});
 
 describe("plot history", () => {
   it("wraps in order and keeps snapshots immutable", () => {

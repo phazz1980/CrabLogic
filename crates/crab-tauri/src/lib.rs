@@ -1182,6 +1182,7 @@ pub fn run() {
             debug_params,
             debug_set_param,
             debug::plots::open_plot,
+            debug::plots::visible_outputs,
             debug::plots::plot_frame,
             debug::plots::remove_plot,
             debug::plots::pin_plot,

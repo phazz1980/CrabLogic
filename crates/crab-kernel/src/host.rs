@@ -174,6 +174,7 @@ pub struct ModuleHost<D: Devices> {
     /// Forced value per output slot (the debugger overrides what the module reports).
     forced: Vec<Option<Word>>,
     events: VecDeque<OutputEvent>,
+    pub event_mask: u128,
     lost: u32,
     pub devices: D,
 }
@@ -195,6 +196,7 @@ impl<D: Devices> ModuleHost<D> {
             now_ms: 0,
             forced: vec![None; n_outputs],
             events: VecDeque::new(),
+            event_mask: u128::MAX,
             lost: 0,
             devices,
         }
@@ -264,7 +266,7 @@ impl<D: Devices> ModuleHost<D> {
         let v = self.forced[i].map_or(v, Word::as_int);
         let (old, new) = (self.outputs[i].0, v as u32);
         // Only 0/1 signals make events, like the C++ master.
-        if old != new && old <= 1 && new <= 1 && i < 256 {
+        if old != new && old <= 1 && new <= 1 && i < 128 && self.event_mask & (1u128 << i) != 0 {
             if self.events.len() >= MAX_EVENTS {
                 self.lost = self.lost.saturating_add(1);
             } else {
@@ -717,6 +719,18 @@ mod tests {
         assert_eq!(out_i(&mut h, -1, 6), 6);
         assert_eq!(out_f(&mut h, 9, 0.5), 0.5);
         assert_eq!(h.outputs, vec![Word::default(); 2]);
+        assert_eq!(h.take_events(), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn only_visible_bool_slots_record_edges() {
+        let mut h = host(2);
+        h.event_mask = 2;
+        out_i(&mut h, 0, 1);
+        out_i(&mut h, 1, 1);
+        assert_eq!(h.take_events(), (vec![ev(1, 1, 0)], 0));
+        h.event_mask = 0;
+        out_i(&mut h, 1, 0);
         assert_eq!(h.take_events(), (Vec::new(), 0));
     }
 

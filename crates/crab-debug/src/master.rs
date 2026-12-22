@@ -47,6 +47,7 @@ pub struct Live {
     pub events: bool,
     /// The board supports high-frequency numeric capture (`caps=scope`).
     pub scope: bool,
+    pub scope_mask: bool,
     /// Table entries currently subscribed to `scope` capture.
     pub scope_entries: Vec<usize>,
     /// Zero of the time of `history` (the start of the session); only the master session sets it.
@@ -118,6 +119,8 @@ pub enum Command {
     },
     /// Clear all `scope` subscriptions on the board.
     ScopeClear,
+    /// Plot entries first, followed by outputs in the visible viewport.
+    Visible(Vec<usize>),
     Journal(bool),
     /// Bytes typed in the debug console (line ending included).
     TextIn(Vec<u8>),
@@ -485,6 +488,9 @@ fn serve(
         loop {
             match rx.try_recv() {
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => {
+                    if aux.scope {
+                        let _ = port.write_all(b"scope clear\n");
+                    }
                     if live.lock().expect("live state").journal_open {
                         // Try to stop capture immediately; the board's lease covers a lost link.
                         let _ = port.write_all(b"journal off\n");
@@ -674,6 +680,7 @@ fn handle_line(
         aux.text_watch = caps.split(',').any(|c| c.trim() == "text");
         l.events = aux.events;
         l.scope = aux.scope;
+        l.scope_mask = caps.split(',').any(|c| c.trim() == "scope_mask");
         l.text_watch = Some(aux.text_watch);
         return false;
     }
@@ -811,7 +818,7 @@ fn handle_line(
                 continue;
             }
             // With active `scope` capture on a numeric entry, history comes from `scope read`.
-            if scope_active {
+            if scope_active && !h.is_empty() {
                 continue;
             }
             push_point(&mut l, *i, t, y);
@@ -1210,6 +1217,51 @@ fn send_command(
             b"rmax
 ",
         ),
+        Command::Visible(indices) => {
+            let (masked, old) = {
+                let l = live.lock().expect("live state");
+                if !l.scope || l.schema_matches != Some(true) { return Ok(()); }
+                (l.scope_mask, l.scope_entries.clone())
+            };
+            let mut next = Vec::new();
+            for i in indices {
+                if table.entries.get(i).is_some_and(|e| masked || e.ty != SignalType::Bool)
+                    && place(i).is_some() && !next.contains(&i) {
+                    next.push(i);
+                    if !masked && next.len() == 4 { break; }
+                }
+            }
+            if masked {
+                for module in modules {
+                    let mut numbers = 0u128;
+                    let mut bits = 0u128;
+                    for (slot, index) in module.slots.iter().take(128).enumerate() {
+                        let Some(i) = index else { continue };
+                        if !next.contains(i) { continue; }
+                        if table.entries[*i].ty == SignalType::Bool {
+                            bits |= 1 << slot;
+                        } else {
+                            numbers |= 1 << slot;
+                        }
+                    }
+                    port.write_all(format!("scope mask {} {numbers:x} {bits:x}\n", module.name).as_bytes())?;
+                }
+            } else {
+                if old.is_empty() { port.write_all(b"scope clear\n")?; }
+                for &i in old.iter().filter(|i| !next.contains(i)) {
+                    if let Some((name, slot)) = place(i) {
+                        port.write_all(format!("scope del {name} {slot}\n").as_bytes())?;
+                    }
+                }
+                for &i in next.iter().filter(|i| !old.contains(i)) {
+                    if let Some((name, slot)) = place(i) {
+                        port.write_all(format!("scope add {name} {slot}\n").as_bytes())?;
+                    }
+                }
+            }
+            live.lock().expect("live state").scope_entries = next;
+            Ok(())
+        }
         Command::Scope { index, on } => {
             let Some((name, slot)) = place(index) else {
                 return Ok(());
@@ -1866,6 +1918,32 @@ mod tests {
             history_total: vec![0; 2],
             ..Default::default()
         }))
+    }
+
+    #[test]
+    fn visible_outputs_select_numeric_and_bool_slots_and_limit_legacy_scope() {
+        let mut table = bool_table();
+        let mut modules = bool_module();
+        for i in 2..7 {
+            table.entries.push(entry(&format!("n{i}"), SignalType::Int));
+            modules[0].slots.push(Some(i));
+        }
+        let live = bool_live();
+        {
+            let mut l = live.lock().unwrap();
+            l.scope = true;
+            l.scope_mask = true;
+            l.schema_matches = Some(true);
+        }
+        let mut wire = Wire(Vec::new());
+        send_command(Command::Visible((0..7).collect()), &table, &modules, &mut wire, &live).unwrap();
+        assert_eq!(wire.0, b"scope mask sheet1 7e 1\n");
+        wire.0.clear();
+        send_command(Command::Visible(vec![]), &table, &modules, &mut wire, &live).unwrap();
+        assert_eq!(wire.0, b"scope mask sheet1 0 0\n");
+        live.lock().unwrap().scope_mask = false;
+        send_command(Command::Visible(vec![6,0,1,2,3,4,5]), &table, &modules, &mut wire, &live).unwrap();
+        assert_eq!(live.lock().unwrap().scope_entries, vec![6,1,2,3]);
     }
 
     #[test]

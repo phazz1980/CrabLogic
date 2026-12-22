@@ -20,6 +20,7 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
+  useViewport,
   type Connection,
   type Edge,
   type IsValidConnection,
@@ -110,6 +111,45 @@ export interface LogicCanvasProps {
 }
 
 /** Index of a block by id, for the view of the current sheet. */
+function VisibleOutputs({ view, sheet, pane }: { view: LogicView; sheet: number; pane: { current: HTMLDivElement | null } }) {
+  const { x, y, zoom } = useViewport();
+  useEffect(() => {
+    const element = pane.current;
+    if (!element) return;
+    let timer = 0;
+    let stopped = false;
+    const send = () => {
+      const { clientWidth: width, clientHeight: height } = element;
+      const ports = document.hidden ? [] : view.blocks.flatMap(b => {
+        if (b.sheet !== sheet || x + b.x * zoom > width || x + (b.x + b.w) * zoom < 0 ||
+            y + b.y * zoom > height || y + (b.y + b.h) * zoom < 0) return [];
+        return b.outputs.filter(p => p.ty !== "string").map(p => `${b.id}.${p.name}`);
+      });
+      void invoke("visible_outputs", { ports }).catch(() => {
+        if (!stopped) timer = window.setTimeout(send, 500);
+      });
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(send, 80);
+    };
+    schedule();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(element);
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      stopped = true;
+      observer.disconnect();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [view, sheet, x, y, zoom, pane]);
+  useEffect(() => () => {
+    void invoke("visible_outputs", { ports: [] }).catch(() => {});
+  }, []);
+  return null;
+}
+
 function blocksById(view: LogicView): Map<string, ViewBlock> {
   return new Map(view.blocks.map((b) => [b.id, b]));
 }
@@ -907,6 +947,7 @@ function CanvasInner({
                         </ControlButton>
                       </Controls>
                       {(simOn || debugOn) && <FlowPulses />}
+                      {debugOn && view && <VisibleOutputs view={view} sheet={sheet} pane={paneRef} />}
                     </ReactFlow>
                     </PulseProvider>
                     </WireBendContext.Provider>

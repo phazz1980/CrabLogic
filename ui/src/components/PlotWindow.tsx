@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Pause, Pin, Play, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { compactPoints, computeRange, parseBound, sampleAt, type Sample } from "@/logic/plot";
 
-import { PlotHistory, type PlotFrame as Frame } from "@/logic/plotRing";
+import { advancePlotTime, PLOT_DELAY, PlotHistory, type PlotFrame as Frame } from "@/logic/plotRing";
 import { liveRenderer } from "@/logic/liveRenderer";
 
 type YInputs = { min: string; max: string };
@@ -19,7 +19,7 @@ function TraceCanvas({ traces, now, seconds }: { traces?: Trace[]; now: number; 
   const renderer = useRef<ReturnType<typeof liveRenderer> | null>(null);
   const vertices = useRef(new Float32Array(0));
   const [revision, resize] = useState(0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = ref.current!;
     const scroll = canvas.previousElementSibling!;
     const invalidate = () => resize(n => n + 1);
@@ -35,7 +35,7 @@ function TraceCanvas({ traces, now, seconds }: { traces?: Trace[]; now: number; 
       renderer.current?.dispose();
     };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = ref.current!;
     const surface = renderer.current!;
     const scroll = canvas.previousElementSibling!;
@@ -103,30 +103,50 @@ export function PlotWindow() {
   }, []);
 
   const history = useMemo(() => new PlotHistory(), [seconds]);
+  const [now, setNow] = useState(0);
+  const latest = useRef(0);
+  const session = useRef<number | undefined>(undefined);
+  const playing = !paused && !hidden && !error && frame?.online && !!frame.traces.length;
+  useEffect(() => {
+    if (!playing) return;
+    let last = performance.now();
+    let id: number;
+    const tick = (clock: number) => {
+      const elapsed = (clock - last) / 1000;
+      last = clock;
+      setNow(t => advancePlotTime(t, latest.current, elapsed));
+      id = requestAnimationFrame(tick);
+    };
+    id = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(id);
+  }, [playing]);
   useEffect(() => {
     if (paused || hidden) return;
     let stopped = false, timer = 0;
     async function refresh() {
       try {
-        const next = await invoke<Frame>("plot_frame", history.request(seconds));
+        const next = await invoke<Frame>("plot_frame", history.request(Math.min(120, seconds + 1)));
         if (!stopped) {
+          if (next.session !== session.current || next.now < latest.current || !latest.current) {
+            setNow(Math.max(0, next.now - PLOT_DELAY));
+          }
+          session.current = next.session;
+          latest.current = next.now;
           // A dev window may hot-reload before its Rust process is restarted.
-          setFrame(next.session == null ? next : history.merge(next, seconds));
+          setFrame(next.session == null ? next : history.merge(next, seconds + 1));
           setError("");
         }
       } catch (e) {
         if (!stopped) setError(String(e));
       }
       if (!stopped) {
-        const refreshMs = Math.max(150, Math.min(1000, seconds * 20));
-        timer = window.setTimeout(refresh, refreshMs);
+        timer = window.setTimeout(refresh, 150);
       }
     }
     void refresh();
     return () => { stopped = true; clearTimeout(timer); };
   }, [seconds, paused, hidden, history]);
 
-  const now = frame?.now ?? 0;
   const start = now - seconds;
   const traces = useMemo(() => frame?.traces.map(trace => {
     const manual = yBounds[trace.name];
@@ -170,7 +190,7 @@ export function PlotWindow() {
         </p>}
         {traces?.map(({name, digital, points, lo, hi}, i) => {
           const color = colors[i % colors.length];
-          const value = cursorTime == null ? points.at(-1)?.[1] : sampleAt(points, cursorTime);
+          const value = sampleAt(points, cursorTime ?? now);
           const vA = markers.length === 2 ? sampleAt(points, markers[0]) : undefined;
           const vB = markers.length === 2 ? sampleAt(points, markers[1]) : undefined;
           const deltaY = vA != null && vB != null ? vB - vA : undefined;

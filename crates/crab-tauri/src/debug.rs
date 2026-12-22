@@ -112,6 +112,7 @@ pub struct Output {
 /// Value of an output and whether it is forced by hand.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DebugPort {
+    pub integer: bool,
     pub value: Json,
     pub forced: bool,
 }
@@ -192,6 +193,8 @@ fn firmware_mismatch(master_id: Option<&str>, bundled: Option<&str>) -> Option<F
 /// A running session with its relay thread.
 struct Running {
     plots: Mutex<Vec<String>>,
+    visible: Mutex<Vec<String>>,
+    capture: Arc<Mutex<Vec<usize>>>,
     session: Arc<MasterSession>,
     outputs: Vec<Output>,
     watch: crate::watch::Watch,
@@ -313,12 +316,14 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
                     return (
                         o.key.clone(),
                         DebugPort {
+                            integer: false,
                             value,
                             forced: false,
                         },
                     );
                 }
                 let port = DebugPort {
+                    integer: o.ty == SignalType::Int,
                     value: live
                         .values
                         .get(o.index)
@@ -493,7 +498,9 @@ fn relay_frames(
     watch: crate::watch::Watch,
     stop: Arc<AtomicBool>,
     bundled: Option<String>,
+    capture: Arc<Mutex<Vec<usize>>>,
 ) {
+    let mut sent = None;
     let mut prev: Option<DebugFrame> = None;
     let mut cursor = TimelineCursor::new(outputs.len());
     let mut seen = 0;
@@ -506,6 +513,16 @@ fn relay_frames(
             break;
         };
         let live = session.snapshot();
+        if live.connected && live.scope && live.schema_matches == Some(true) {
+            let desired = capture.lock().unwrap_or_else(|e| e.into_inner());
+            let state = (live.tune_epoch, live.scope_mask, desired.clone());
+            if sent.as_ref() != Some(&state) {
+                session.send(Command::Visible(desired.clone()));
+                sent = Some(state);
+            }
+        } else {
+            sent = None;
+        }
         drop(session);
         let mut next = frame_of(&live, &outputs);
         if live.connected {
@@ -690,7 +707,9 @@ fn connect_session(
     (first.values, first.texts) = crate::watch::values_of(&live, &watch);
 
     let stop = Arc::new(AtomicBool::new(false));
+    let capture = Arc::new(Mutex::new(Vec::new()));
     let relay = {
+        let capture = capture.clone();
         let (app, weak, outputs, watch, stop) = (
             app.clone(),
             Arc::downgrade(&session),
@@ -698,7 +717,7 @@ fn connect_session(
             watch.clone(),
             stop.clone(),
         );
-        thread::spawn(move || relay_frames(app, weak, outputs, watch, stop, bundled))
+        thread::spawn(move || relay_frames(app, weak, outputs, watch, stop, bundled, capture))
     };
     let slot = app.state::<DebugSlot>();
     *slot
@@ -706,6 +725,8 @@ fn connect_session(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Running {
         plots: Mutex::default(),
+        visible: Mutex::default(),
+        capture,
         session,
         outputs,
         watch,
@@ -893,6 +914,7 @@ mod tests {
         assert_eq!(
             frame.ports["pump.run"],
             DebugPort {
+                integer: false,
                 value: json!(true),
                 forced: false
             }
@@ -900,6 +922,7 @@ mod tests {
         assert_eq!(
             frame.ports["tank.level"],
             DebugPort {
+                integer: false,
                 value: Json::Null,
                 forced: true
             }

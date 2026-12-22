@@ -1,6 +1,6 @@
 import type { SimPort } from "@crab/shared/api";
 
-export const MIN_PULSE_GAP_MS = 185;
+export const MIN_PULSE_GAP_MS = 100;
 const WIRE_SPEED = 0.65 / 2; // Sheet pixels per millisecond.
 const MAX_TRAVEL_MS = 2300;
 

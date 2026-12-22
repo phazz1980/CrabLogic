@@ -1097,6 +1097,7 @@ impl Master {
             Ok(Command::ScopeAdd { name, slot }) => snapshot::scope_add(&name, slot),
             Ok(Command::ScopeDel { name, slot }) => snapshot::scope_del(&name, slot),
             Ok(Command::ScopeClear) => snapshot::scope_clear(),
+            Ok(Command::ScopeMask { name, numbers, bits }) => snapshot::scope_mask(&name, numbers, bits),
             Ok(Command::ScopeRead) => snapshot::answer_scope_read(),
             Ok(Command::Force { name, index, word }) => self.force(&name, index, word),
             Ok(Command::Unforce { name, index }) => self.unforce(&name, index),
@@ -1261,7 +1262,9 @@ impl Master {
         if snap.layout != self.layout {
             self.rebuild(&mut snap);
         }
-        for (view, s) in snap.modules.iter_mut().zip(&self.slots) {
+        let capture_ms = devices::millis() as u32;
+        let snapshot::Snapshot { modules, capture, .. } = &mut *snap;
+        for (index, (view, s)) in modules.iter_mut().zip(&self.slots).enumerate() {
             let module = s.handle.and_then(|h| self.kernel.get_mut(h));
             let mut st = snapshot::Stats {
                 run: s.handle.is_some() && !s.restart.waiting(),
@@ -1277,6 +1280,10 @@ impl Master {
             if let Some(m) = module {
                 st.mem = m.memory_len();
                 let host = m.host_mut();
+                host.event_mask = view.event_mask(capture_ms);
+                if view.capturing(capture_ms) {
+                    view.capture_changes(index, capture_ms, &host.outputs, capture);
+                }
                 view.outputs.clear();
                 view.outputs.extend(host.outputs.iter().map(|w| w.0));
                 if view.debug_text != host.debug_text {
@@ -1288,7 +1295,6 @@ impl Master {
             st.qlost = s.handle.map_or(0, |h| self.kernel.bus().lost(h));
             view.stats = st;
         }
-        snapshot::record_scope(devices::millis() as u32, &snap.modules);
         match &mut snap.cycle {
             Some(c) => c.clone_from(&self.cycle),
             None => snap.cycle = Some(self.cycle.clone()),
@@ -1297,6 +1303,7 @@ impl Master {
 
     /// The parts of the snapshot that change only when modules start or go.
     fn rebuild(&self, snap: &mut snapshot::Snapshot) {
+        snap.capture.clear();
         snap.modules = self
             .slots
             .iter()
