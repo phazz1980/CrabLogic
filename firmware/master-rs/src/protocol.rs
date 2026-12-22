@@ -92,6 +92,20 @@ pub enum Command {
     Events {
         name: String,
     },
+    /// `scope add <module> <slot>`: captures changes of a numeric output every scan.
+    ScopeAdd {
+        name: String,
+        slot: usize,
+    },
+    /// `scope del <module> <slot>`: stops capturing a numeric output.
+    ScopeDel {
+        name: String,
+        slot: usize,
+    },
+    /// `scope clear`: removes all scope channels.
+    ScopeClear,
+    /// `scope read`: drains captured samples for all subscribed channels.
+    ScopeRead,
     /// Forces output `index` to the raw 32-bit `word`.
     Force {
         name: String,
@@ -546,6 +560,25 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
         "ev" => Command::Events {
             name: name(one(&mut args)?)?,
         },
+        "scope" => match one(&mut args)? {
+            "add" => {
+                let module = name(one(&mut args)?)?;
+                let slot = one(&mut args)?
+                    .parse::<usize>()
+                    .map_err(|_| ParseError::BadIndex)?;
+                Command::ScopeAdd { name: module, slot }
+            }
+            "del" => {
+                let module = name(one(&mut args)?)?;
+                let slot = one(&mut args)?
+                    .parse::<usize>()
+                    .map_err(|_| ParseError::BadIndex)?;
+                Command::ScopeDel { name: module, slot }
+            }
+            "clear" => Command::ScopeClear,
+            "read" => Command::ScopeRead,
+            _ => return Err(ParseError::UnknownCommand),
+        },
         "reset" => Command::Reset {
             name: name(one(&mut args)?)?,
         },
@@ -718,6 +751,22 @@ pub fn proj_chunk_line(
     }
     let line = format_core_chunk(offset, &piece[..n]);
     Ok(line.replacen("core ", "proj ", 1))
+}
+
+/// One line of `scope read`: `scope <module> <slot> <now_ms> <lost> <hex_word>:<ms> ...`.
+pub fn format_scope_line(
+    name: &str,
+    slot: usize,
+    now_ms: u32,
+    lost: u32,
+    samples: &[(u32, u32)],
+) -> String {
+    let mut line = String::new();
+    let _ = write!(line, "scope {name} {slot} {now_ms} {lost}");
+    for (word, ms) in samples {
+        let _ = write!(line, " {word:x}:{ms}");
+    }
+    line
 }
 
 pub fn format_events(name: &str, now_ms: u32, lost: u32, events: &[(u8, u8, u32)]) -> String {
@@ -1273,6 +1322,30 @@ mod tests {
         assert_eq!(err("force bad/name 0 i 1"), ParseError::InvalidName);
         assert_eq!(err("pins x"), ParseError::TooManyArguments);
         assert_eq!(err("ev s x"), ParseError::TooManyArguments);
+    }
+
+    #[test]
+    fn scope_commands_parse_and_format() {
+        assert_eq!(
+            typed("scope add sheet1 2"),
+            Command::ScopeAdd {
+                name: "sheet1".into(),
+                slot: 2
+            }
+        );
+        assert_eq!(
+            typed("scope del sheet1 2"),
+            Command::ScopeDel {
+                name: "sheet1".into(),
+                slot: 2
+            }
+        );
+        assert_eq!(typed("scope clear"), Command::ScopeClear);
+        assert_eq!(typed("scope read"), Command::ScopeRead);
+        assert_eq!(
+            format_scope_line("sheet1", 2, 1000, 3, &[(0x2a, 990), (0x2b, 1000)]),
+            "scope sheet1 2 1000 3 2a:990 2b:1000"
+        );
     }
 
     #[test]

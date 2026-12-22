@@ -497,6 +497,8 @@ export interface ParamInfo {
   choices: ParamChoice[];
   description: string;
   as_input: boolean;
+  /** Whether the parameter can be turned into an input of the block (`set_param_input`). */
+  can_input?: boolean;
   /** Board pins a `pin` param can take, when the board has a pin table; taken ones are not free. */
   pins?: PinChoice[];
   /** This param is the key of values kept on this computer; the name of the param they belong to. */
@@ -1722,6 +1724,20 @@ export interface DebugPort {
   forced: boolean;
 }
 
+/** One timestamped signal sample for buffered playback on the canvas. */
+export interface DebugSample {
+  /** Milliseconds since session start. */
+  t: number;
+  v: boolean | number;
+}
+
+/** Fresh history samples delivered alongside a debug frame. */
+export interface DebugTimeline {
+  now_ms: number;
+  delay_ms: number;
+  samples: Record<string, DebugSample[]>;
+}
+
 /** One line of the diagnostics table; `warn` is drawn in the warning colour. */
 export interface DiagRow {
   label: string;
@@ -1782,6 +1798,8 @@ export interface DebugFrame {
   address: string | null;
   /** Live values keyed `block.port`. */
   ports: Record<string, DebugPort>;
+  /** Fresh timestamped samples for smooth buffered playback on the canvas. */
+  timeline?: DebugTimeline;
 }
 
 /** Connects to the board on `link` (a port name, null for the default); rejects with the error text. */

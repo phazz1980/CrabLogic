@@ -43,6 +43,10 @@ pub struct Live {
     /// The board sends changes of 0/1 outputs with their time: the history of those is exact,
     /// so the editor may show them as they were a moment ago instead of the last sample.
     pub events: bool,
+    /// The board supports high-frequency numeric capture (`caps=scope`).
+    pub scope: bool,
+    /// Table entries currently subscribed to `scope` capture.
+    pub scope_entries: Vec<usize>,
     /// Zero of the time of `history` (the start of the session); only the master session sets it.
     pub clock: Option<std::time::Instant>,
     /// Latest cycle time report of the board.
@@ -105,6 +109,13 @@ pub enum Command {
     ReleaseAll,
     /// Reset the cycle time maxima on the board.
     ResetStats,
+    /// Subscribe or unsubscribe a numeric table entry in the board's `scope` ring buffer.
+    Scope {
+        index: usize,
+        on: bool,
+    },
+    /// Clear all `scope` subscriptions on the board.
+    ScopeClear,
     Journal(bool),
     /// Bytes typed in the debug console (line ending included).
     TextIn(Vec<u8>),
@@ -177,6 +188,8 @@ struct ModStat {
 struct Aux {
     /// The master sends changes of 0/1 outputs with their time (`caps=ev`).
     events: bool,
+    /// The master captures changes of subscribed numeric outputs (`caps=scope`).
+    scope: bool,
     text_watch: bool,
     /// Modules of the running `list` answer.
     mods: Vec<ModStat>,
@@ -196,6 +209,9 @@ struct Aux {
     in_info: bool,
     /// `safe=` line was seen in the current `list` answer.
     saw_safe: bool,
+    /// Stable anchor mapping the board's `ev` millisecond clock to session seconds:
+    /// `(board_ms, session_s)`. Keeps pulse intervals immune to USB/serial receive jitter.
+    board_clock: Option<(u32, f64)>,
 }
 
 /// Debugging session with the master firmware: same shape as [`crate::Session`].
@@ -518,8 +534,14 @@ fn serve(
         if !asked.is_empty() && last_poll.elapsed() > Duration::from_secs(1) {
             asked.clear();
         }
-        let poll_safe = live.lock().expect("live state").master_safe.is_some();
+        let (poll_safe, has_scope) = {
+            let l = live.lock().expect("live state");
+            (l.master_safe.is_some(), !l.scope_entries.is_empty())
+        };
         if asked.is_empty() && last_poll.elapsed() >= POLL && !poll_safe {
+            if aux.scope && has_scope {
+                port.write_all(b"scope read\n")?;
+            }
             for (i, m) in modules.iter().enumerate() {
                 // Events first: the answer to `out` then never comes before older changes.
                 if aux.events {
@@ -645,8 +667,10 @@ fn handle_line(
     }
     if let Some(caps) = text.strip_prefix("caps=") {
         aux.events = caps.split(',').any(|c| c.trim() == "ev");
+        aux.scope = caps.split(',').any(|c| c.trim() == "scope");
         aux.text_watch = caps.split(',').any(|c| c.trim() == "text");
         l.events = aux.events;
+        l.scope = aux.scope;
         l.text_watch = Some(aux.text_watch);
         return false;
     }
@@ -747,7 +771,13 @@ fn handle_line(
     // `ev <name> <board ms now> <lost> <slot>:<value>:<board ms> ...`.
     if let Some(rest) = text.strip_prefix("ev ") {
         let t_rx = started.elapsed().as_secs_f64();
-        return apply_events(rest, t_rx, table, modules, &mut l);
+        return apply_events(rest, t_rx, table, modules, aux, &mut l);
+    }
+    // Captured numeric samples since the previous `scope read`:
+    // `scope <name> <slot> <board ms now> <lost> <hex_word>:<board ms> ...`.
+    if let Some(rest) = text.strip_prefix("scope ") {
+        let t_rx = started.elapsed().as_secs_f64();
+        return apply_scope(rest, t_rx, table, modules, aux, &mut l);
     }
     if let Some(words) = text.strip_prefix("out") {
         let Some(&m) = asked.first() else {
@@ -769,10 +799,16 @@ fn handle_line(
                 Value::Int(x) => f64::from(x),
                 Value::Float(x) => f64::from(x),
             };
+            let scope_active =
+                aux.scope && !matches!(v, Value::Bool(_)) && l.scope_entries.contains(i);
             let h = &mut l.history[*i];
             // With events the chart of a 0/1 signal is drawn from them; the sample only
             // corrects a state the events did not tell (a lost event, a forced value).
             if aux.events && matches!(v, Value::Bool(_)) && h.last().is_some_and(|p| p.1 == y) {
+                continue;
+            }
+            // With active `scope` capture on a numeric entry, history comes from `scope read`.
+            if scope_active {
                 continue;
             }
             push_point(h, t, y);
@@ -959,6 +995,29 @@ fn make_stats(aux: &mut Aux, modules: &[ModuleMap]) -> Option<Stats> {
     Some(stats)
 }
 
+/// Maps the board's millisecond clock to a stable session timestamp anchored on `aux`.
+/// Re-anchors only on first packet, board reboot/backwards jump, or large PC sleep drift (> 1 s).
+fn board_time(aux: &mut Aux, now_ms: u32, t_rx: f64) -> f64 {
+    let mapped = match aux.board_clock {
+        Some((prev_ms, prev_t)) => {
+            let dt_ms = now_ms.wrapping_sub(prev_ms);
+            if dt_ms < 60_000 {
+                let est = prev_t + f64::from(dt_ms) / 1000.0;
+                if (t_rx - est).abs() <= 1.0 {
+                    est
+                } else {
+                    t_rx
+                }
+            } else {
+                t_rx
+            }
+        }
+        None => t_rx,
+    };
+    aux.board_clock = Some((now_ms, mapped));
+    mapped
+}
+
 /// Applies the answer to `ev` (without the word `ev`): every change of a 0/1 output gets its
 /// own place on the chart, at the time the board says it happened. Returns `true` if
 /// anything was shown.
@@ -967,6 +1026,7 @@ fn apply_events(
     t_rx: f64,
     table: &DebugTable,
     modules: &[ModuleMap],
+    aux: &mut Aux,
     l: &mut Live,
 ) -> bool {
     let mut words = rest.split_whitespace();
@@ -978,6 +1038,7 @@ fn apply_events(
     };
     let now: u32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
     let _lost = words.next();
+    let board_now = board_time(aux, now, t_rx);
     let mut changed = false;
     for word in words {
         let mut f = word.split(':');
@@ -998,7 +1059,7 @@ fn apply_events(
         let h = &mut l.history[*i];
         let last = h.last().copied();
         // Never before the previous point, whatever the delay of the line was.
-        let t = (t_rx - age).max(last.map_or(0.0, |p| p.0));
+        let t = (board_now - age).max(last.map_or(0.0, |p| p.0));
         let y = f64::from(u8::from(val != 0));
         if let Some((_, prev)) = last.filter(|p| p.1 != y) {
             push_point(h, t, prev);
@@ -1007,21 +1068,78 @@ fn apply_events(
         l.values[*i] = Some(Value::Bool(val != 0));
         changed = true;
     }
-    // The line goes on to now, so the chart does not stand still while nothing changes.
+    // The line goes on to board_now, so the chart does not stand still while nothing changes.
     for i in map.slots.iter().flatten() {
         if table.entries[*i].ty != SignalType::Bool {
             continue;
         }
         let h = &mut l.history[*i];
-        if let Some((_, y)) = h.last().copied().filter(|p| p.0 < t_rx) {
+        if let Some((_, y)) = h.last().copied().filter(|p| p.0 < board_now) {
             // A flat stretch is one segment: only its end moves.
             if h.len() >= 2 && h[h.len() - 2].1 == y {
-                h.last_mut().expect("not empty").0 = t_rx;
+                h.last_mut().expect("not empty").0 = board_now;
             } else {
-                push_point(h, t_rx, y);
+                push_point(h, board_now, y);
             }
             changed = true;
         }
+    }
+    changed
+}
+
+/// Applies one line of `scope read`:
+/// `scope <name> <slot> <board ms now> <lost> <hex_word>:<board ms> ...`.
+fn apply_scope(
+    rest: &str,
+    t_rx: f64,
+    table: &DebugTable,
+    modules: &[ModuleMap],
+    aux: &mut Aux,
+    l: &mut Live,
+) -> bool {
+    let mut words = rest.split_whitespace();
+    let (Some(map), Some(slot)) = (
+        words
+            .next()
+            .and_then(|name| modules.iter().find(|m| m.name == name)),
+        words.next().and_then(|w| w.parse::<usize>().ok()),
+    ) else {
+        return false;
+    };
+    let Some(Some(i)) = map.slots.get(slot) else {
+        return false;
+    };
+    let ty = table.entries[*i].ty;
+    if ty == SignalType::Bool {
+        return false;
+    }
+    let now: u32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+    let _lost = words.next();
+    let board_now = board_time(aux, now, t_rx);
+    let mut changed = false;
+    for word in words {
+        let mut f = word.split(':');
+        let (Some(raw), Some(ms)) = (
+            f.next().and_then(|w| u32::from_str_radix(w, 16).ok()),
+            f.next().and_then(|w| w.parse::<u32>().ok()),
+        ) else {
+            continue;
+        };
+        let v = Value::from_raw(ty, raw);
+        let y = match v {
+            Value::Bool(b) => f64::from(u8::from(b)),
+            Value::Int(x) => f64::from(x),
+            Value::Float(x) => f64::from(x),
+        };
+        if !y.is_finite() {
+            continue;
+        }
+        let age = f64::from(now.wrapping_sub(ms)) / 1000.0;
+        let h = &mut l.history[*i];
+        let t = (board_now - age).max(h.last().map_or(0.0, |p| p.0));
+        push_point(h, t, y);
+        l.values[*i] = Some(v);
+        changed = true;
     }
     changed
 }
@@ -1087,6 +1205,31 @@ fn send_command(
             b"rmax
 ",
         ),
+        Command::Scope { index, on } => {
+            let Some((name, slot)) = place(index) else {
+                return Ok(());
+            };
+            {
+                let mut l = live.lock().expect("live state");
+                if on {
+                    if !l.scope_entries.contains(&index) {
+                        l.scope_entries.push(index);
+                    }
+                } else {
+                    l.scope_entries.retain(|&e| e != index);
+                }
+            }
+            let cmd = if on {
+                format!("scope add {name} {slot}\n")
+            } else {
+                format!("scope del {name} {slot}\n")
+            };
+            port.write_all(cmd.as_bytes())
+        }
+        Command::ScopeClear => {
+            live.lock().expect("live state").scope_entries.clear();
+            port.write_all(b"scope clear\n")
+        }
         Command::Journal(true) => {
             if live.lock().expect("live state").journal_open {
                 port.write_all(b"journal on\n")?;
@@ -1786,6 +1929,47 @@ mod tests {
         assert_eq!(l.values[0], Some(Value::Bool(true)));
         // Int slots are not events.
         assert!(l.history[1].is_empty());
+    }
+
+    #[test]
+    fn board_time_anchors_ev_clock_against_receive_jitter() {
+        let mut aux = Aux::default();
+        let t0 = board_time(&mut aux, 1000, 1.000);
+        // Packet arrives 80 ms late on the PC, but board advanced exactly 500 ms.
+        let t1 = board_time(&mut aux, 1500, 1.580);
+        // Next packet arrives on time: board advanced another 500 ms.
+        let t2 = board_time(&mut aux, 2000, 2.000);
+        assert!((t1 - t0 - 0.5).abs() < 1e-9);
+        assert!((t2 - t1 - 0.5).abs() < 1e-9);
+        // Board reboot / backward jump re-anchors to t_rx.
+        let t3 = board_time(&mut aux, 100, 2.250);
+        assert!((t3 - 2.250).abs() < 1e-9);
+    }
+
+    #[test]
+    fn scope_samples_record_numeric_triangle_at_board_time() {
+        let (table, modules, live) = (bool_table(), bool_module(), bool_live());
+        let mut aux = Aux::default();
+        aux.scope = true;
+        // Int slot 1 ramps 10 -> 11 -> 12 at 10 ms intervals.
+        let started = Instant::now() - Duration::from_secs(1);
+        assert!(handle_line(
+            "scope sheet1 1 1020 0 a:1000 b:1010 c:1020",
+            &table,
+            &modules,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut aux,
+            started,
+            &live,
+        ));
+        let l = live.lock().unwrap();
+        let h = &l.history[1];
+        assert_eq!(h.len(), 3);
+        assert_eq!(h.iter().map(|p| p.1).collect::<Vec<_>>(), [10.0, 11.0, 12.0]);
+        assert!(((h[1].0 - h[0].0) - 0.010).abs() < 1e-6);
+        assert!(((h[2].0 - h[1].0) - 0.010).abs() < 1e-6);
+        assert_eq!(l.values[1], Some(Value::Int(12)));
     }
 
     #[test]

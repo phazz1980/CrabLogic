@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SettingsIcon } from "@/components/SettingsIcon";
 import { DebugMuted } from "@/components/DebugMuted";
 import {
+  Activity,
   Check,
   ChevronRight,
   Download,
@@ -18,6 +19,7 @@ import {
   Undo2,
   Unlink,
   Upload,
+  X,
 } from "lucide-react";
 import * as api from "@crab/shared/api";
 import { CHECK_UPDATE_EVENT } from "@/components/UpdateNotice";
@@ -30,6 +32,14 @@ import { cn } from "@/lib/utils";
 import { groupExamples } from "@crab/shared/newproject";
 import type { ThemeControls } from "@/theme/useTheme";
 import type { SettingsTab } from "@/components/SettingsDialog";
+
+/** One warning shown in the compact top-right notification list. */
+export interface AppNotice {
+  id: string;
+  text: string;
+  action?: { label: string; onClick: () => void };
+  onDismiss?: () => void;
+}
 
 type MenuGroupId = "file" | "examples" | "view" | "edit" | "project" | "tags" | "help";
 
@@ -445,6 +455,8 @@ export interface AppBarProps {
   /** The values window of the debug link is open. */
   valuesOpen: boolean;
   onToggleValues: () => void;
+  /** Compact notifications shown in the top-right dropdown instead of full-width banners. */
+  notices?: AppNotice[];
 }
 
 /** Top app bar matching the egui editor toolbar buttons and burger menu. */
@@ -484,6 +496,7 @@ export function AppBar({
   onToggleDiag,
   valuesOpen,
   onToggleValues,
+  notices = [],
 }: AppBarProps) {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [scanningPorts, setScanningPorts] = useState(false);
@@ -504,7 +517,6 @@ export function AppBar({
     if (!demoMode) void scanPorts();
   }, [demoMode, scanPorts]);
 
-  const name = status?.name ?? "Проект не открыт";
   const hasFile = status?.path != null;
   /** Check, build and upload need a loaded project, which may still have no file yet. */
   const projectLoaded = status?.name != null;
@@ -515,7 +527,7 @@ export function AppBar({
   const flashDisabled = actionsOff || netLink;
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-2 text-card-foreground">
+    <header className="relative flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-2 text-card-foreground">
       <DebugMuted active={debugOn}>
       <BurgerMenu
         demoMode={demoMode}
@@ -714,6 +726,20 @@ export function AppBar({
           </Button>
         </Tooltip>
       )}
+      {debugOn && (
+        <Tooltip content="Графики: осциллограф сигналов в реальном времени">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Графики"
+            onClick={() =>
+              void import("@tauri-apps/api/core").then(({ invoke }) => invoke("open_plot", { port: null }))
+            }
+          >
+            <Activity />
+          </Button>
+        </Tooltip>
+      )}
       {debugOn && debugForced > 0 && (
         <Tooltip content="Снять все форсировки">
           <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" aria-label="Снять все" onClick={onReleaseDebug}>
@@ -722,26 +748,75 @@ export function AppBar({
         </Tooltip>
       )}
 
-      <DebugMuted active={debugOn}>
-      <div className="ml-3 flex min-w-0 flex-1 items-center justify-end gap-2">
-        <span className="truncate text-sm font-medium text-muted-foreground" title={name}>
-          {name}
-        </span>
+      <div className="ml-auto flex min-w-0 items-center justify-end gap-2">
+        {debugOn && (
+          <div
+            role="status"
+            className="flex min-w-0 items-center gap-2 rounded-md border border-[#8a4200] bg-[#ffb74d] px-2.5 py-1 text-xs text-[#301700]"
+          >
+            <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-[#301700]" />
+            <strong className="shrink-0 uppercase tracking-wide">Режим отладки</strong>
+            <span className="hidden truncate sm:inline">Схема заблокирована</span>
+          </div>
+        )}
         {demoMode && (
-          <>
-            <span className="shrink-0 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-              Демо
-            </span>
-            <a
-              href="/"
-              className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-            >
-              Скачать программу
-            </a>
-          </>
+          <DebugMuted active={debugOn}>
+            <div className="flex items-center gap-2">
+              <span className="shrink-0 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                Демо
+              </span>
+              <a
+                href="/"
+                className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+              >
+                Скачать программу
+              </a>
+            </div>
+          </DebugMuted>
         )}
       </div>
-      </DebugMuted>
+
+      {notices.length > 0 && (
+        <div
+          role="region"
+          aria-label="Уведомления"
+          className="pointer-events-none absolute right-2 top-full z-50 mt-2 flex w-80 max-w-[calc(100vw-1rem)] flex-col gap-1.5"
+        >
+          {notices.map((n) => (
+            <div
+              key={n.id}
+              role="status"
+              className="pointer-events-auto rounded-md border border-amber-500/40 bg-card/85 p-2.5 text-xs text-card-foreground shadow-lg backdrop-blur-sm transition-opacity hover:bg-card"
+            >
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1 leading-snug">{n.text}</div>
+                {n.onDismiss && (
+                  <button
+                    type="button"
+                    aria-label="Закрыть уведомление"
+                    title="Закрыть"
+                    className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    onClick={n.onDismiss}
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                )}
+              </div>
+              {n.action && (
+                <div className="mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    className="rounded border border-border px-2 py-0.5 hover:bg-accent"
+                    onClick={n.action.onClick}
+                  >
+                    {n.action.label}
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </header>
   );
 }

@@ -233,6 +233,8 @@ pub struct ParamInfo {
     pub description: String,
     /// The parameter is an input of the block (see `param_in`).
     pub as_input: bool,
+    /// Whether the parameter can be turned into an input of the block (`set_param_input`).
+    pub can_input: bool,
     /// This parameter is the key of values kept on this computer (`local` in `block.toml`): the name
     /// of the parameter they belong to (e.g. `password` for `ssid`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -488,6 +490,9 @@ fn block_info_with_local(
                 choices: param.choices.clone(),
                 description: param.description.clone(),
                 as_input: block.param_in.contains(&param.name),
+                can_input: crab_core::param_input_type(param).is_some()
+                    && def.input(&param.name).is_none()
+                    && def.output(&param.name).is_none(),
                 saved_for: def
                     .params
                     .iter()

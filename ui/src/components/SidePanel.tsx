@@ -73,26 +73,28 @@ export function SidePanel({
   }, [first]);
 
   return (
-    <AutoHidePanel
-      side="right"
-      title={first?.label ?? "ИИ"}
-      width={300}
-      openRequest={helpRequest}
-      pinned={pinned}
-      onPinnedChange={onPinnedChange}
-    >
-      <div className="flex min-h-0 flex-1 flex-col p-3">
-        <Tabs value={tab} onValueChange={setTab} className="min-h-0 flex-1">
-          <TabsList className="w-full">
+    <Tabs value={tab} onValueChange={setTab} className="min-h-0 shrink-0 flex-row">
+      <AutoHidePanel
+        side="right"
+        title={first?.label ?? "ИИ"}
+        width={300}
+        openRequest={helpRequest}
+        pinned={pinned}
+        onPinnedChange={onPinnedChange}
+        headerContent={
+          <TabsList className="h-7 w-full">
             {first && (
-              <TabsTrigger value={first.value} className="flex-1">
+              <TabsTrigger value={first.value} className="h-6 flex-1 text-xs">
                 {first.label}
               </TabsTrigger>
             )}
-            <TabsTrigger value="ai" className="flex-1">
+            <TabsTrigger value="ai" className="h-6 flex-1 text-xs">
               ИИ
             </TabsTrigger>
           </TabsList>
+        }
+      >
+        <div className="flex min-h-0 flex-1 flex-col p-3">
 
           {mode === "web" && (
             <TabsContent value="widgets" className="min-h-0 flex-1 overflow-y-auto">
@@ -131,8 +133,8 @@ export function SidePanel({
               <CardContent className="text-sm text-muted-foreground">Чат с ИИ-помощником появится позже.</CardContent>
             </Card>
           </TabsContent>
-        </Tabs>
-      </div>
-    </AutoHidePanel>
+        </div>
+      </AutoHidePanel>
+    </Tabs>
   );
 }

@@ -20,16 +20,20 @@ pub struct Frame {
 pub async fn open_plot(app: AppHandle, port: Option<String>) -> Result<(), String> {
     if let Some(port) = port {
         with_running(&app, |run| {
-            if !run
+            let output = run
                 .outputs
                 .iter()
-                .any(|o| o.key == port && o.text.is_none())
-            {
-                return Err("Выберите числовой или логический выход".into());
-            }
+                .find(|o| o.key == port && o.text.is_none())
+                .ok_or("Выберите числовой или логический выход")?;
             let mut ports = run.plots.lock().unwrap_or_else(|e| e.into_inner());
             if !ports.contains(&port) {
                 ports.push(port);
+                if output.ty != SignalType::Bool {
+                    run.session.send(crab_debug::Command::Scope {
+                        index: output.index,
+                        on: true,
+                    });
+                }
             }
             Ok(())
         })?;
@@ -59,6 +63,14 @@ pub fn pin_plot(app: AppHandle, pinned: bool) -> Result<(), String> {
 #[tauri::command]
 pub fn remove_plot(app: AppHandle, port: String) -> Result<(), String> {
     with_running(&app, |run| {
+        if let Some(output) = run.outputs.iter().find(|o| o.key == port && o.text.is_none()) {
+            if output.ty != SignalType::Bool {
+                run.session.send(crab_debug::Command::Scope {
+                    index: output.index,
+                    on: false,
+                });
+            }
+        }
         run.plots
             .lock()
             .unwrap_or_else(|e| e.into_inner())

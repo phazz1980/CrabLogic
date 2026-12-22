@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import * as api from "@crab/shared/api";
 import type { DebugFrame, DebugText, DebugValue, DiagInfo, JobEvent, Status, Tree } from "@crab/shared/api";
 import { reportFromBuildError, reportFromCheck, reportSummary, type CheckReport } from "@crab/shared/checkreport";
-import { AppBar } from "@/components/AppBar";
+import { AppBar, type AppNotice } from "@/components/AppBar";
 import { createSidebarSections, SidebarSectionScope } from "@/components/collapseGroups";
 import { BoardEditorDialog } from "@/components/BoardEditorDialog";
 import { BottomPanel, type LogEntry } from "@/components/BottomPanel";
@@ -31,6 +31,7 @@ import { WebFrame } from "@/components/WebFrame";
 import type { SimSetFn } from "@/logic/simContext";
 import { setSimFrame } from "@/logic/simStore";
 import { debugToSimFrame } from "@crab/shared/debugFrame";
+import { DebugPlayback } from "@/debugPlayback";
 import { isWrongPassword, needsPassword } from "@crab/shared/pullPassword";
 import { BlockDialog } from "@/logic/BlockDialog";
 import { CheckPanel } from "@/logic/CheckPanel";
@@ -141,20 +142,8 @@ function CentreArea({
 }: CentreAreaProps) {
   if (mode === "logic") {
     const hasRows = report != null && report.errors.length + report.warnings.length > 0;
-    return (
+  return (
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {debugFocus && (
-          <div role="status" className="flex shrink-0 items-center gap-2 bg-amber-300 px-3 py-1.5 text-xs text-amber-950">
-            <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-amber-950" />
-            <strong className="shrink-0 uppercase tracking-wide">Режим отладки</strong>
-            <span className="truncate">Схема заблокирована для редактирования</span>
-            <button
-              type="button"
-              className="ml-auto rounded border border-amber-900/40 px-2 py-0.5 font-medium hover:bg-amber-100"
-              onClick={() => void invoke("open_plot", { port: null }).catch((e) => window.alert(errorText(e)))}
-            >Графики</button>
-          </div>
-        )}
         <LogicCanvas
           debugOn={debugFocus}
           onOpenDebugParams={onOpenDebugParams}
@@ -286,12 +275,13 @@ export default function App() {
   }, []);
   const clearLog = useCallback(() => setLogEntries([]), []);
   const [associationWarning, setAssociationWarning] = useState<"missing" | "other" | null>(null);
+  const [dismissedNotices, setDismissedNotices] = useState<string[]>([]);
   useEffect(() => {
     let active = true;
     void api.projectFileAssociation().then((status) => {
       if (active && (status === "missing" || status === "other")) setAssociationWarning(status);
     }).catch(() => undefined);
-    return () => { active = false; };
+  return () => { active = false; };
   }, []);
 
   const showInfo = useCallback(
@@ -354,6 +344,39 @@ export default function App() {
   const [debugValues, setDebugValues] = useState<{ values: DebugValue[]; texts: DebugText[] }>({ values: [], texts: [] });
 
   const lastFirmwareWarning = useRef<string | null>(null);
+  const playbackRef = useRef(new DebugPlayback());
+  const playbackTimerRef = useRef<number | null>(null);
+  const lastPlaybackFrameRef = useRef<DebugFrame | null>(null);
+
+  const stopPlayback = useCallback(() => {
+    if (playbackTimerRef.current !== null) {
+      window.clearTimeout(playbackTimerRef.current);
+      playbackTimerRef.current = null;
+    }
+    lastPlaybackFrameRef.current = null;
+  }, []);
+
+  useEffect(() => stopPlayback, [stopPlayback]);
+
+  const schedulePlayback = useCallback(() => {
+    if (playbackTimerRef.current !== null) return;
+    const tick = () => {
+      playbackTimerRef.current = null;
+      if (document.hidden) return;
+      const now = performance.now();
+      const playback = playbackRef.current;
+      const rendered = playback.frameAt(now);
+      if (rendered && rendered.connected && rendered !== lastPlaybackFrameRef.current) {
+        lastPlaybackFrameRef.current = rendered;
+        setSimFrame(debugToSimFrame(rendered));
+      }
+      if (playback.hasPending(now)) {
+        // 100 ms (10 fps) keeps canvas blinking clear while cutting React Flow redraw CPU load.
+        playbackTimerRef.current = window.setTimeout(tick, 100);
+      }
+    };
+    playbackTimerRef.current = window.setTimeout(tick, 100);
+  }, []);
 
   /** A debug frame: values go to the canvas store, the state changes only when the summary does. */
   const applyDebugFrame = useCallback((frame: DebugFrame) => {
@@ -374,8 +397,22 @@ export default function App() {
       forced: frame.forced,
       address: frame.address,
     };
-    if (frame.connected) setSimFrame(debugToSimFrame(frame));
-    else if (debugOnRef.current) setSimFrame(null);
+    const now = performance.now();
+    const playback = playbackRef.current;
+    if (frame.connected) {
+      playback.push(frame, now);
+      const rendered = playback.frameAt(now) ?? frame;
+      if (!document.hidden && rendered !== lastPlaybackFrameRef.current) {
+        lastPlaybackFrameRef.current = rendered;
+        setSimFrame(debugToSimFrame(rendered));
+      }
+      if (!document.hidden && playback.hasPending(now)) schedulePlayback();
+      else stopPlayback();
+    } else if (debugOnRef.current) {
+      stopPlayback();
+      playback.reset();
+      setSimFrame(null);
+    }
     // Once, on connect: the backend refuses schema edits until the link is closed.
     if (frame.connected && !debugOnRef.current) showInfo(DEBUG_LOCK_NOTICE);
     setDebugDiag((prev) => (JSON.stringify(prev) === JSON.stringify(frame.diag) ? prev : frame.diag));
@@ -390,7 +427,7 @@ export default function App() {
     }
     debugOnRef.current = frame.connected;
     setDebugInfo((prev) => (prev && JSON.stringify(prev) === JSON.stringify(info) ? prev : info));
-  }, [appendLog, showInfo]);
+  }, [appendLog, schedulePlayback, showInfo, stopPlayback]);
 
   // Request sequence: only the newest response may set the status and the tree.
   const seq = useRef(0);
@@ -867,7 +904,7 @@ export default function App() {
         setNewProjectVisible(true);
       })
       .catch(showError);
-    return () => { active = false; };
+  return () => { active = false; };
   }, [openExampleHere, showError]);
 
   /** The new project is open: the status, tree and canvas are read again. */
@@ -948,7 +985,7 @@ export default function App() {
         if (alive) setAutosaveMinutes(s.autosave_minutes);
       })
       .catch(showError);
-    return () => {
+  return () => {
       alive = false;
     };
   }, [showError]);
@@ -963,7 +1000,7 @@ export default function App() {
         e.preventDefault();
       }
     });
-    return () => void un.then((f) => f());
+  return () => void un.then((f) => f());
   }, [demoMode]);
 
   useEffect(() => {
@@ -971,7 +1008,7 @@ export default function App() {
     const id = window.setInterval(() => {
       autosave();
     }, autosaveMinutes * 60_000);
-    return () => window.clearInterval(id);
+  return () => window.clearInterval(id);
   }, [demoMode, autosaveMinutes, status?.dirty, status?.path, autosave]);
 
   // Keyboard shortcuts: Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+O open.
@@ -1026,8 +1063,52 @@ export default function App() {
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+  return () => window.removeEventListener("keydown", onKey);
   }, [demoMode, save, saveAs, undo, redo, check, upload, busy, status?.name, requestNewProject, requestOpen, leftPinned, rightPinned, setLeftPinned, setRightPinned]);
+
+  const appNotices: AppNotice[] = [];
+  const dismissNotice = (id: string) =>
+    setDismissedNotices((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  if (associationWarning && !dismissedNotices.includes("association")) {
+    appNotices.push({
+      id: "association",
+      text:
+        associationWarning === "missing"
+          ? "Windows не нашла программу для открытия файлов .crab."
+          : "Файлы .crab открываются другой программой или другой копией CrabLogic.",
+      action: {
+        label: "Настройки",
+        onClick: () => {
+          setAssociationWarning(null);
+          setSettingsTab("editor");
+        },
+      },
+      onDismiss: () => setAssociationWarning(null),
+    });
+  }
+  if (debugInfo?.connected) {
+    if (debugInfo.firmware_mismatch && !dismissedNotices.includes("firmware-mismatch")) {
+      appNotices.push({
+        id: "firmware-mismatch",
+        text: firmwareWarning(debugInfo.firmware_mismatch),
+        onDismiss: () => dismissNotice("firmware-mismatch"),
+      });
+    }
+    if (debugInfo.safe_mode && !dismissedNotices.includes("safe-mode")) {
+      appNotices.push({
+        id: "safe-mode",
+        text: safeModeWarning(debugInfo.safe_mode),
+        onDismiss: () => dismissNotice("safe-mode"),
+      });
+    }
+    if (debugInfo.text_debug_unavailable && !dismissedNotices.includes("text-debug-unavailable")) {
+      appNotices.push({
+        id: "text-debug-unavailable",
+        text: "Прошивка на плате не передаёт текстовые значения в отладку.",
+        onDismiss: () => dismissNotice("text-debug-unavailable"),
+      });
+    }
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -1076,31 +1157,11 @@ export default function App() {
         debugForced={debugInfo?.forced ?? 0}
         onToggleDebug={activateDebug}
         onReleaseDebug={releaseDebug}
+        notices={appNotices}
       />
-
-      {associationWarning && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-foreground">
-          <span role="status" className="flex-1">
-            {associationWarning === "missing"
-              ? "Windows не нашла программу для открытия файлов .crab."
-              : "Файлы .crab открываются другой программой или другой копией CrabLogic."}
-          </span>
-          <button type="button" className="rounded border px-2 py-0.5" onClick={() => { setAssociationWarning(null); setSettingsTab("editor"); }}>Настройки</button>
-          <button type="button" className="rounded px-2 py-0.5" onClick={() => setAssociationWarning(null)}>Скрыть</button>
-        </div>
-      )}
 
       {changesDialog}
       {reminder}
-      {debugInfo?.connected && (debugInfo.firmware_mismatch || debugInfo.safe_mode || debugInfo.text_debug_unavailable) && (
-        <div role="status" className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm text-foreground">
-          {debugInfo.firmware_mismatch && (
-            <div>{firmwareWarning(debugInfo.firmware_mismatch)}</div>
-          )}
-          {debugInfo.safe_mode && <div>{safeModeWarning(debugInfo.safe_mode)}</div>}
-          {debugInfo.text_debug_unavailable && <div>Прошивка на плате не передаёт текстовые значения в отладку.</div>}
-        </div>
-      )}
       <div className="flex min-h-0 flex-1">
         <DebugReadPanel active={debugOn}>
         <ProjectPanel

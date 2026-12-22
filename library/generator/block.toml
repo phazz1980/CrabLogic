@@ -20,7 +20,6 @@ fast = true
 [[param]]
 name = "time_on"
 type = "duration"
-when = "not single_cycle"
 default = "500ms"
 min = 1
 description = "Время включённого состояния"

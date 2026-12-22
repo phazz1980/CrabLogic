@@ -33,12 +33,14 @@ export interface AutoHidePanelProps {
   openRequest?: number;
   /** A column before the content (the view switcher), `LEAD_WIDTH` wide; it hides with the panel. */
   lead?: ReactNode;
+  /** Optional header replacement (e.g. tabs placed directly in the header row). */
+  headerContent?: ReactNode;
   headerActions?: ReactNode;
   children: ReactNode;
 }
 
-/** Width of the `lead` column (NavRail `w-16`). */
-const LEAD_WIDTH = 64;
+/** Width of the `lead` column (NavRail `w-10`). */
+const LEAD_WIDTH = 40;
 
 /**
  * A side panel that is either docked (pinned) or collapsed to a strip at its edge. Unpinned, it
@@ -53,6 +55,7 @@ export function AutoHidePanel({
   onPinnedChange,
   openRequest = 0,
   lead,
+  headerContent,
   headerActions,
   children,
 }: AutoHidePanelProps) {
@@ -178,7 +181,11 @@ export function AutoHidePanel({
         {lead}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+            {headerContent ? (
+              <div className="min-w-0 flex-1">{headerContent}</div>
+            ) : (
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+            )}
             {headerActions}
             {pinButton}
           </div>

@@ -29,6 +29,8 @@ static NEXT_TUNE_SESSION: AtomicU32 = AtomicU32::new(1);
 pub const DEBUG_EVENT: &str = "debug";
 /// How often the relay looks at the session: frames go out only when they changed.
 const FRAME_EVERY: Duration = Duration::from_millis(100);
+/// Playback delay for buffered signal history, matching `crab-editor` (`SHOW_DELAY`).
+const SHOW_DELAY_MS: f64 = 350.0;
 
 /// The port monitor shows the console of the debug session instead of opening the port (a COM port
 /// has one owner): set while the monitor tab is attached to a running session.
@@ -114,6 +116,26 @@ pub struct DebugPort {
     pub forced: bool,
 }
 
+/// One timestamped signal sample for buffered playback on the canvas.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DebugSample {
+    /// Milliseconds since session start (`live.clock`).
+    pub t: f64,
+    /// `bool` for events, number for `int`/`float` samples.
+    pub v: Json,
+}
+
+/// Fresh history points since the previous relayed frame.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DebugTimeline {
+    /// Current session time in milliseconds (`live.clock.elapsed()`).
+    pub now_ms: f64,
+    /// How far behind `now_ms` the front end plays buffered samples.
+    pub delay_ms: f64,
+    /// New samples keyed by `"block.port"`.
+    pub samples: BTreeMap<String, Vec<DebugSample>>,
+}
+
 /// Payload of a `debug` event (also returned by `debug_connect`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DebugFrame {
@@ -139,6 +161,9 @@ pub struct DebugFrame {
     pub address: Option<String>,
     /// Outputs by `"block.port"`.
     pub ports: BTreeMap<String, DebugPort>,
+    /// Fresh timestamped samples for smooth buffered playback on the canvas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<DebugTimeline>,
 }
 
 /// Installed and bundled master versions for the selected board.
@@ -308,7 +333,100 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
                 (o.key.clone(), port)
             })
             .collect(),
+        timeline: None,
     }
+}
+
+/// Cursor tracking the last history timestamp sent for each output during one connection epoch.
+struct TimelineCursor {
+    epoch: u64,
+    last_t_ms: Vec<f64>,
+}
+
+impl TimelineCursor {
+    fn new(len: usize) -> Self {
+        Self {
+            epoch: u64::MAX,
+            last_t_ms: vec![f64::NEG_INFINITY; len],
+        }
+    }
+
+    fn reset(&mut self, epoch: u64, len: usize) {
+        self.epoch = epoch;
+        self.last_t_ms.clear();
+        self.last_t_ms.resize(len, f64::NEG_INFINITY);
+    }
+}
+
+/// Max new samples attached per port in a single relayed frame.
+const MAX_SAMPLES_PER_PORT: usize = 64;
+
+/// Collects history samples newer than `cursor` for smooth buffered playback on the canvas.
+fn collect_timeline(
+    live: &Live,
+    outputs: &[Output],
+    now_ms: f64,
+    cursor: &mut TimelineCursor,
+) -> Option<DebugTimeline> {
+    if !live.connected || live.schema_matches != Some(true) {
+        return None;
+    }
+    if cursor.epoch != live.tune_epoch || cursor.last_t_ms.len() != outputs.len() {
+        cursor.reset(live.tune_epoch, outputs.len());
+    }
+    let mut samples = BTreeMap::new();
+    for (slot, o) in outputs.iter().enumerate() {
+        if o.text.is_some() {
+            continue;
+        }
+        if live
+            .forced
+            .get(o.var.unwrap_or(o.index))
+            .is_some_and(Option::is_some)
+        {
+            continue;
+        }
+        if o.ty == SignalType::Bool && !live.events {
+            continue;
+        }
+        let Some(h) = live.history.get(o.index) else {
+            continue;
+        };
+        let last = cursor.last_t_ms[slot];
+        let start = h.partition_point(|(t, _)| *t * 1000.0 <= last);
+        if start >= h.len() {
+            continue;
+        }
+        let slice = &h[start..];
+        let trim = slice.len().saturating_sub(MAX_SAMPLES_PER_PORT);
+        let mut pts = Vec::with_capacity(slice.len() - trim);
+        let mut newest = last;
+        for &(t_s, y) in &slice[trim..] {
+            let t_ms = t_s * 1000.0;
+            if !t_ms.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let v = match o.ty {
+                SignalType::Bool => json!(y != 0.0),
+                SignalType::Int => json!(y.round() as i32),
+                _ => match serde_json::Number::from_f64(y) {
+                    Some(n) => Json::Number(n),
+                    None => continue,
+                },
+            };
+            newest = t_ms;
+            pts.push(DebugSample { t: t_ms, v });
+        }
+        if !pts.is_empty() {
+            cursor.last_t_ms[slot] = newest;
+            samples.insert(o.key.clone(), pts);
+        }
+    }
+    (!samples.is_empty()).then_some(DebugTimeline {
+        now_ms,
+        delay_ms: SHOW_DELAY_MS,
+        samples,
+    })
 }
 
 /// The frame after a disconnect: nothing is connected, nothing is forced.
@@ -328,6 +446,7 @@ fn off_frame() -> DebugFrame {
         forced: 0,
         address: None,
         ports: BTreeMap::new(),
+        timeline: None,
     }
 }
 
@@ -376,6 +495,7 @@ fn relay_frames(
     bundled: Option<String>,
 ) {
     let mut prev: Option<DebugFrame> = None;
+    let mut cursor = TimelineCursor::new(outputs.len());
     let mut seen = 0;
     while !stop.load(Ordering::Acquire) {
         thread::sleep(FRAME_EVERY);
@@ -393,6 +513,10 @@ fn relay_frames(
                 firmware_mismatch(live.master_id.as_deref(), bundled.as_deref());
         }
         (next.values, next.texts) = crate::watch::values_of(&live, &watch);
+        if let Some(clock) = live.clock {
+            let now_ms = clock.elapsed().as_secs_f64() * 1000.0;
+            next.timeline = collect_timeline(&live, &outputs, now_ms, &mut cursor);
+        }
         // Lines are counted always, so the monitor attached later starts from the present.
         let fresh: Vec<String> = live.console_after(seen).to_vec();
         seen = live.console_total;
@@ -407,9 +531,12 @@ fn relay_frames(
                 },
             );
         }
-        if prev.as_ref() != Some(&next) {
+        let has_samples = next.timeline.is_some();
+        let mut comparable = next.clone();
+        comparable.timeline = None;
+        if has_samples || prev.as_ref() != Some(&comparable) {
             let _ = app.emit(DEBUG_EVENT, &next);
-            prev = Some(next);
+            prev = Some(comparable);
         }
     }
 }
@@ -815,5 +942,82 @@ mod tests {
             Ok(Value::Float(0.5))
         );
         assert!(value_of(SignalType::Float, &json!("x")).is_err());
+    }
+
+    #[test]
+    fn collect_timeline_sends_only_new_samples_and_skips_forced() {
+        let outputs = vec![
+            Output {
+                index: 0,
+                key: "b.q".to_owned(),
+                ty: SignalType::Bool,
+                var: None,
+                text: None,
+            },
+            Output {
+                index: 1,
+                key: "c.n".to_owned(),
+                ty: SignalType::Int,
+                var: None,
+                text: None,
+            },
+            Output {
+                index: 2,
+                key: "f.x".to_owned(),
+                ty: SignalType::Float,
+                var: None,
+                text: None,
+            },
+        ];
+        let mut cursor = TimelineCursor::new(outputs.len());
+        let live = test_live(|live| {
+            live.connected = true;
+            live.schema_matches = Some(true);
+            live.events = true;
+            live.tune_epoch = 1;
+            live.forced = vec![None, Some(Value::Int(9)), None];
+            live.history = vec![
+                vec![(0.6, 0.0), (0.7, 1.0)],
+                vec![(0.6, 1.0), (0.8, 2.0)],
+                vec![(0.6, 1.25), (0.8, f64::NAN), (0.9, 2.5)],
+            ];
+        });
+
+        let tl = collect_timeline(&live, &outputs, 1000.0, &mut cursor).unwrap();
+        assert_eq!(tl.delay_ms, SHOW_DELAY_MS);
+        assert_eq!(tl.samples["b.q"].len(), 2);
+        assert_eq!(tl.samples["b.q"][1].v, json!(true));
+        // Forced port is bypassed.
+        assert!(!tl.samples.contains_key("c.n"));
+        // NaN is filtered out.
+        assert_eq!(tl.samples["f.x"].len(), 2);
+        assert_eq!(tl.samples["f.x"][1].v, json!(2.5));
+
+        // Same history produces no redundant timeline.
+        assert!(collect_timeline(&live, &outputs, 1100.0, &mut cursor).is_none());
+
+        // A new epoch resets the cursor.
+        let mut next_live = live.clone();
+        next_live.tune_epoch = 2;
+        assert!(collect_timeline(&next_live, &outputs, 1200.0, &mut cursor).is_some());
+    }
+
+    #[test]
+    fn collect_timeline_skips_bool_without_events() {
+        let outputs = vec![Output {
+            index: 0,
+            key: "b.q".to_owned(),
+            ty: SignalType::Bool,
+            var: None,
+            text: None,
+        }];
+        let mut cursor = TimelineCursor::new(1);
+        let live = test_live(|live| {
+            live.connected = true;
+            live.schema_matches = Some(true);
+            live.events = false;
+            live.history = vec![vec![(0.5, 1.0)]];
+        });
+        assert!(collect_timeline(&live, &outputs, 1000.0, &mut cursor).is_none());
     }
 }

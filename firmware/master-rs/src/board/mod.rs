@@ -1094,6 +1094,10 @@ impl Master {
             Ok(Command::Outputs { name, count }) => snapshot::answer_outputs(&name, count),
             Ok(Command::DebugText { name, slot }) => snapshot::answer_debug_text(&name, slot),
             Ok(Command::Events { name }) => snapshot::answer_events(&name),
+            Ok(Command::ScopeAdd { name, slot }) => snapshot::scope_add(&name, slot),
+            Ok(Command::ScopeDel { name, slot }) => snapshot::scope_del(&name, slot),
+            Ok(Command::ScopeClear) => snapshot::scope_clear(),
+            Ok(Command::ScopeRead) => snapshot::answer_scope_read(),
             Ok(Command::Force { name, index, word }) => self.force(&name, index, word),
             Ok(Command::Unforce { name, index }) => self.unforce(&name, index),
             Ok(Command::Reset { name }) => self.reset(&name),
@@ -1284,6 +1288,7 @@ impl Master {
             st.qlost = s.handle.map_or(0, |h| self.kernel.bus().lost(h));
             view.stats = st;
         }
+        snapshot::record_scope(devices::millis() as u32, &snap.modules);
         match &mut snap.cycle {
             Some(c) => c.clone_from(&self.cycle),
             None => snap.cycle = Some(self.cycle.clone()),

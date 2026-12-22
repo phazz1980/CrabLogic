@@ -23,23 +23,18 @@ export function NavRail({ mode, onModeChange, webEnabled = false }: NavRailProps
   const item = ({ mode: itemMode, label, icon: Icon }: (typeof ITEMS)[number]) => {
     const selected = itemMode === mode;
     return (
-      <Tooltip key={itemMode} content={label} className="w-full justify-center">
+      <Tooltip key={itemMode} content={label} align="start" className="w-full justify-center">
         <button
           type="button"
           aria-label={label}
           aria-current={selected ? "page" : undefined}
           onClick={() => onModeChange(itemMode)}
-          className="flex flex-col items-center gap-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            "flex size-8 items-center justify-center rounded-[4px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+            selected ? "bg-secondary text-secondary-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+          )}
         >
-          <span
-            className={cn(
-              "flex h-8 w-14 items-center justify-center rounded-[4px] transition-colors",
-              selected ? "bg-secondary text-secondary-foreground" : "text-muted-foreground hover:bg-accent/60",
-            )}
-          >
-            <Icon className="size-5" />
-          </span>
-          <span className="text-[11px] leading-none">{label}</span>
+          <Icon className="size-4" />
         </button>
       </Tooltip>
     );
@@ -47,23 +42,20 @@ export function NavRail({ mode, onModeChange, webEnabled = false }: NavRailProps
   return (
     <nav
       aria-label="Разделы"
-      className="flex w-16 shrink-0 flex-col items-center gap-2 border-r border-border bg-card py-3 text-card-foreground"
+      className="flex w-10 shrink-0 flex-col items-center gap-1.5 border-r border-border bg-card py-2 text-card-foreground"
     >
       {ITEMS.filter((i) => i.mode !== "panel" && (i.mode !== "web" || webEnabled)).map(item)}
 
-      <div className="mt-auto flex flex-col items-center gap-2">
+      <div className="mt-auto flex flex-col items-center gap-1.5">
         {ITEMS.filter((i) => i.mode === "panel").map(item)}
-        <Tooltip content="Справка (скоро)" className="justify-center">
+        <Tooltip content="Справка (скоро)" align="start" className="justify-center">
           <button
             type="button"
             aria-label="Справка"
             disabled
-            className="flex flex-col items-center gap-1 text-muted-foreground opacity-40"
+            className="flex size-8 items-center justify-center rounded-[4px] text-muted-foreground opacity-40"
           >
-            <span className="flex h-8 w-14 items-center justify-center rounded-[4px]">
-              <CircleHelp className="size-5" />
-            </span>
-            <span className="text-[11px] leading-none">Справка</span>
+            <CircleHelp className="size-4" />
           </button>
         </Tooltip>
       </div>

@@ -6,9 +6,9 @@ export interface TooltipProps {
   content: string;
   children: React.ReactElement;
   className?: string;
-  /** Which edge of the trigger the tooltip lines up with; `end` keeps it inside the window
-   * for buttons at the right edge. */
-  align?: "center" | "end";
+  /** Which edge of the trigger the tooltip lines up with; `start`/`end` keep it inside the window
+   * for buttons near the left or right edge. */
+  align?: "start" | "center" | "end";
 }
 
 /**
@@ -24,7 +24,7 @@ export function Tooltip({ content, children, className, align = "center" }: Tool
         role="tooltip"
         className={cn(
           "pointer-events-none absolute top-full z-50 mt-1.5 hidden whitespace-nowrap rounded-md bg-inverse-surface px-2 py-1 text-xs text-inverse-on-surface shadow-md group-hover/tip:block group-focus-within/tip:block",
-          align === "end" ? "right-0" : "left-1/2 -translate-x-1/2",
+          align === "end" ? "right-0" : align === "start" ? "left-0" : "left-1/2 -translate-x-1/2",
         )}
       >
         {content}

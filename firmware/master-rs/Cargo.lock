@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "crab-kernel"
-version = "2.9.4"
+version = "2.10.1"
 dependencies = [
  "libm",
 ]
@@ -367,11 +367,11 @@ dependencies = [
 
 [[package]]
 name = "crab-netfind"
-version = "2.9.4"
+version = "2.10.1"
 
 [[package]]
 name = "crab-sparkplug"
-version = "2.9.4"
+version = "2.10.1"
 
 [[package]]
 name = "crc32fast"

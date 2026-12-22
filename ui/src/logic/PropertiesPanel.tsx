@@ -229,6 +229,9 @@ export function ParamField({
   blockKind,
   busPin,
   onCommit,
+  onToggleInput,
+  showInputCol = false,
+  disabled = false,
   stacked = false,
 }: {
   param: ParamInfo;
@@ -236,6 +239,12 @@ export function ParamField({
   /** The pin the shared I²C bus gives this parameter (SDA / SCL of a display); shown when the block holds none. */
   busPin?: number;
   onCommit: (v: unknown) => void;
+  /** Called when the user toggles turning this parameter into a block input. */
+  onToggleInput?: (on: boolean) => void;
+  /** Reserves a narrow right column so the input toggles stay aligned across rows. */
+  showInputCol?: boolean;
+  /** Renders the row visibly but disables editing (e.g. `time_on` when `single_cycle` is enabled). */
+  disabled?: boolean;
   stacked?: boolean;
 }) {
   const savedKeys = useSavedKeys(param.saved_for ? blockKind : undefined, param.saved_for ?? undefined);
@@ -307,11 +316,18 @@ export function ParamField({
 
   const hint = [param.description, param.as_input ? "Можно подать со входа блока." : ""].filter(Boolean).join("\n");
   const { handlers, note } = useHoverNote(hint);
+  const canToggle = Boolean(onToggleInput && (param.can_input || param.as_input));
   return (
     <div
+      aria-disabled={disabled || undefined}
       className={cn(
-        "rounded-md px-1 py-0.5 hover:bg-accent/40",
-        stacked ? "flex flex-col gap-0.5" : "grid grid-cols-[minmax(0,1fr)_13rem] items-center gap-2",
+        "rounded-md px-1 py-0.5",
+        disabled ? "pointer-events-none opacity-50" : "hover:bg-accent/40",
+        stacked
+          ? "flex flex-col gap-0.5"
+          : showInputCol
+            ? "grid grid-cols-[minmax(0,1fr)_13rem_1.25rem] items-center gap-2"
+            : "grid grid-cols-[minmax(0,1fr)_13rem] items-center gap-2",
       )}
       {...handlers}
     >
@@ -320,6 +336,22 @@ export function ParamField({
         {param.as_input && <span className="ml-1 text-[11px] text-muted-foreground">⇠</span>}
       </span>
       <div className="flex min-w-0 items-center">{control}</div>
+      {!stacked && showInputCol && (
+        <div className="flex items-center justify-center">
+          {canToggle ? (
+            <input
+              type="checkbox"
+              className="size-3.5 cursor-pointer accent-primary"
+              checked={param.as_input}
+              title={param.as_input ? "Убрать вход блока" : "Сделать входом блока"}
+              aria-label={`Сделать «${param.label}» входом`}
+              onChange={(e) => onToggleInput?.(e.target.checked)}
+            />
+          ) : (
+            <span className="size-3.5" aria-hidden="true" />
+          )}
+        </div>
+      )}
       {note}
     </div>
   );
@@ -470,6 +502,16 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
   };
 
   /** The write enable En of a variable block: only this block gets the input. */
+  const setParamInput = async (name: string, on: boolean) => {
+    if (!info) return;
+    try {
+      await api.runCommand("set_param_input", { block: info.id, param: name, on });
+    } catch (e) {
+      onError(e);
+    }
+    await onEdited();
+  };
+
   const setWriteEnable = async (on: boolean) => {
     if (!info) return;
     try {
@@ -580,8 +622,8 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
           )}
           {info.params.length === 0 && !info.widgets?.length && !varBlock ? (
             <div className="px-1 text-xs text-muted-foreground">У блока нет параметров.</div>
-          ) : (
-            info.params
+          ) : (() => {
+            const visibleParams = info.params
               .filter((p) => !(varBlock && p.name === WRITE_ENABLE))
               .filter((p) => {
                 if (info.kind !== "zigbee_on_off" && info.kind !== "zigbee_sensor_probe") return true;
@@ -590,17 +632,44 @@ export function PropertiesPanel({ blockId, revision, onEdited, onError }: Proper
                 if (!assigned) return p.name !== "endpoint";
                 if (info.kind === "zigbee_on_off") return !["profile", "slot"].includes(p.name);
                 return !["device_kind", "profile", "slot"].includes(p.name);
-              })
-              .map((p) => (
-                <ParamField
-                  key={`${p.name}:${revision}`}
-                  param={p}
-                  blockKind={info.kind}
-                  busPin={onBus && bus ? (p.name === "sda" ? bus.sda : p.name === "scl" ? bus.scl : undefined) : undefined}
-                  onCommit={(v) => void setParam(p.name, v)}
-                />
-              ))
-          )}
+              });
+            const hasInputCol = visibleParams.some((p) => p.can_input || p.as_input);
+            const genSingleCycle =
+              info.kind === "generator" &&
+              info.params.find((param) => param.name === "single_cycle")?.value === true;
+            // Keep the `single_cycle` toggle below `time_on` and `time_off`/`period` so switching
+            // modes swaps only the second input row and never makes the toggle jump vertically.
+            const orderedParams =
+              info.kind === "generator"
+                ? [
+                    ...visibleParams.filter((p) => p.name !== "single_cycle"),
+                    ...visibleParams.filter((p) => p.name === "single_cycle"),
+                  ]
+                : visibleParams;
+            return (
+              <>
+                {hasInputCol && (
+                  <div className="grid grid-cols-[minmax(0,1fr)_13rem_1.25rem] items-center gap-2 px-1 text-[10px] text-muted-foreground">
+                    <span />
+                    <span />
+                    <span className="text-center" title="Сделать параметр входом блока">⇠</span>
+                  </div>
+                )}
+                {orderedParams.map((p) => (
+                  <ParamField
+                    key={`${p.name}:${revision}`}
+                    param={p}
+                    blockKind={info.kind}
+                    busPin={onBus && bus ? (p.name === "sda" ? bus.sda : p.name === "scl" ? bus.scl : undefined) : undefined}
+                    onCommit={(v) => void setParam(p.name, v)}
+                    showInputCol={hasInputCol}
+                    disabled={genSingleCycle && p.name === "time_on"}
+                    onToggleInput={(on) => void setParamInput(p.name, on)}
+                  />
+                ))}
+              </>
+            );
+          })()}
         </CardContent>
       </Card>
       {busOpen && bus && <I2cDialog bus={bus} onClose={() => setBusOpen(false)} onSaved={onEdited} />}

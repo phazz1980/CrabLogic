@@ -125,15 +125,20 @@ function PortHandle({
   const onPortMenu = useContext(PortMenuContext);
   const color = portColor(port);
   const isInput = side === "in";
+  // Distinct magenta ring for inverted ports so they stand out from orange float and other signal colours.
   const style = port.inverted
-    ? { background: "var(--md-surface-container-high)", border: `1.5px solid ${color}` }
+    ? {
+        background: "var(--background)",
+        border: "2.5px solid #ec4899",
+        boxShadow: "0 0 0 1px var(--background)",
+      }
     : { background: color, border: "none" };
   return (
     <Handle
       type={isInput ? "target" : "source"}
       position={isInput ? Position.Left : Position.Right}
       id={isInput ? inHandle(port.name) : outHandle(port.name)}
-      className="!h-2.5 !w-2.5 !rounded-full"
+      className={cn("!rounded-full", port.inverted ? "!h-3 !w-3" : "!h-2.5 !w-2.5")}
       // The port's own menu, not the block's.
       onContextMenu={(e) => {
         e.preventDefault();
@@ -143,7 +148,9 @@ function PortHandle({
       style={{
         ...style,
         top,
-        ...(isInput ? { left: -5 } : { right: -5 }),
+        ...(isInput
+          ? { left: port.inverted ? -6 : -5 }
+          : { right: port.inverted ? -6 : -5 }),
       }}
     />
   );

@@ -10,7 +10,9 @@ use crab_kernel::host::OutputEvent;
 use crab_master_rs::boot_guard;
 use crab_master_rs::cycle::Cycle;
 use crab_master_rs::journal_lease::active;
-use crab_master_rs::protocol::{format_debug_text, format_events, format_outputs};
+use crab_master_rs::protocol::{
+    format_debug_text, format_events, format_outputs, format_scope_line,
+};
 use esp_idf_svc::sys;
 
 use super::spin::{Guard, Spin};
@@ -20,6 +22,146 @@ use super::{devices, free_heap, retain, MODCAPS};
 pub const JOURNAL_LINES: usize = 16;
 /// Output events kept per module until an `ev` takes them.
 pub const EVENTS: usize = 64;
+/// Maximum simultaneously captured numeric channels (`scope`).
+pub const SCOPE_CHANNELS: usize = 4;
+/// Fixed ring buffer depth per scope channel (~512 B each, zero allocations in scan).
+pub const SCOPE_SAMPLES: usize = 64;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ScopeSample {
+    word: u32,
+    ms: u32,
+}
+
+struct ScopeChannel {
+    module: String,
+    slot: usize,
+    buf: [ScopeSample; SCOPE_SAMPLES],
+    head: usize,
+    len: usize,
+    lost: u32,
+    last_word: u32,
+    has_last: bool,
+}
+
+impl ScopeChannel {
+    fn new(module: String, slot: usize) -> Self {
+        Self {
+            module,
+            slot,
+            buf: [ScopeSample::default(); SCOPE_SAMPLES],
+            head: 0,
+            len: 0,
+            lost: 0,
+            last_word: 0,
+            has_last: false,
+        }
+    }
+
+    fn record(&mut self, word: u32, ms: u32) {
+        if self.has_last && word == self.last_word {
+            return;
+        }
+        self.has_last = true;
+        self.last_word = word;
+        let tail = (self.head + self.len) % SCOPE_SAMPLES;
+        self.buf[tail] = ScopeSample { word, ms };
+        if self.len == SCOPE_SAMPLES {
+            self.head = (self.head + 1) % SCOPE_SAMPLES;
+            self.lost = self.lost.saturating_add(1);
+        } else {
+            self.len += 1;
+        }
+    }
+
+    fn drain(&mut self, out: &mut Vec<(u32, u32)>) -> u32 {
+        out.clear();
+        for i in 0..self.len {
+            let s = self.buf[(self.head + i) % SCOPE_SAMPLES];
+            out.push((s.word, s.ms));
+        }
+        self.head = 0;
+        self.len = 0;
+        core::mem::take(&mut self.lost)
+    }
+}
+
+static SCOPE: Spin<[Option<ScopeChannel>; SCOPE_CHANNELS]> = Spin::new([None, None, None, None]);
+
+/// Adds a numeric output to the fixed scope capture table.
+pub fn scope_add(module: &str, slot: usize) {
+    let mut channels = SCOPE.lock_wait();
+    if channels
+        .iter()
+        .any(|c| c.as_ref().is_some_and(|ch| ch.module == module && ch.slot == slot))
+    {
+        println!("ok");
+        return;
+    }
+    if let Some(empty) = channels.iter_mut().find(|c| c.is_none()) {
+        *empty = Some(ScopeChannel::new(module.to_owned(), slot));
+        println!("ok");
+    } else {
+        println!("err full");
+    }
+}
+
+/// Removes a numeric output from the scope capture table.
+pub fn scope_del(module: &str, slot: usize) {
+    let mut channels = SCOPE.lock_wait();
+    for entry in channels.iter_mut() {
+        if entry
+            .as_ref()
+            .is_some_and(|ch| ch.module == module && ch.slot == slot)
+        {
+            *entry = None;
+        }
+    }
+    println!("ok");
+}
+
+/// Clears all subscribed scope channels.
+pub fn scope_clear() {
+    let mut channels = SCOPE.lock_wait();
+    for entry in channels.iter_mut() {
+        *entry = None;
+    }
+    println!("ok");
+}
+
+/// Called from the scan path after updating `modules`: non-blocking, zero allocations.
+pub fn record_scope(ms: u32, modules: &[ModuleView]) {
+    let Some(mut channels) = SCOPE.try_lock() else {
+        return;
+    };
+    for ch in channels.iter_mut().flatten() {
+        if let Some(m) = modules.iter().find(|m| m.name == ch.module && m.live) {
+            if let Some(&word) = m.outputs.get(ch.slot) {
+                ch.record(word, ms);
+            }
+        }
+    }
+}
+
+/// `scope read`: drains captured samples for all subscribed channels.
+pub fn answer_scope_read() {
+    let now_ms = devices::millis() as u32;
+    let mut lines = Vec::new();
+    {
+        let mut channels = SCOPE.lock_wait();
+        let mut samples = Vec::with_capacity(SCOPE_SAMPLES);
+        for ch in channels.iter_mut().flatten() {
+            let lost = ch.drain(&mut samples);
+            if !samples.is_empty() || lost > 0 {
+                lines.push(format_scope_line(&ch.module, ch.slot, now_ms, lost, &samples));
+            }
+        }
+    }
+    for line in lines {
+        println!("{line}");
+    }
+    println!("ok");
+}
 
 /// The figures of a module that change every step.
 #[derive(Debug, Clone, Copy, Default)]
@@ -232,7 +374,7 @@ pub fn answer_list() {
     // What this master has of the features of the C++ one: step times, modules in flash,
     // output events (`ev`); `aot` is its own: it takes XIP AOT images, built for the CPU named
     // next to it (the editor does not compile for a CPU it does not see here).
-    println!("caps=us,ev,bus,text");
+    println!("caps=us,ev,bus,text,scope");
     println!("modcaps={MODCAPS}");
     // The Rust master is not built per project: the editor reads this prefix as "current".
     println!("id=rs-{}", env!("CARGO_PKG_VERSION"));

@@ -75,9 +75,20 @@ export function DebugParamRow({ param, busy, onApply }: {
   </form>;
 }
 
+const inflightReads = new Map<string, Promise<DebugParams>>();
+
+function readDebugParams(block: string): Promise<DebugParams> {
+  const existing = inflightReads.get(block);
+  if (existing) return existing;
+  const promise = api.debugParams(block).finally(() => {
+    if (inflightReads.get(block) === promise) inflightReads.delete(block);
+  });
+  inflightReads.set(block, promise);
+  return promise;
+}
+
 export function DebugParamsPanel({ block, info, write }: { block: string; info?: api.BlockInfo; write: WriteParam }) {
   const [data, setData] = useState<DebugParams>();
-  const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const token = useRef<object>();
@@ -89,13 +100,13 @@ export function DebugParamsPanel({ block, info, write }: { block: string; info?:
     setPending(false);
     setData(undefined);
     setError("");
-    void api.debugParams(block).then(next => {
+    void readDebugParams(block).then(next => {
       if (token.current === request) setData(next);
     }, e => {
       if (token.current === request) setError(errorText(e));
     });
     return () => { token.current = undefined; };
-  }, [block, refresh]);
+  }, [block]);
 
   async function apply(param: string, value: boolean | number | null) {
     const request = token.current;
@@ -121,10 +132,8 @@ export function DebugParamsPanel({ block, info, write }: { block: string; info?:
   }
 
   return <section aria-busy={pending} className="grid gap-2 text-xs">
-      <div className="flex items-center justify-between gap-2">
+      <div>
         <span>Проект не меняется. Значения действуют до сброса или перезапуска модуля.</span>
-        <Button type="button" size="sm" variant="outline" disabled={pending || (!data && !error)}
-            onClick={() => setRefresh(n => n + 1)}>Перечитать</Button>
       </div>
       {!data && !error && <p role="status">Читаю параметры…</p>}
       {pending && <p role="status">Жду подтверждения платы…</p>}
