@@ -55,6 +55,16 @@ pub fn init() -> Result<(), String> {
 #[cfg(chip = "esp32")]
 static UART_READY: AtomicBool = AtomicBool::new(false);
 
+/// Only crab-io changes UART0, after the last byte at the old rate has left.
+#[cfg(chip = "esp32")]
+pub fn change_baud(rate: u32) -> bool {
+    // SAFETY: UART0 is initialized before crab-io starts. No pointers are retained.
+    unsafe {
+        sys::uart_wait_tx_done(0, sys::configTICK_RATE_HZ / 2) == sys::ESP_OK
+            && sys::uart_set_baudrate(0, rate) == sys::ESP_OK
+    }
+}
+
 /// One line of the master's answer with CR LF. Classic ESP32: a single write to the UART0
 /// driver. Its TX ring buffer stores every write as an item with a header, and the stdout of
 /// ESP-IDF writes byte by byte, so a 2 KB buffer held about 70 characters and a `list` answer

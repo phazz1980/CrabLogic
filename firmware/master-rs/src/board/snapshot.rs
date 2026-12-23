@@ -441,6 +441,9 @@ pub fn answer_list() {
     // What this master has of the features of the C++ one: step times, modules in flash,
     // output events (`ev`); `aot` is its own: it takes XIP AOT images, built for the CPU named
     // next to it (the editor does not compile for a CPU it does not see here).
+    #[cfg(chip = "esp32")]
+    println!("caps=us,bus,text,scope_stream,scope_mask,rate,baud460800");
+    #[cfg(not(chip = "esp32"))]
     println!("caps=us,bus,text,scope_stream,scope_mask,rate");
     println!("modcaps={MODCAPS}");
     // The Rust master is not built per project: the editor reads this prefix as "current".

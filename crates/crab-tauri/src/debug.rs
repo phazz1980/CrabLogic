@@ -277,6 +277,15 @@ fn bind_vars(outputs: &mut [Output], project: &Project, table: &DebugTable) {
 
 /// The frame of the session: what the board reports now.
 fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
+    let version = live
+        .master_id
+        .as_deref()
+        .filter(|_| live.connected && !live.needs_password)
+        .and_then(|id| id.strip_prefix(crab_build::flash::RUST_ID_PREFIX))
+        .filter(|v| !v.is_empty());
+    let baud_rate = live
+        .baud_rate
+        .filter(|_| live.connected && !live.needs_password);
     DebugFrame {
         connected: live.connected,
         online: live.connected && live.schema_matches == Some(true),
@@ -308,7 +317,13 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
             live.master_trip
                 .as_deref()
                 .filter(|_| live.connected && !live.needs_password),
-        ),
+        )
+        .or_else(|| (version.is_some() || baud_rate.is_some()).then(crate::diag::DiagInfo::default))
+        .map(|mut info| {
+            info.master_version = version.map(str::to_owned);
+            info.baud_rate = baud_rate;
+            info
+        }),
         values: Vec::new(),
         texts: Vec::new(),
         forced: live.forced.iter().flatten().count() as u32,
@@ -896,6 +911,24 @@ mod tests {
             frame_of(&live, &outputs).ports["name.out"].value,
             json!("abc")
         );
+    }
+
+    #[test]
+    fn diagnostics_show_only_the_connected_master_version() {
+        let mut live = test_live(|live| {
+            live.connected = true;
+            live.master_id = Some("rs-2.5.9".into());
+            live.baud_rate = Some(460_800);
+        });
+        let version = |live: &Live| frame_of(live, &[]).diag.and_then(|d| d.master_version);
+        assert_eq!(version(&live).as_deref(), Some("2.5.9"));
+        assert_eq!(frame_of(&live, &[]).diag.unwrap().baud_rate, Some(460_800));
+        live.connected = false;
+        assert_eq!(frame_of(&live, &[]).diag.and_then(|d| d.baud_rate), None);
+        assert_eq!(version(&live), None);
+        live.connected = true;
+        live.master_id = Some("legacy".into());
+        assert_eq!(version(&live), None);
     }
 
     #[test]

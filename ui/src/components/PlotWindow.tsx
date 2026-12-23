@@ -11,7 +11,8 @@ type YInputs = { min: string; max: string };
 
 const colors = ["#0284c7", "#0d9488", "#d97706", "#a855f7", "#e11d48"];
 const format = (v?: number) => v == null ? "—" : Number(v.toPrecision(6)).toLocaleString("ru-RU", { maximumFractionDigits: 6 });
-const formatAxis = (v: number) => v.toFixed(1).replace(".", ",");
+const intervals = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 30, 60, 120];
+const formatAxis = (v: number, seconds: number) => v.toFixed(seconds < 0.5 ? 3 : seconds < 5 ? 2 : 1).replace(".", ",");
 type Trace = { points: Sample[]; digital: boolean; lo: number; hi: number };
 
 function TraceCanvas({ traces, now, seconds }: { traces?: Trace[]; now: number; seconds: number }) {
@@ -92,7 +93,7 @@ export function PlotWindow() {
   const [error, setError] = useState("");
   /** Marker positions stored as absolute timestamps (seconds) so zooming preserves them. */
   const [markers, setMarkers] = useState<number[]>([]);
-  const [hoverTime, setHoverTime] = useState<number>();
+  const [hoverFraction, setHoverFraction] = useState<number>();
   /** Optional manual Y-axis bounds keyed by trace name. */
   const [yBounds, setYBounds] = useState<Record<string, YInputs>>({});
   const [hidden, setHidden] = useState(document.hidden);
@@ -102,8 +103,7 @@ export function PlotWindow() {
     return () => document.removeEventListener("visibilitychange", update);
   }, []);
 
-  const history = useMemo(() => new PlotHistory(), [seconds]);
-  const [now, setNow] = useState(0);
+  const [playTime, setNow] = useState(0);
   const latest = useRef(0);
   const session = useRef<number | undefined>(undefined);
   const playing = !paused && !hidden && !error && frame?.online && !!frame.traces.length;
@@ -120,12 +120,38 @@ export function PlotWindow() {
     id = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(id);
   }, [playing]);
+  const plot = useRef<HTMLDivElement>(null);
+  const [end, setEnd] = useState<number>();
+  useEffect(() => {
+    const root = plot.current!;
+    function zoom(e: WheelEvent) {
+      const row = e.target instanceof Element && e.target.closest("[data-trace]");
+      if (!row || !e.deltaY) return;
+      e.preventDefault();
+      const bounds = row.getBoundingClientRect();
+      const f = (e.clientX - bounds.left) / bounds.width;
+      const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 300 : 1);
+      const factor = Math.exp(Math.max(-0.5, Math.min(0.5, delta * 0.0015)));
+      const next = Math.max(0.01, Math.min(120, seconds * factor));
+      if (paused && frame) {
+        setEnd(Math.min(frame.now, (end ?? playTime) + (next - seconds) * (1 - f)));
+      }
+      setHoverFraction(f);
+      setSeconds(next);
+    }
+    root.addEventListener("wheel", zoom, { passive: false });
+    return () => root.removeEventListener("wheel", zoom);
+  }, [seconds, paused, end, frame, playTime]);
+
+  // Keep the IPC window integral and stable during fine zoom.
+  const bufferSeconds = seconds <= 10 ? 11 : seconds <= 30 ? 31 : 120;
+  const history = useMemo(() => new PlotHistory(), [bufferSeconds]);
   useEffect(() => {
     if (paused || hidden) return;
     let stopped = false, timer = 0;
     async function refresh() {
       try {
-        const next = await invoke<Frame>("plot_frame", history.request(Math.min(120, seconds + 1)));
+        const next = await invoke<Frame>("plot_frame", history.request(bufferSeconds));
         if (!stopped) {
           if (next.session !== session.current || next.now < latest.current || !latest.current) {
             setNow(Math.max(0, next.now - PLOT_DELAY));
@@ -133,26 +159,34 @@ export function PlotWindow() {
           session.current = next.session;
           latest.current = next.now;
           // A dev window may hot-reload before its Rust process is restarted.
-          setFrame(next.session == null ? next : history.merge(next, seconds + 1));
+          setFrame(next.session == null ? next : history.merge(next, bufferSeconds));
           setError("");
         }
       } catch (e) {
         if (!stopped) setError(String(e));
       }
       if (!stopped) {
-        timer = window.setTimeout(refresh, 150);
+        const refreshMs = bufferSeconds === 11 ? 50 : 150;
+        timer = window.setTimeout(refresh, refreshMs);
       }
     }
     void refresh();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [seconds, paused, hidden, history]);
+  }, [bufferSeconds, paused, hidden, history]);
 
+  const now = paused ? end ?? playTime : playTime;
+  const hoverTime = hoverFraction == null ? undefined : now - seconds * (1 - hoverFraction);
   const start = now - seconds;
   const traces = useMemo(() => frame?.traces.map(trace => {
     const manual = yBounds[trace.name];
     const range = manual ? { min: parseBound(manual.min), max: parseBound(manual.max) } : undefined;
-    return { ...trace, ...computeRange(trace.points, trace.digital, range) };
-  }), [frame, yBounds]);
+    const all = trace.points;
+    let first = 0, last = all.length;
+    while (first + 1 < last && all[first + 1][0] <= start) first++;
+    while (last > first && all[last - 1][0] > now) last--;
+    const points = all.slice(first, last);
+    return { ...trace, points, ...computeRange(points, trace.digital, range) };
+  }), [frame, yBounds, start, now]);
   const cursorTime = hoverTime ?? markers.at(-1);
   const fracOf = (t: number) => (t - start) / seconds;
   const state = error || (paused ? "Пауза" : frame?.online ? "На связи" : "Нет связи");
@@ -173,9 +207,10 @@ export function PlotWindow() {
         <strong className="truncate" role="status">{state}</strong>
         <select aria-label="Интервал" className="ml-auto rounded border bg-background p-1.5" value={seconds}
           onChange={(e) => { setSeconds(Number(e.target.value)); }}>
-          {[2, 5, 10, 30, 60, 120].map(s => <option key={s} value={s}>{s} с</option>)}
+          {(intervals.includes(seconds) ? intervals : [seconds, ...intervals]).map(s =>
+            <option key={s} value={s}>{s < 1 ? format(s * 1000) + " мс" : format(s) + " с"}</option>)}
         </select>
-        <Button size="sm" variant="outline" onClick={() => { setPaused(!paused); setMarkers([]); }}>
+        <Button size="sm" variant="outline" onClick={() => { setEnd(undefined); setPaused(!paused); setMarkers([]); }}>
           {paused ? <Play /> : <Pause />}{paused ? "Продолжить" : "Пауза"}
         </Button>
         <Button size="sm" variant={pinned ? "default" : "outline"} aria-pressed={pinned}
@@ -184,7 +219,7 @@ export function PlotWindow() {
         </Button>
       </header>
       <div className="relative min-h-0 flex-1">
-      <div className="flex h-full flex-col overflow-y-auto">
+      <div ref={plot} className="flex h-full flex-col overflow-y-auto">
         {!frame?.traces.length && <p className="m-auto max-w-sm p-6 text-center text-sm text-muted-foreground">
           В режиме отладки нажмите правой кнопкой на выход блока и выберите «Добавить на график».
         </p>}
@@ -242,9 +277,9 @@ export function PlotWindow() {
             <div data-trace className="relative min-w-0 flex-1 cursor-crosshair overflow-hidden"
               onPointerMove={e => {
                 const f = (e.clientX - e.currentTarget.getBoundingClientRect().left) / e.currentTarget.clientWidth;
-                setHoverTime(start + f * seconds);
+                setHoverFraction(f);
               }}
-              onPointerLeave={() => setHoverTime(undefined)}
+              onPointerLeave={() => setHoverFraction(undefined)}
               onClick={e => {
                 const f = (e.clientX - e.currentTarget.getBoundingClientRect().left) / e.currentTarget.clientWidth;
                 const t = start + f * seconds;
@@ -269,11 +304,11 @@ export function PlotWindow() {
       <TraceCanvas traces={traces} now={now} seconds={seconds} />
       </div>
       <div className="ml-44 flex justify-between px-1 py-1 tabular-nums text-muted-foreground">
-        {[5,4,3,2,1,0].map(i => <span key={i}>{formatAxis(now - seconds*i/5)} с</span>)}
+        {[5,4,3,2,1,0].map(i => <span key={i}>{formatAxis(now - seconds*i/5, seconds)} с</span>)}
       </div>
       <footer className="flex items-center justify-between border-t px-3 py-2">
         <span>{markers.length === 2 ? "Δt = " + format(Math.abs(markers[1]-markers[0])*1000) + " мс" :
-          markers.length ? "Укажите вторую точку" : "Два щелчка по графику — измерить интервал"}</span>
+          markers.length ? "Укажите вторую точку" : "Колесо — масштаб времени, два щелчка — измерить интервал"}</span>
         {cursorTime != null && <span>Время {format(cursorTime)} с</span>}
       </footer>
     </main>

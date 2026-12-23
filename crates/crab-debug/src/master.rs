@@ -15,6 +15,7 @@ use crab_core::SignalType;
 use crate::protocol::{MasterMemory, ModuleMemory, NvsStats, SheetStats, Stats};
 use crate::table::{DebugTable, Value};
 use crate::transport::{Connector, Transport};
+mod baud;
 use crate::tune::{parse_reply, TuneAction, TuneReply, TUNE_CAP};
 
 /// What the editor shows. Shared with the session thread.
@@ -67,6 +68,7 @@ pub struct Live {
     pub address: Option<String>,
     /// `id=` of the master firmware: its fingerprint; `None` for a master that does not tell.
     pub master_id: Option<String>,
+    pub baud_rate: Option<u32>,
     /// Whether the current firmware advertises reading text samples (unknown before list).
     pub text_watch: Option<bool>,
     /// `modcaps=` of the master: what it offers to modules, among them its CPU (`rv32imc`,
@@ -199,6 +201,7 @@ struct ModStat {
 struct Aux {
     /// The master sends changes of 0/1 outputs with their time (`caps=ev`).
     events: bool,
+    fast_events_until: Option<Instant>,
     /// The master captures changes of subscribed numeric outputs (`caps=scope`).
     scope: bool,
     text_watch: bool,
@@ -361,6 +364,7 @@ fn run(
 ) {
     let started = Instant::now();
     live.lock().expect("live state").clock = Some(started);
+    let mut allow_fast = true;
     loop {
         let mut port = match connect() {
             Ok(port) => port,
@@ -375,7 +379,22 @@ fn run(
         };
         set_status(&live, true, "Подключено, ждём мастер-прошивку...".into());
         wake();
-        match serve(&table, &modules, started, port.as_mut(), &rx, &live, &wake) {
+        let mut speed = baud::Speed::new(allow_fast);
+        let result = serve(
+            &table,
+            &modules,
+            started,
+            port.as_mut(),
+            &rx,
+            &live,
+            &wake,
+            &mut speed,
+        );
+        if speed.attempted() {
+            allow_fast = false;
+            speed.restore(port.as_mut());
+        }
+        match result {
             Ok(true) => return,
             Ok(false) => set_status(
                 &live,
@@ -448,6 +467,7 @@ struct PendingTune {
 const MAX_LINE: usize = 4096;
 
 /// Polls the board until asked to stop (`true`) or until it stops answering (`false`).
+#[allow(clippy::too_many_arguments)]
 fn serve(
     table: &DebugTable,
     modules: &[ModuleMap],
@@ -456,6 +476,7 @@ fn serve(
     rx: &Receiver<Command>,
     live: &Arc<Mutex<Live>>,
     wake: &impl Fn(),
+    speed: &mut baud::Speed,
 ) -> io::Result<bool> {
     let mut buf = [0u8; 1024];
     let mut line = Vec::new();
@@ -484,97 +505,108 @@ fn serve(
     let mut last_text_poll = Instant::now() - POLL;
     let mut tuning: Option<PendingTune> = None;
     loop {
-        if tuning
-            .as_ref()
-            .is_some_and(|p| p.req.deadline <= Instant::now())
-        {
-            if let Some(p) = tuning.take() {
-                let _ = p.req.reply.send(Err(tune_timeout()));
-            }
-        }
-        loop {
-            match rx.try_recv() {
-                Ok(Command::Stop) | Err(TryRecvError::Disconnected) => {
-                    if aux.scope {
-                        let _ = port.write_all(b"scope clear\n");
-                    }
-                    if live.lock().expect("live state").journal_open {
-                        // Try to stop capture immediately; the board's lease covers a lost link.
-                        let _ = port.write_all(b"journal off\n");
-                    }
-                    return Ok(true);
+        speed.tick(port)?;
+        if !speed.pending() {
+            if tuning
+                .as_ref()
+                .is_some_and(|p| p.req.deadline <= Instant::now())
+            {
+                if let Some(p) = tuning.take() {
+                    let _ = p.req.reply.send(Err(tune_timeout()));
                 }
-                Ok(Command::Tune(req)) => {
-                    if tuning.is_some() {
-                        let _ = req
-                            .reply
-                            .send(Err("Другой запрос параметра ещё выполняется".into()));
-                        continue;
+            }
+            loop {
+                match rx.try_recv() {
+                    Ok(Command::Stop) | Err(TryRecvError::Disconnected) => {
+                        if aux.scope {
+                            let _ = port.write_all(b"scope clear\n");
+                        }
+                        if live.lock().expect("live state").journal_open {
+                            // Try to stop capture immediately; the board's lease covers a lost link.
+                            let _ = port.write_all(b"journal off\n");
+                        }
+                        return Ok(true);
                     }
-                    let id = NEXT_TUNE_REQUEST.fetch_add(1, Ordering::Relaxed);
-                    // Closing the session and sending a tune command cannot pass each other:
-                    // disable_tuning takes this same lock. Firmware also checks the exact CRC.
-                    let l = live.lock().expect("live state");
-                    match tune_line(&req, id, modules, &l) {
-                        Ok(line) => {
-                            if let Err(e) = port.write_all(line.as_bytes()) {
-                                let _ = req.reply.send(Err(tune_timeout()));
-                                return Err(e);
+                    Ok(Command::Tune(req)) => {
+                        if tuning.is_some() {
+                            let _ = req
+                                .reply
+                                .send(Err("Другой запрос параметра ещё выполняется".into()));
+                            continue;
+                        }
+                        let id = NEXT_TUNE_REQUEST.fetch_add(1, Ordering::Relaxed);
+                        // Closing the session and sending a tune command cannot pass each other:
+                        // disable_tuning takes this same lock. Firmware also checks the exact CRC.
+                        let l = live.lock().expect("live state");
+                        match tune_line(&req, id, modules, &l) {
+                            Ok(line) => {
+                                if let Err(e) = port.write_all(line.as_bytes()) {
+                                    let _ = req.reply.send(Err(tune_timeout()));
+                                    return Err(e);
+                                }
+                                tuning = Some(PendingTune { id, req });
                             }
-                            tuning = Some(PendingTune { id, req });
-                        }
-                        Err(e) => {
-                            let _ = req.reply.send(Err(e));
+                            Err(e) => {
+                                let _ = req.reply.send(Err(e));
+                            }
                         }
                     }
+                    Ok(command) => send_command(command, table, modules, port, live)?,
+                    Err(TryRecvError::Empty) => break,
                 }
-                Ok(command) => send_command(command, table, modules, port, live)?,
-                Err(TryRecvError::Empty) => break,
             }
-        }
-        if last_list.elapsed() >= LIST_EVERY {
-            port.write_all(
-                b"list
+            if last_list.elapsed() >= LIST_EVERY {
+                port.write_all(
+                    b"list
 ",
-            )?;
-            last_list = Instant::now();
-        } else if last_info.elapsed() >= INFO_EVERY {
-            port.write_all(
-                b"info
+                )?;
+                last_list = Instant::now();
+            } else if last_info.elapsed() >= INFO_EVERY {
+                port.write_all(
+                    b"info
 ",
-            )?;
-            last_info = Instant::now();
-        }
-        // A missing numeric reply must not hold polling open indefinitely, even if the
-        // board keeps sending unrelated console traffic.
-        if !asked.is_empty() && last_poll.elapsed() > Duration::from_secs(1) {
-            asked.clear();
-        }
-        let (poll_safe, has_scope) = {
-            let l = live.lock().expect("live state");
-            (l.master_safe.is_some(), !l.scope_entries.is_empty())
-        };
-        if asked.is_empty() && last_poll.elapsed() >= POLL && !poll_safe {
-            if aux.scope && has_scope {
-                port.write_all(b"scope read\n")?;
+                )?;
+                last_info = Instant::now();
             }
-            for (i, m) in modules.iter().enumerate() {
-                // Events first: the answer to `out` then never comes before older changes.
-                if aux.events {
-                    port.write_all(format!("ev {}\n", m.name).as_bytes())?;
+            // A missing numeric reply must not hold polling open indefinitely, even if the
+            // board keeps sending unrelated console traffic.
+            if !asked.is_empty() && last_poll.elapsed() > Duration::from_secs(1) {
+                asked.clear();
+            }
+            let (poll_safe, has_scope) = {
+                let l = live.lock().expect("live state");
+                (l.master_safe.is_some(), !l.scope_entries.is_empty())
+            };
+            let interval = if aux
+                .fast_events_until
+                .is_some_and(|until| Instant::now() < until)
+            {
+                Duration::from_millis(40)
+            } else {
+                POLL
+            };
+            if asked.is_empty() && last_poll.elapsed() >= interval && !poll_safe {
+                if aux.scope && has_scope {
+                    port.write_all(b"scope read\n")?;
                 }
-                port.write_all(format!("out {} {}\n", m.name, m.slots.len()).as_bytes())?;
-                asked.push(i);
+                for (i, m) in modules.iter().enumerate() {
+                    // Events first: the answer to `out` then never comes before older changes.
+                    if aux.events {
+                        port.write_all(format!("ev {}\n", m.name).as_bytes())?;
+                    }
+                    port.write_all(format!("out {} {}\n", m.name, m.slots.len()).as_bytes())?;
+                    asked.push(i);
+                }
+                last_poll = Instant::now();
             }
-            last_poll = Instant::now();
-        }
-        // Text responses carry their own module and slot. They do not depend on the FIFO
-        // used to match unnamed numeric replies.
-        if aux.text_watch && last_text_poll.elapsed() >= POLL && !poll_safe {
-            if let Some(&(i, slot)) = text_slots.get(next_text) {
-                port.write_all(format!("text {} {}\n", modules[i].name, slot).as_bytes())?;
-                next_text = (next_text + 1) % text_slots.len();
-                last_text_poll = Instant::now();
+            // Text responses carry their own module and slot. They do not depend on the FIFO
+            // used to match unnamed numeric replies.
+            if aux.text_watch && last_text_poll.elapsed() >= POLL && !poll_safe {
+                if let Some(&(i, slot)) = text_slots.get(next_text) {
+                    port.write_all(format!("text {} {}\n", modules[i].name, slot).as_bytes())?;
+                    next_text = (next_text + 1) % text_slots.len();
+                    last_text_poll = Instant::now();
+                }
             }
         }
         let n = port.read(&mut buf)?;
@@ -601,6 +633,14 @@ fn serve(
             }
             let text = String::from_utf8_lossy(&line).trim().to_owned();
             line.clear();
+            if let Some(rate) = speed.receive(&text, port)? {
+                let mut state = live.lock().expect("live state");
+                changed |= state.baud_rate != rate;
+                state.baud_rate = rate;
+            }
+            if matches!(text.as_str(), "baud ready" | "baud 460800") {
+                continue;
+            }
             if let Some(row) = text.strip_prefix("journal> ") {
                 let mut l = live.lock().expect("live state");
                 if l.journal_open {
@@ -1048,6 +1088,31 @@ fn board_time(aux: &mut Aux, now_ms: u32, t_rx: f64) -> f64 {
     mapped
 }
 
+// Both capture queues hold 64 changes. Leave headroom for bursts.
+fn adjust_capture_poll(aux: &mut Aux, words: &mut std::str::SplitWhitespace<'_>) {
+    let lost = words
+        .next()
+        .and_then(|w| w.parse::<u32>().ok())
+        .unwrap_or(0);
+    if lost > 0 || words.clone().nth(11).is_some() {
+        aux.fast_events_until = Some(Instant::now() + Duration::from_secs(3));
+    }
+}
+
+#[test]
+fn capture_poll_accelerates_on_loss_or_dense_packets() {
+    let mut aux = Aux::default();
+    adjust_capture_poll(&mut aux, &mut "0 a b".split_whitespace());
+    assert!(aux.fast_events_until.is_none());
+    for line in ["1 a", "0 a b c d e f g h i j k l"] {
+        aux.fast_events_until = None;
+        let mut words = line.split_whitespace();
+        adjust_capture_poll(&mut aux, &mut words);
+        assert!(aux.fast_events_until.is_some());
+        assert_eq!(words.next(), Some("a"));
+    }
+}
+
 /// Applies the answer to `ev` (without the word `ev`): every change of a 0/1 output gets its
 /// own place on the chart, at the time the board says it happened. Returns `true` if
 /// anything was shown.
@@ -1067,7 +1132,7 @@ fn apply_events(
         return false;
     };
     let now: u32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
-    let _lost = words.next();
+    adjust_capture_poll(aux, &mut words);
     let board_now = board_time(aux, now, t_rx);
     let mut changed = false;
     for word in words {
@@ -1130,7 +1195,7 @@ fn apply_scope(
     let Some(now) = words.next().and_then(|w| w.parse::<u32>().ok()) else {
         return false;
     };
-    let _lost = words.next();
+    adjust_capture_poll(aux, &mut words);
     let board_now = board_time(aux, now, t_rx);
     let mut changed = false;
     for word in words {
@@ -1428,6 +1493,7 @@ fn set_status(live: &Arc<Mutex<Live>>, connected: bool, status: String) {
         l.texts.fill(None);
         l.schema_matches = None;
         l.master_id = None;
+        l.baud_rate = None;
         l.text_watch = None;
         l.stats = None;
         l.uptime_ms = None;
@@ -1602,7 +1668,8 @@ mod tests {
             &mut board,
             &rx,
             &live,
-            &wake
+            &wake,
+            &mut baud::Speed::new(true)
         )
         .unwrap());
         assert_eq!(

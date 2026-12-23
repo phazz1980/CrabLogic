@@ -48,6 +48,8 @@ pub struct DiagStack {
 /// Everything the diagnostics window shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct DiagInfo {
+    pub master_version: Option<String>,
+    pub baud_rate: Option<u32>,
     /// Time since boot as a display string; no session clock or JS numeric conversion.
     pub uptime: Option<String>,
     pub rows: Vec<DiagRow>,
@@ -145,6 +147,8 @@ pub fn diag_of(s: &Stats) -> DiagInfo {
         None => (Vec::new(), Vec::new()),
     };
     DiagInfo {
+        master_version: None,
+        baud_rate: None,
         uptime: None,
         rows,
         sheets: s

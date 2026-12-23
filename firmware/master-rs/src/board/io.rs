@@ -16,6 +16,52 @@ const IO_STACK: usize = 4096;
 /// of the scan may go out.
 const READ_WAIT_MS: u32 = 2;
 
+#[cfg(chip = "esp32")]
+mod baud {
+    use super::usb;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    // Only the USB reader touches the lease. A lost host must not strand the
+    // console at high speed, even when the network client is still polling.
+    static LAST: AtomicU32 = AtomicU32::new(0);
+
+    fn renew() {
+        LAST.store((super::super::devices::millis() as u32).max(1), Ordering::Relaxed);
+    }
+
+    fn restore() {
+        if usb::change_baud(115_200) {
+            LAST.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub fn expire() {
+        let last = LAST.load(Ordering::Relaxed);
+        if last != 0 && (super::super::devices::millis() as u32).wrapping_sub(last) >= 2500 {
+            restore();
+        }
+    }
+
+    pub fn handle(line: &str) -> bool {
+        let fast = LAST.load(Ordering::Relaxed) != 0;
+        match line {
+            "baud 460800" if !fast => {
+                usb::write_raw(b"baud ready\n");
+                if usb::change_baud(460_800) {
+                    renew();
+                }
+            }
+            "baud ping" if fast => {
+                renew();
+                usb::write_raw(b"baud 460800\n");
+            }
+            "baud 115200" if fast => restore(),
+            _ => return false,
+        }
+        true
+    }
+}
+
 /// The parser of the port: the scan switches it to image chunks once an upload is ready.
 static INPUT: Mutex<Option<Input>> = Mutex::new(None);
 /// Events waiting for the scan, at most (`specs/safety-audit`): `crab-io` waits for room, so the
@@ -55,6 +101,8 @@ fn run() {
     let mut out = Vec::new();
     let mut held = Vec::with_capacity(HELD_MAX);
     loop {
+        #[cfg(chip = "esp32")]
+        baud::expire();
         let n = usb::read(&mut buf, READ_WAIT_MS);
         snapshot::expire_scope();
         if n > 0 {
@@ -133,6 +181,10 @@ fn feed_events(bytes: &[u8], from_net: bool, events: &mut Vec<Event>) {
 
 fn handle(event: Event, from_net: bool) {
     if let Event::Line(line) = &event {
+        #[cfg(chip = "esp32")]
+        if !from_net && baud::handle(line) {
+            return;
+        }
         match parse_command(line) {
             // The key of the network server: over USB only (physical access).
             Ok(Command::NetKey(_)) if from_net => return println!("err netkey only over USB"),

@@ -4,6 +4,12 @@ use std::io;
 
 /// Byte stream to the board. `read` returns 0 on timeout (no data yet).
 pub trait Transport: Send {
+    fn baud_rate(&self) -> Option<u32> {
+        None
+    }
+    fn set_baud_rate(&mut self, _rate: u32) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     fn write_all(&mut self, data: &[u8]) -> io::Result<()>;
 }
@@ -34,6 +40,15 @@ mod serial {
     }
 
     impl Transport for SerialTransport {
+        fn baud_rate(&self) -> Option<u32> {
+            self.0.baud_rate().ok()
+        }
+
+        fn set_baud_rate(&mut self, rate: u32) -> io::Result<()> {
+            self.0.flush()?;
+            self.0.set_baud_rate(rate).map_err(io::Error::other)
+        }
+
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             match self.0.read(buf) {
                 Ok(n) => Ok(n),

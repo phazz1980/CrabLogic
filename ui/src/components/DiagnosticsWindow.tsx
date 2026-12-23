@@ -31,6 +31,16 @@ export function DiagnosticsWindow({ diag, onClose, onError }: DiagnosticsWindowP
       <div className="min-h-0 flex-1 overflow-auto p-2">
         <table className="w-full">
           <tbody>
+            <tr>
+              <td className={TD}>Версия мастера</td>
+              <td className={cn(TD, "text-right font-mono")}>{diag?.master_version ?? "—"}</td>
+            </tr>
+            {diag?.baud_rate != null && (
+              <tr>
+                <td className={TD}>Скорость UART</td>
+                <td className={cn(TD, "text-right font-mono")}>{diag.baud_rate} бод</td>
+              </tr>
+            )}
             <tr title={diag?.uptime
               ? "Время с последнего запуска микроконтроллера, не с подключения отладки"
               : "Плата ещё не сообщила время работы. Старые мастер-прошивки не передают его по кабелю."}>

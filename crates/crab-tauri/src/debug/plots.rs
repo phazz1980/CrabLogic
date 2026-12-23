@@ -136,6 +136,16 @@ pub fn plot_frame(
             let now = live
                 .clock
                 .map_or(0.0, |clock| clock.elapsed().as_secs_f64());
+            // Never extrapolate a digital pulse train past the latest board packet.
+            let now = if live.events && selected.iter().all(|o| o.ty == SignalType::Bool) {
+                selected
+                    .iter()
+                    .filter_map(|o| live.history[o.index].last().map(|p| p.0))
+                    .reduce(f64::max)
+                    .unwrap_or(now)
+            } else {
+                now
+            };
             let start = now - f64::from(seconds.clamp(1, 120));
             let traces = selected
                 .iter()

@@ -1755,6 +1755,10 @@ export interface DiagRow {
 
 /** The cycle and memory figures of the board, ready to draw (`crab-tauri/src/diag.rs`). */
 export interface DiagInfo {
+  /** Master firmware version, when reported by the board. */
+  master_version?: string | null;
+  /** Current UART baud rate, when reported by the host. */
+  baud_rate?: number | null;
   /** Time since board boot, already formatted by the host; absent on older firmware. */
   uptime?: string | null;
   rows: DiagRow[];
