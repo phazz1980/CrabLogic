@@ -22,6 +22,7 @@ use crab_app::state::EditLock;
 
 pub mod params;
 pub mod plots;
+pub(crate) mod web_panel;
 
 static NEXT_TUNE_SESSION: AtomicU32 = AtomicU32::new(1);
 
@@ -194,6 +195,7 @@ fn firmware_mismatch(master_id: Option<&str>, bundled: Option<&str>) -> Option<F
 
 /// A running session with its relay thread.
 struct Running {
+    web_panel: Option<web_panel::UsbPanel>,
     plots: Mutex<Vec<String>>,
     visible: Mutex<Vec<String>>,
     capture: Arc<Mutex<(Vec<usize>, Vec<usize>)>>,
@@ -208,7 +210,7 @@ struct Running {
 
 /// The debug session, if any.
 #[derive(Default)]
-pub struct DebugSlot(Mutex<Option<Running>>);
+pub struct DebugSlot(Mutex<Option<Running>>, Mutex<web_panel::Access>);
 
 /// The outputs of the table, in table order.
 fn watched_outputs(table: &DebugTable) -> Vec<Output> {
@@ -762,10 +764,22 @@ fn connect_session(
         thread::spawn(move || relay_frames(app, weak, outputs, watch, stop, bundled, capture))
     };
     let slot = app.state::<DebugSlot>();
-    *slot
+    let web_panel = web_panel::UsbPanel::new(&chosen, &prepared.logic, &outputs, |id| {
+        prepared.layout.blocks.contains_key(id)
+    });
+    let identity = web_panel
+        .as_ref()
+        .and_then(|panel| panel.identity(&project));
+    let mut guard = slot
         .0
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Running {
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    slot.1
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .bind(identity);
+    *guard = Some(Running {
+        web_panel,
         plots: Mutex::default(),
         visible: Mutex::default(),
         capture,
@@ -777,6 +791,7 @@ fn connect_session(
         stop,
         relay: Some(relay),
     });
+    drop(guard);
     // Set again: a stop that came while the modules were built cleared the lock.
     app.state::<Arc<EditLock>>().set_debug(true);
     Ok(first)

@@ -325,8 +325,9 @@ export function WebPagePanel({ revision, onEdited, onError }: WebPagePanelProps)
         </button>
         <button
           type="button"
-          title="Открыть страницу во внешнем браузере — только просмотр, без правки"
+          title="Открыть страницу во внешнем браузере. При активной USB-отладке доступно управление виджетами через форсировку, без неё доступен предпросмотр"
           aria-label="Открыть во внешнем браузере"
+          data-debug-panel-nav
           onClick={() => void api.openWebPreview().catch(onError)}
           className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent/60"
         >

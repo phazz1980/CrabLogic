@@ -106,6 +106,12 @@ impl Live {
 
 #[derive(Debug, Clone)]
 pub enum Command {
+    /// A browser command must never cross a reconnect or a project change.
+    PanelForce {
+        epoch: u64,
+        index: usize,
+        value: Value,
+    },
     Force {
         index: usize,
         value: Option<Value>,
@@ -1284,10 +1290,32 @@ fn apply_rates(
         {
             continue;
         }
-        let prev = aux.rate_prev.insert(i, (now, steps, count));
+        let prev = aux.rate_prev.get(&i).copied();
+        if let Some((before_ms, before_steps, before_count)) = prev {
+            let dt = now.wrapping_sub(before_ms);
+            // A single rise in a 200 ms poll is not evidence of a 5 Hz signal.
+            // Accumulate short polls until two rises or the 5 Hz observation
+            // window. Clear a stopped fast signal after two missed periods.
+            let stopped = count == before_count
+                && l.rate_hz
+                    .get(&i)
+                    .is_some_and(|hz| dt.saturating_mul(*hz) >= 2000);
+            if dt < 400
+                && steps >= before_steps
+                && count >= before_count
+                && count - before_count < 2
+                && !stopped
+            {
+                continue;
+            }
+        }
+        aux.rate_prev.insert(i, (now, steps, count));
         let hz = prev.and_then(|(before_ms, before_steps, before_count)| {
             let dt = now.wrapping_sub(before_ms);
             if dt == 0 || dt > 2000 || steps < before_steps || count < before_count {
+                return None;
+            }
+            if count - before_count < 2 {
                 return None;
             }
             let rate = f64::from(count - before_count) * 1000.0 / f64::from(dt);
@@ -1318,6 +1346,33 @@ fn send_command(
         })
     };
     match command {
+        Command::PanelForce {
+            epoch,
+            index,
+            value,
+        } => {
+            let current = {
+                let l = live.lock().expect("live state");
+                l.connected
+                    && l.tune_epoch == epoch
+                    && l.schema_matches == Some(true)
+                    && !l.needs_password
+                    && l.master_safe.is_none()
+            };
+            if !current {
+                return Ok(());
+            }
+            send_command(
+                Command::Force {
+                    index,
+                    value: Some(value),
+                },
+                table,
+                modules,
+                port,
+                live,
+            )
+        }
         Command::Force { index, value } => {
             let (Some(entry), Some((name, slot))) = (table.entries.get(index), place(index)) else {
                 return Ok(());
@@ -2114,6 +2169,38 @@ mod tests {
     }
 
     #[test]
+    fn panel_force_cannot_cross_usb_sessions() {
+        let (table, modules, live) = (bool_table(), bool_module(), bool_live());
+        let mut wire = Wire(Vec::new());
+        let send = |wire: &mut Wire| {
+            send_command(
+                Command::PanelForce {
+                    epoch: 5,
+                    index: 0,
+                    value: Value::Bool(true),
+                },
+                &table,
+                &modules,
+                wire,
+                &live,
+            )
+            .unwrap()
+        };
+        {
+            let mut l = live.lock().unwrap();
+            l.connected = true;
+            l.tune_epoch = 5;
+            l.schema_matches = Some(false);
+        }
+        send(&mut wire);
+        live.lock().unwrap().schema_matches = Some(true);
+        send(&mut wire);
+        live.lock().unwrap().tune_epoch += 1;
+        send(&mut wire);
+        assert_eq!(wire.0, b"force sheet1 0 i 1\n");
+    }
+
+    #[test]
     fn boolean_force_release_uses_module_slot_and_consistent_live_state() {
         let mut table = bool_table();
         table.entries[0].source = Source::Var("flag".into());
@@ -2196,6 +2283,35 @@ mod tests {
         // Board reboot / backward jump re-anchors to t_rx.
         let t3 = board_time(&mut aux, 100, 2.250);
         assert!((t3 - 2.250).abs() < 1e-9);
+    }
+
+    #[test]
+    fn one_hz_rate_does_not_spike_between_polls() {
+        for period in [200u32, 40] {
+            let (table, modules, live) = (bool_table(), bool_module(), bool_live());
+            let mut aux = Aux::default();
+            let mut l = live.lock().unwrap();
+            for ms in (0..=3000).step_by(period as usize) {
+                let count = ms / 1000;
+                let line = format!("sheet1 {ms} {ms} 0:{count}");
+                apply_rates(&line, &table, &modules, &mut aux, &mut l);
+                assert!(l.rate_hz.is_empty(), "poll {period} ms at {ms} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_polling_still_detects_a_ten_hz_train() {
+        let (table, modules, live) = (bool_table(), bool_module(), bool_live());
+        let mut aux = Aux::default();
+        let mut l = live.lock().unwrap();
+        for ms in (0..=1000).step_by(40) {
+            let line = format!("sheet1 {ms} {ms} 0:{}", ms / 100);
+            apply_rates(&line, &table, &modules, &mut aux, &mut l);
+            if ms >= 200 {
+                assert_eq!(l.rate_hz.get(&0), Some(&10));
+            }
+        }
     }
 
     #[test]

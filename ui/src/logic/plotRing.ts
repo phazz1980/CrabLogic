@@ -16,13 +16,16 @@ export interface PlotFrame {
   traces: { name: string; digital: boolean; points: Sample[]; cursor: number; reset: boolean }[];
 }
 
-// Same limit as crab-debug HISTORY. Keep one point before the left edge.
+// The backend sends incremental batches. Retain the whole playback window
+// locally even when it spans several backend history buffers.
+const MIN_CAPACITY = 6000;
+
 export class SampleRing {
   private slots: Sample[];
   private head = 0;
   private length = 0;
   private snapshot?: Sample[];
-  constructor(capacity = 6000) {
+  constructor(capacity = MIN_CAPACITY) {
     this.slots = new Array(capacity);
   }
 
@@ -68,7 +71,9 @@ export class PlotHistory {
     return {
       ...frame,
       traces: frame.traces.map((t) => {
-        const ring = (!t.reset && this.rings.get(t.name)) || new SampleRing();
+        // One change per board millisecond, plus the sample before the left edge.
+        const capacity = Math.max(MIN_CAPACITY, Math.ceil(seconds * 1000) + 2);
+        const ring = (!t.reset && this.rings.get(t.name)) || new SampleRing(capacity);
         this.rings.set(t.name, ring);
         return { ...t, points: ring.append(t.points, frame.now - seconds, t.digital) };
       }),

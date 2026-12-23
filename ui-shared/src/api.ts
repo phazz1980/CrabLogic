@@ -819,7 +819,7 @@ export function redo(): Promise<Status> {
   return callBackend<Status>("redo");
 }
 
-/** Opens the web page of the project in the system browser, for viewing; its address. */
+/** Opens the project page in the system browser and returns its address. Active USB debugging allows widget control through forcing. Without it, the page is a preview. */
 export function openWebPreview(): Promise<string> {
   if (!isTauri()) {
     window.open("/designer?view=1", "_blank");

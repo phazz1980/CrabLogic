@@ -302,7 +302,7 @@ export default function App() {
   const changeMode = useCallback((next: Mode) => {
     if (projectSwitch.current) return;
     const id = ++modeChange.current;
-    if (mode !== "web" || next === mode) {
+    if (mode !== "web" || next === mode || debugOnRef.current) {
       setMode(next);
       return;
     }

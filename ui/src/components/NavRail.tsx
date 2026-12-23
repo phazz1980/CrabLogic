@@ -27,6 +27,7 @@ export function NavRail({ mode, onModeChange, webEnabled = false }: NavRailProps
         <button
           type="button"
           aria-label={label}
+          data-debug-panel-nav={itemMode === "web" || itemMode === "logic" ? "" : undefined}
           aria-current={selected ? "page" : undefined}
           onClick={() => onModeChange(itemMode)}
           className={cn(

@@ -1,12 +1,13 @@
 //! The web page of the project in an outside browser: a small HTTP server on 127.0.0.1 that serves
-//! the constructor pages and only the read commands they need, so nothing can edit the project.
+//! project pages. Only the USB viewer can write to the debug session, never to the project.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, Runtime};
+use crate::debug::web_panel;
+use tauri::{AppHandle, Manager};
 
 use crab_app::scheme::{route, Reply};
 use crab_app::state::AppState;
@@ -20,7 +21,8 @@ const MAX_BODY: usize = 64 * 1024;
 static PORT: OnceLock<u16> = OnceLock::new();
 
 /// Address of the page view, starting the server on the first call.
-pub fn url<R: Runtime>(app: &AppHandle<R>) -> Result<String, String> {
+pub fn url(app: &AppHandle) -> Result<String, String> {
+    let access = web_panel::open(app)?;
     let port = match PORT.get() {
         Some(p) => *p,
         None => {
@@ -33,20 +35,27 @@ pub fn url<R: Runtime>(app: &AppHandle<R>) -> Result<String, String> {
                     let app = app.clone();
                     std::thread::spawn(move || {
                         let state = app.state::<Mutex<AppState>>();
-                        let _ = serve(stream, port, &state);
+                        let _ = serve(stream, port, &state, &app);
                     });
                 }
             });
             *PORT.get_or_init(|| port)
         }
     };
-    Ok(format!(
-        "http://127.0.0.1:{port}/view.html?source=crab&adapter=sim"
-    ))
+    let page = match access {
+        Some(key) => format!("usb.html?source=crab&adapter=usb#{key}"),
+        None => "view.html?source=crab&adapter=sim".to_owned(),
+    };
+    Ok(format!("http://127.0.0.1:{port}/{page}"))
 }
 
 /// Answers one request and closes the connection.
-fn serve(stream: TcpStream, port: u16, state: &Mutex<AppState>) -> std::io::Result<()> {
+fn serve(
+    stream: TcpStream,
+    port: u16,
+    state: &Mutex<AppState>,
+    app: &AppHandle,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut head = Vec::new();
@@ -82,7 +91,34 @@ fn serve(stream: TcpStream, port: u16, state: &Mutex<AppState>) -> std::io::Resu
             let mut body = vec![0; len];
             reader.read_exact(&mut body)?;
             let host = header("host").unwrap_or_default();
+            if parts[0] == "POST" && matches!(parts[1], "/api/usb/values" | "/api/usb/write") {
+                let key = header("x-crab-preview").unwrap_or_default();
+                if !usb_allowed(port, &host, header("origin").as_deref(), &key) {
+                    return answer(stream, &text(403, "forbidden"));
+                }
+                let write = if parts[1] == "/api/usb/write" {
+                    match serde_json::from_slice(&body) {
+                        Ok(w) => Some(w),
+                        Err(_) => return answer(stream, &text(400, "bad request")),
+                    }
+                } else {
+                    None
+                };
+                let reply = match web_panel::request(app, &key, write) {
+                    Ok(data) => Reply {
+                        status: 200,
+                        content_type: "application/json".into(),
+                        body: data.to_string().into_bytes(),
+                        changed: false,
+                    },
+                    Err(message) => text(403, &message),
+                };
+                return answer(stream, &reply);
+            }
             check(parts[0], parts[1], &host, port).unwrap_or_else(|| {
+                if parts[1] == "/usb.html?source=crab&adapter=usb" {
+                    return usb_page();
+                }
                 route(
                     state,
                     parts[0],
@@ -95,6 +131,28 @@ fn serve(stream: TcpStream, port: u16, state: &Mutex<AppState>) -> std::io::Resu
         _ => text(400, "bad request"),
     };
     answer(stream, &reply)
+}
+
+fn usb_allowed(port: u16, host: &str, origin: Option<&str>, key: &str) -> bool {
+    host == format!("127.0.0.1:{port}")
+        && origin == Some(format!("http://{host}").as_str())
+        && !key.is_empty()
+}
+
+fn usb_page() -> Reply {
+    // Reuse the viewer's schema migration and layout. Never fall back to
+    // synthetic values if the bundled dashboard changes its startup code.
+    let Some((before, _)) = crab_web::VIEW_HTML.split_once("var A = CL.adapters[type]") else {
+        return text(500, "Несовместимая версия веб-панели");
+    };
+    let js = include_str!("preview_usb.js");
+    let html = format!("{before}\n{js}\nwindow.startUsbPreview(panel, model, bar);\n}}\n}})();\n</script></body></html>");
+    Reply {
+        status: 200,
+        content_type: "text/html; charset=utf-8".into(),
+        body: html.into_bytes(),
+        changed: false,
+    }
 }
 
 /// Refuses what a viewer may not do: another host name (a page of another site that renamed
@@ -123,7 +181,7 @@ fn answer(mut stream: TcpStream, reply: &Reply) -> std::io::Result<()> {
         .unwrap_or("");
     write!(
         stream,
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         reply.status,
         reason,
         reply.content_type,
@@ -156,6 +214,30 @@ pub fn open(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usb_access_is_same_origin_only_and_does_not_run_simulation() {
+        let host = "127.0.0.1:5000";
+        assert!(usb_allowed(
+            5000,
+            host,
+            Some("http://127.0.0.1:5000"),
+            "key"
+        ));
+        assert!(!usb_allowed(5000, host, None, "key"));
+        assert!(!usb_allowed(
+            5000,
+            host,
+            Some("http://127.0.0.1:5001"),
+            "key"
+        ));
+        assert!(!usb_allowed(5000, host, Some("http://127.0.0.1:5000"), ""));
+        let page = usb_page();
+        assert_eq!(page.status, 200);
+        let html = String::from_utf8(page.body).unwrap();
+        assert!(html.contains("window.startUsbPreview(panel, model, bar)"));
+        assert!(!html.contains("adapter.connect()"));
+    }
 
     #[test]
     fn a_viewer_reads_but_cannot_edit() {

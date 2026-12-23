@@ -159,7 +159,8 @@ export function PlotWindow() {
           session.current = next.session;
           latest.current = next.now;
           // A dev window may hot-reload before its Rust process is restarted.
-          setFrame(next.session == null ? next : history.merge(next, bufferSeconds));
+          // The backend caps requests at 120 s. Keep playback headroom locally too.
+          setFrame(next.session == null ? next : history.merge(next, bufferSeconds === 120 ? 121 : bufferSeconds));
           setError("");
         }
       } catch (e) {

@@ -15,6 +15,29 @@ it("scrolls between packets, stops at the last sample and resets across sessions
 });
 
 describe("plot history", () => {
+  it("retains the full ten-second digital window at one transition per millisecond", () => {
+    const history = new PlotHistory();
+    let points: [number, number][] = [];
+    for (let ms = 0; ms <= 12000; ms += 50) {
+      const batch: [number, number][] = [];
+      for (let t = ms === 0 ? 0 : ms - 49; t <= ms; t++) {
+        batch.push([t / 1000, t % 2]);
+      }
+      points = history.merge({
+        session: 1,
+        now: ms / 1000,
+        online: true,
+        traces: [{ name: "digital", digital: true, points: batch, cursor: ms + 1, reset: false }],
+      }, 10.35).traces[0].points as [number, number][];
+    }
+    // Playback is 350 ms behind the latest frame.
+    const left = 12 - 0.35 - 10;
+    expect(points[0][0]).toBeLessThanOrEqual(left);
+    expect(points[0][0]).toBeGreaterThan(left - 0.002);
+    expect(points.at(-1)?.[0]).toBe(12);
+    expect(points.filter(([time]) => time >= left - 1e-9 && time <= left + 10 + 1e-9)).toHaveLength(10001);
+  });
+
   it("wraps in order and keeps snapshots immutable", () => {
     const ring = new SampleRing(3);
     const old = ring.append(
