@@ -225,8 +225,16 @@ impl Emitter<'_, '_> {
                         self.op(I::Drop);
                     }
                     4 => {
-                        let lo = self.named_param(inst, "therm_min").unwrap_or(5).clamp(-40, 100) * 100;
-                        let hi = self.named_param(inst, "therm_max").unwrap_or(40).clamp(-40, 120) * 100;
+                        let lo = self
+                            .named_param(inst, "therm_min")
+                            .unwrap_or(5)
+                            .clamp(-40, 100)
+                            * 100;
+                        let hi = self
+                            .named_param(inst, "therm_max")
+                            .unwrap_or(40)
+                            .clamp(-40, 120)
+                            * 100;
                         let packed = (lo & 0xffff) | ((hi & 0xffff) << 16);
                         self.net_call(34, 30, A::C(packed), A::C(address));
                         self.op(I::Drop);

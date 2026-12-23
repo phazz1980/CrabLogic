@@ -45,7 +45,10 @@ pub fn prepare(project: &Project, lib: &Library) -> Project {
             .is_some_and(|l| l.def.outputs.is_empty());
         // A virtual sensor still advertises its descriptor before placement on a sheet.
         let virtual_sensor = !project.config.zigbee_device.is_empty()
-            && project.logic.block(&id).is_some_and(|b| b.kind == "zigbee_sensor_probe");
+            && project
+                .logic
+                .block(&id)
+                .is_some_and(|b| b.kind == "zigbee_sensor_probe");
         if output && !virtual_sensor {
             project.remove_block(&id).expect("listed by unused_tags");
         }

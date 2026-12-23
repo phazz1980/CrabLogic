@@ -104,12 +104,13 @@ pub fn glyph(kind: &str, group: &str) -> Glyph {
         "modbus_device" | "modbus_tag" | "modbus_rtu_master" | "modbus_rtu_slave"
         | "modbus_tcp_master" | "modbus_tcp_slave" => "MB",
         "mqtt" | "mqtt_publish" | "mqtt_subscribe" => "MQ",
-        "sparkplug_node" | "sparkplug_metric" => "SpB",
+        "sparkplug_node" | "sparkplug_metric" | "sparkplug_command" => "SpB",
         "uart_read" => "RX",
         "uart_send" => "TX",
         "uart_control" => "UART",
         "zigbee_join" => "ZB+",
         "zigbee_on_off" => "0/1",
+        "zigbee_sensor_probe" => "ZBS",
         _ => "",
     };
     if !text.is_empty() {

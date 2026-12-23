@@ -29,6 +29,7 @@
   (global (;3;) (mut i32) i32.const 0)
   (global (;4;) (mut i32) i32.const 0)
   (global (;5;) (mut i32) i32.const 0)
+  (global (;6;) (mut i32) i32.const 0)
   (export "memory" (memory 0))
   (export "abi_version" (func 8))
   (export "step" (func 9))
@@ -54,6 +55,15 @@
     local.get 0
     i32.add
     global.set 0
+    global.get 4
+    i32.eqz
+    if ;; label = @1
+      i32.const 0
+      call 14
+      global.set 2
+      i32.const 1
+      global.set 4
+    end
     i32.const 0
     call 14
     global.set 2
@@ -64,17 +74,17 @@
     global.get 3
     i32.const 0
     i32.ne
-    global.set 4
+    global.set 5
     i32.const 2
-    global.get 4
+    global.get 5
     call 20
     i32.const 1
     call 13
     i32.const 0
     i32.ne
-    global.set 5
+    global.set 6
     i32.const 4
-    global.get 5
+    global.get 6
     call 20
   )
   (func (;10;) (type 6)

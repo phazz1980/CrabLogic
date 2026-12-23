@@ -155,6 +155,8 @@ pub struct ModuleHost<D: Devices> {
     pub inputs: Vec<Word>,
     pub params: Vec<Word>,
     pub outputs: Vec<Word>,
+    /// Cumulative 0 -> 1 transitions; read as a delta on the host.
+    pub rises: Vec<u32>,
     pub tags: BTreeMap<i32, Word>,
     pub text_tags: BTreeMap<i32, Vec<u8>>,
     /// Latest bounded text samples from this module; never shared through the tag bus.
@@ -185,6 +187,7 @@ impl<D: Devices> ModuleHost<D> {
             inputs: Vec::new(),
             params: Vec::new(),
             outputs: vec![Word::default(); n_outputs],
+            rises: vec![0; n_outputs],
             tags: BTreeMap::new(),
             text_tags: BTreeMap::new(),
             debug_text: Vec::new(),
@@ -265,6 +268,11 @@ impl<D: Devices> ModuleHost<D> {
         };
         let v = self.forced[i].map_or(v, Word::as_int);
         let (old, new) = (self.outputs[i].0, v as u32);
+        if old == 0 && new == 1 {
+            if let Some(count) = self.rises.get_mut(i) {
+                *count = count.wrapping_add(1);
+            }
+        }
         // Only 0/1 signals make events, like the C++ master.
         if old != new && old <= 1 && new <= 1 && i < 128 && self.event_mask & (1u128 << i) != 0 {
             if self.events.len() >= MAX_EVENTS {
@@ -301,6 +309,8 @@ fn slot(slots: &[Word], i: i32) -> Word {
 impl<D: Devices> Host for ModuleHost<D> {
     fn set_outputs(&mut self, n: usize) {
         self.outputs.resize(n, Word::default());
+        self.rises.resize(n, 0);
+        self.rises.shrink_to_fit();
         self.forced.resize(n, None);
         self.outputs.shrink_to_fit();
         self.forced.shrink_to_fit();
@@ -741,6 +751,7 @@ mod tests {
             h.now_ms = ms;
             out_i(&mut h, 1, v);
         }
+        assert_eq!(h.rises, vec![0, 1]);
         assert_eq!(h.take_events(), (vec![ev(1, 1, 20), ev(1, 0, 40)], 0));
         assert_eq!(h.take_events(), (Vec::new(), 0));
     }

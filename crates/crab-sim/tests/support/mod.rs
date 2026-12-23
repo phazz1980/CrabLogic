@@ -59,10 +59,16 @@ pub fn compare_at(rel: &str, min_outputs: usize, steps: u32, dt: u32) -> usize {
     let manifest = Manifest::parse(&built.manifest).unwrap();
     let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
     let mut sim = Simulation::new(&project.logic, &lib).unwrap();
+    // Named variable watches are independent of block outputs and array elements.
+    let watched_count = built
+        .watched
+        .iter()
+        .filter(|label| !label.starts_with("var:"))
+        .count();
     assert!(
-        built.watched.len() >= min_outputs,
+        watched_count >= min_outputs,
         "{name}: only {} outputs watched: {:?}",
-        built.watched.len(),
+        watched_count,
         built.watched
     );
     // The distinct values each watched output took: a test where nothing moves proves nothing.
@@ -71,6 +77,9 @@ pub fn compare_at(rel: &str, min_outputs: usize, steps: u32, dt: u32) -> usize {
         sim.step(dt).unwrap();
         module.step(dt).unwrap();
         for (i, label) in built.watched.iter().enumerate() {
+            if label.starts_with("var:") {
+                continue;
+            }
             let expected = if let Some((array, index)) = array_label(label) {
                 // An element of an array the module reports in a debug build.
                 let a = sim.array(array).unwrap();
@@ -95,7 +104,9 @@ pub fn compare_at(rel: &str, min_outputs: usize, steps: u32, dt: u32) -> usize {
     // Only the outputs of blocks count here: the elements of an array may well stay put in a
     // fixture (an unused sensor), they are compared with the simulation all the same.
     let blocks: Vec<usize> = (0..built.watched.len())
-        .filter(|&i| array_label(&built.watched[i]).is_none())
+        .filter(|&i| {
+            !built.watched[i].starts_with("var:") && array_label(&built.watched[i]).is_none()
+        })
         .collect();
     let moving = blocks.iter().filter(|&&i| seen[i].len() > 1).count();
     assert!(
@@ -103,7 +114,7 @@ pub fn compare_at(rel: &str, min_outputs: usize, steps: u32, dt: u32) -> usize {
         "{name}: only {moving} of {} outputs ever change: the test would pass on any code",
         blocks.len()
     );
-    built.watched.len()
+    watched_count
 }
 
 /// Array name and element of a label `array:<name>[<i>]` (see `crab_debug::array_label`).

@@ -43,7 +43,10 @@ fn compare(project_dir: &str, outputs: usize, steps: u32, dt: u32) {
     let manifest = Manifest::parse(&built.manifest).unwrap();
     let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
     let mut sim = Simulation::new(&project.logic, &lib).unwrap();
-    let ports = built.watched.iter().enumerate()
+    let ports = built
+        .watched
+        .iter()
+        .enumerate()
         .filter(|(_, label)| !label.starts_with("var:"))
         .collect::<Vec<_>>();
     assert_eq!(ports.len(), outputs, "{:?}", built.watched);
@@ -1122,10 +1125,15 @@ fn type_conversions_match_the_simulation() {
     let project = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_convert")).unwrap();
     let program = Program::build(&project, &lib).unwrap();
     let built = program.wasm_module_with(1, true).unwrap();
-    assert!(built.watched.len() >= 5, "{:?}", built.watched);
+    let ports = built
+        .watched
+        .iter()
+        .filter(|label| !label.starts_with("var:"))
+        .count();
+    assert!(ports >= 5, "{:?}", built.watched);
     compare(
         "crates/crab-sim/tests/fixtures/wasm_convert",
-        built.watched.len(),
+        ports,
         40,
         100,
     );
@@ -1280,7 +1288,8 @@ fn retain_key(name: &str, ty: &str) -> i32 {
 fn feedback_reads_flash_before_first_scan() {
     let lib = library();
     let mut p = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_retain")).unwrap();
-    p.logic = toml::from_str(r#"
+    p.logic = toml::from_str(
+        r#"
 [[var]]
 name = "x"
 type = "bool"
@@ -1305,7 +1314,9 @@ to = "edge.in"
 [[link]]
 from = "edge.out"
 to = "write.en"
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let mut sim = Simulation::new(&p.logic, &lib).unwrap();
     for _ in 0..2 {
         assert_eq!(sim.output("read", "out"), Some(1.0));
@@ -1316,7 +1327,10 @@ to = "write.en"
         sim.reset().unwrap();
     }
     p.logic.vars[0].init = Some(ParamValue::Bool(false));
-    let built = Program::build(&p, &lib).unwrap().wasm_module_with(1, true).unwrap();
+    let built = Program::build(&p, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
     let manifest = Manifest::parse(&built.manifest).unwrap();
     let slot = |label| built.watched.iter().position(|s| s == label).unwrap();
     for value in [0, 1] {
@@ -1445,7 +1459,7 @@ fn texts_cross_sheets_and_are_kept_in_flash() {
         for (built, m) in [(&first, &m1), (&second, &m2)] {
             for (i, label) in built.watched.iter().enumerate() {
                 // The simulation has no flash: the kept text only shows in the module.
-                if label == "frl.out" {
+                if label == "frl.out" || label.starts_with("var:") {
                     continue;
                 }
                 let (block, port) = label.split_once('.').unwrap();
@@ -3117,7 +3131,7 @@ type="zigbee_sensor_probe"
 device="b"
 endpoint=16
 [block.const]
-temp_centi=2345
+temp_centi=23.45
 "#;
     let project = Project::from_sources("virtual", board, logic, "").unwrap();
     let prepared = crab_codegen::prepare(&project, &lib);
@@ -3125,11 +3139,12 @@ temp_centi=2345
         .unwrap()
         .wasm_module(1)
         .unwrap();
-    assert!(built.needs.iter().any(|s| s == "zbvirtual1"));
+    assert!(built.needs.iter().any(|s| s == "zbvirtual2"));
     let manifest = Manifest::parse(&built.manifest).unwrap();
     let mut module = McuModule::load(&built.wasm, &manifest, 0).unwrap();
     module.step(20).unwrap();
-    assert_eq!(module.io().zigbee_inventory, [200, i32::MIN, i32::MIN]);
+    // Version 2 uses four bits per slot: slot 1 plug, slot 3 temperature.
+    assert_eq!(module.io().zigbee_inventory, [0x3020, i32::MIN, i32::MIN]);
     assert_eq!(module.io().zigbee_channels.get(&64), Some(&2345));
 }
 
@@ -3180,7 +3195,11 @@ to = "enabled.en"
         .unwrap()
         .wasm_module_with(1, true)
         .unwrap();
-    let watched = built.watched.iter().position(|p| p == "reader.out").unwrap();
+    let watched = built
+        .watched
+        .iter()
+        .position(|p| p == "reader.out")
+        .unwrap();
     let manifest = Manifest::parse(&built.manifest).unwrap();
     let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
     let mut sim = Simulation::new(&project.logic, &lib).unwrap();

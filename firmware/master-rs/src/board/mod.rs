@@ -16,8 +16,6 @@
 
 mod analog;
 mod bus;
-#[cfg(all(chip = "esp32c6", feature = "zigbee-rs"))]
-pub mod zigbee_rs;
 mod coredump;
 mod count;
 mod devices;
@@ -46,6 +44,8 @@ mod uart;
 pub(crate) mod usb;
 mod watchdog;
 mod web;
+#[cfg(all(chip = "esp32c6", feature = "zigbee-rs"))]
+pub mod zigbee_rs;
 
 use std::time::{Duration, Instant};
 
@@ -96,9 +96,9 @@ const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text
 // Run portable WASM on C6 until AOT is verified on that chip.
 #[cfg(all(chip = "esp32c6", feature = "zigbee-rs"))]
 const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbvirtual1,zbvirtual2,zbjoin60,zbreset1,tune1,journal1,esp32c6";
-#[cfg(all(chip = "esp32c6", not(feature="zigbee-rs"), not(zigbee_sensor_probe)))]
+#[cfg(all(chip = "esp32c6", not(feature = "zigbee-rs"), not(zigbee_sensor_probe)))]
 const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbjoin60,zbreset1,tune1,journal1,esp32c6";
-#[cfg(all(chip = "esp32c6", not(feature="zigbee-rs"), zigbee_sensor_probe))]
+#[cfg(all(chip = "esp32c6", not(feature = "zigbee-rs"), zigbee_sensor_probe))]
 const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbsensorcfg1,zbprofile1,zbtherm1,zbthermhold1,zbthermset1,zbjoin60,zbreset1,tune1,journal1,esp32c6";
 /// Classic ESP32: AOT images from a wamrc built with Espressif's LLVM, pre-linked by the editor
 /// (`crab-build/src/aot_xtensa.rs`) and run from flash through the instruction bus (`shim.c`).
@@ -1097,7 +1097,11 @@ impl Master {
             Ok(Command::ScopeAdd { name, slot }) => snapshot::scope_add(&name, slot),
             Ok(Command::ScopeDel { name, slot }) => snapshot::scope_del(&name, slot),
             Ok(Command::ScopeClear) => snapshot::scope_clear(),
-            Ok(Command::ScopeMask { name, numbers, bits }) => snapshot::scope_mask(&name, numbers, bits),
+            Ok(Command::ScopeMask {
+                name,
+                numbers,
+                bits,
+            }) => snapshot::scope_mask(&name, numbers, bits),
             Ok(Command::ScopeRead) => snapshot::answer_scope_read(),
             Ok(Command::Force { name, index, word }) => self.force(&name, index, word),
             Ok(Command::Unforce { name, index }) => self.unforce(&name, index),
@@ -1263,7 +1267,9 @@ impl Master {
             self.rebuild(&mut snap);
         }
         let capture_ms = devices::millis() as u32;
-        let snapshot::Snapshot { modules, capture, .. } = &mut *snap;
+        let snapshot::Snapshot {
+            modules, capture, ..
+        } = &mut *snap;
         for (index, (view, s)) in modules.iter_mut().zip(&self.slots).enumerate() {
             let module = s.handle.and_then(|h| self.kernel.get_mut(h));
             let mut st = snapshot::Stats {
@@ -1281,6 +1287,8 @@ impl Master {
                 st.mem = m.memory_len();
                 let host = m.host_mut();
                 host.event_mask = view.event_mask(capture_ms);
+                view.rises.clone_from(&host.rises);
+                view.sample_ms = capture_ms;
                 if view.capturing(capture_ms) {
                     view.capture_changes(index, capture_ms, &host.outputs, capture);
                 }

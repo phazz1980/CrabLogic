@@ -171,6 +171,69 @@ pub fn report(stats: Option<&Stats>, uptime_ms: Option<u64>) -> Option<DiagInfo>
     Some(info)
 }
 
+/// Board reset diagnostics remain available when all modules are stopped.
+pub fn report_with_reset(
+    stats: Option<&Stats>,
+    uptime_ms: Option<u64>,
+    reason: Option<&str>,
+    bad: Option<u32>,
+    trip: Option<&str>,
+) -> Option<DiagInfo> {
+    let info = report(stats, uptime_ms);
+    if reason.is_none() && bad.is_none() && trip.is_none() {
+        return info;
+    }
+    let mut info = info.unwrap_or_default();
+    let mut rows = Vec::new();
+    if let Some(reason) = reason {
+        let title = match reason {
+            "poweron" => "Включение питания",
+            "pin" => "Внешний сброс",
+            "software" => "Программный сброс",
+            "panic" => "Авария программы",
+            "int_wdt" => "Сторож прерываний",
+            "task_wdt" => "Сторож задачи",
+            "wdt" => "Сторожевой таймер",
+            "brownout" => "Просадка питания",
+            "deepsleep" => "Выход из глубокого сна",
+            _ => "Другая причина",
+        };
+        rows.push(DiagRow {
+            warn: matches!(
+                reason,
+                "panic" | "int_wdt" | "task_wdt" | "wdt" | "brownout"
+            ),
+            ..hinted(
+                "Причина перезапуска",
+                format!("{title} ({reason})"),
+                "Причина последнего сброса, сообщённая мастером",
+            )
+        });
+    }
+    if let Some(bad) = bad {
+        rows.push(DiagRow {
+            warn: bad > 0,
+            ..row("Аварийных перезапусков подряд", bad.to_string())
+        });
+    }
+    if let Some(trip) = trip {
+        let value = trip
+            .strip_prefix("scan:")
+            .and_then(|ms| ms.parse::<u32>().ok())
+            .map_or_else(|| trip.to_owned(), |ms| format!("Превышено {ms} мс"));
+        rows.push(DiagRow {
+            warn: true,
+            ..hinted(
+                "Сторож шага",
+                value,
+                "Сброс после превышения предельного времени шага",
+            )
+        });
+    }
+    info.rows.splice(0..0, rows);
+    Some(info)
+}
+
 fn format_uptime(ms: u64) -> String {
     let seconds = ms / 1000;
     let days = seconds / 86_400;
@@ -219,6 +282,15 @@ fn memory_tables(m: &MasterMemory) -> (Vec<DiagModule>, Vec<DiagStack>) {
 mod tests {
     use super::*;
     use crab_debug::protocol::{BackgroundStats, CycleStats, ModuleMemory, SheetStats};
+
+    #[test]
+    fn reset_report_without_module_stats() {
+        let report =
+            report_with_reset(None, None, Some("panic"), Some(3), Some("scan:200")).unwrap();
+        assert_eq!(report.rows[0].value, "Авария программы (panic)");
+        assert_eq!(report.rows[1].value, "3");
+        assert_eq!(report.rows[2].value, "Превышено 200 мс");
+    }
 
     fn stats() -> Stats {
         Stats {

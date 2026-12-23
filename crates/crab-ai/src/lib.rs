@@ -731,8 +731,7 @@ pub fn call(ctx: &mut dyn Context, name: &str, args: &Value) -> Result<Value, St
             let name = s("name")?;
             let ty: VarType = serde_json::from_value(args.get("type").cloned().unwrap_or_default())
                 .map_err(|_| {
-                    "type: тип переменной (bool, int8_t…uint32_t, float, String…)"
-                        .to_owned()
+                    "type: тип переменной (bool, int8_t…uint32_t, float, String…)".to_owned()
                 })?;
             let init = match args.get("init") {
                 None | Some(Value::Null) => None,

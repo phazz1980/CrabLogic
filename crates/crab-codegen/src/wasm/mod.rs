@@ -1022,8 +1022,12 @@ impl<'a, 'p> Emitter<'a, 'p> {
         self.pull_string_tags();
         // A feedback consumer can precede its reader in scan order. Seed the
         // wires from restored storage before any block sees a default zero.
-        let mut readers = module.blocks.iter().map(|&i| &program.blocks[i])
-            .filter(|inst| inst.block.kind == "var_get").peekable();
+        let mut readers = module
+            .blocks
+            .iter()
+            .map(|&i| &program.blocks[i])
+            .filter(|inst| inst.block.kind == "var_get")
+            .peekable();
         if readers.peek().is_some() {
             let seeded = self.state_i();
             self.op(I::GlobalGet(seeded));

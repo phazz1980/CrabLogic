@@ -11,7 +11,7 @@ use crab_master_rs::boot_guard;
 use crab_master_rs::cycle::Cycle;
 use crab_master_rs::journal_lease::active;
 use crab_master_rs::protocol::{
-    format_debug_text, format_events, format_outputs, format_scope_line,
+    format_debug_text, format_events, format_outputs, format_rates, format_scope_line,
 };
 use esp_idf_svc::sys;
 
@@ -31,11 +31,16 @@ pub fn expire_scope() {
     let last = LAST_SCOPE.load(Ordering::Relaxed);
     if last != 0 && (devices::millis() as u32).wrapping_sub(last) >= LEASE_MS {
         let mut s = snap();
-        if LAST_SCOPE.compare_exchange(last, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        if LAST_SCOPE
+            .compare_exchange(last, 0, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
             s.capture = VecDeque::new();
             for m in &mut s.modules {
                 m.scope_at = None;
-                m.initial = m.numbers;
+                m.initial = 0;
+                m.numbers = 0;
+                m.bits = None;
             }
         }
     }
@@ -51,7 +56,9 @@ pub struct Change {
 fn configure(name: &str, update: impl FnOnce(&mut ModuleView)) {
     let result = {
         let mut s = snap();
-        let Snapshot { modules, capture, .. } = &mut *s;
+        let Snapshot {
+            modules, capture, ..
+        } = &mut *s;
         if let Some((idx, m)) = modules.iter_mut().enumerate().find(|(_, m)| m.name == name) {
             update(m);
             capture.retain(|e| e.module as usize != idx || m.numbers & (1 << e.slot) != 0);
@@ -73,12 +80,15 @@ pub fn scope_mask(name: &str, numbers: u128, bits: u128) {
         m.initial |= numbers & !m.numbers;
         m.numbers = numbers;
         m.bits = Some(bits);
-        m.events.retain(|e| e.slot < 128 && bits & (1 << e.slot) != 0);
+        m.events
+            .retain(|e| e.slot < 128 && bits & (1 << e.slot) != 0);
     });
 }
 
 pub fn scope_add(name: &str, slot: usize) {
-    if slot >= 128 { return println!("err slot"); }
+    if slot >= 128 {
+        return println!("err slot");
+    }
     configure(name, |m| {
         m.numbers |= 1 << slot;
         m.initial |= 1 << slot;
@@ -86,7 +96,9 @@ pub fn scope_add(name: &str, slot: usize) {
 }
 
 pub fn scope_del(name: &str, slot: usize) {
-    if slot >= 128 { return println!("err slot"); }
+    if slot >= 128 {
+        return println!("err slot");
+    }
     configure(name, |m| m.numbers &= !(1 << slot));
 }
 
@@ -112,27 +124,38 @@ pub fn scope_clear() {
 // Copy the bounded queue under the lock; format and transmit on the I/O thread.
 pub fn answer_scope_read() {
     let now = devices::millis() as u32;
-    let (mut changes, names) = {
+    let (changes, names) = {
         let mut s = snap();
         LAST_SCOPE.store(now.max(1), Ordering::Relaxed);
         if s.capture.capacity() < SCOPE_LIMIT && s.modules.iter().any(|m| m.numbers != 0) {
             s.capture.reserve_exact(SCOPE_LIMIT);
         }
-        let names: Vec<_> = s.modules.iter_mut().map(|m| {
-            if m.numbers != 0 { m.scope_at = Some(now); }
-            m.name.clone()
-        }).collect();
+        let names: Vec<_> = s
+            .modules
+            .iter_mut()
+            .map(|m| {
+                if m.numbers != 0 {
+                    m.scope_at = Some(now);
+                }
+                m.name.clone()
+            })
+            .collect();
         (s.capture.drain(..).collect::<Vec<_>>(), names)
     };
-    changes.sort_by_key(|e| (e.module, e.slot));
-    let mut samples = Vec::with_capacity(64);
-    for group in changes.chunk_by(|a, b| (a.module, a.slot) == (b.module, b.slot)) {
-        let first = &group[0];
-        for chunk in group.chunks(64) {
-            samples.clear();
-            samples.extend(chunk.iter().map(|e| (e.word, e.ms)));
-            println!("{}", format_scope_line(&names[first.module as usize], first.slot as usize, now, LOST.swap(0, Ordering::Relaxed), &samples));
-        }
+    let lost = LOST.swap(0, Ordering::Relaxed);
+    for (i, chunk) in changes.chunks(64).enumerate() {
+        let samples = chunk.iter().filter_map(|e| {
+            names
+                .get(e.module as usize)
+                .map(|name| (name.as_str(), e.slot, e.word, e.ms))
+        });
+        println!(
+            "{}",
+            format_scope_line(now, if i == 0 { lost } else { 0 }, samples)
+        );
+    }
+    if changes.is_empty() && lost != 0 {
+        println!("{}", format_scope_line(now, lost, core::iter::empty()));
     }
     println!("ok");
 }
@@ -168,6 +191,8 @@ pub struct ModuleView {
     pub stats: Stats,
     /// The output words, copied every step.
     pub outputs: Vec<u32>,
+    pub rises: Vec<u32>,
+    pub sample_ms: u32,
     pub debug_text: Vec<Option<Vec<u8>>>,
     pub events: VecDeque<OutputEvent>,
     pub lost: u32,
@@ -175,7 +200,10 @@ pub struct ModuleView {
 
 impl ModuleView {
     pub fn event_mask(&mut self, now: u32) -> u128 {
-        if self.events_at.is_some_and(|t| now.wrapping_sub(t) < LEASE_MS) {
+        if self
+            .events_at
+            .is_some_and(|t| now.wrapping_sub(t) < LEASE_MS)
+        {
             self.bits.unwrap_or(u128::MAX)
         } else {
             self.events_at = None;
@@ -184,26 +212,44 @@ impl ModuleView {
     }
 
     pub fn capturing(&mut self, now: u32) -> bool {
-        if self.scope_at.is_some_and(|t| now.wrapping_sub(t) >= LEASE_MS) {
+        if self
+            .scope_at
+            .is_some_and(|t| now.wrapping_sub(t) >= LEASE_MS)
+        {
             self.scope_at = None;
             self.initial = self.numbers;
         }
         self.scope_at.is_some() && self.numbers != 0
     }
 
-    pub fn capture_changes(&mut self, index: usize, ms: u32, words: &[crab_kernel::host::Word], queue: &mut VecDeque<Change>) {
+    pub fn capture_changes(
+        &mut self,
+        index: usize,
+        ms: u32,
+        words: &[crab_kernel::host::Word],
+        queue: &mut VecDeque<Change>,
+    ) {
         let mut mask = self.numbers;
         while mask != 0 {
             let slot = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            let Some(&crab_kernel::host::Word(word)) = words.get(slot) else { continue };
-            if self.initial & (1 << slot) == 0 && self.outputs.get(slot) == Some(&word) { continue; }
+            let Some(&crab_kernel::host::Word(word)) = words.get(slot) else {
+                continue;
+            };
+            if self.initial & (1 << slot) == 0 && self.outputs.get(slot) == Some(&word) {
+                continue;
+            }
             self.initial &= !(1 << slot);
             if queue.len() == SCOPE_LIMIT {
                 queue.pop_front();
                 LOST.fetch_add(1, Ordering::Relaxed);
             }
-            queue.push_back(Change { module: index as u16, slot: slot as u8, word, ms });
+            queue.push_back(Change {
+                module: index as u16,
+                slot: slot as u8,
+                word,
+                ms,
+            });
         }
     }
 
@@ -221,6 +267,8 @@ impl ModuleView {
             mode,
             stats: Stats::default(),
             outputs: Vec::new(),
+            rises: Vec::new(),
+            sample_ms: 0,
             debug_text: Vec::new(),
             events: VecDeque::with_capacity(EVENTS),
             lost: 0,
@@ -393,7 +441,7 @@ pub fn answer_list() {
     // What this master has of the features of the C++ one: step times, modules in flash,
     // output events (`ev`); `aot` is its own: it takes XIP AOT images, built for the CPU named
     // next to it (the editor does not compile for a CPU it does not see here).
-    println!("caps=us,ev,bus,text,scope,scope_mask");
+    println!("caps=us,bus,text,scope_stream,scope_mask,rate");
     println!("modcaps={MODCAPS}");
     // The Rust master is not built per project: the editor reads this prefix as "current".
     println!("id=rs-{}", env!("CARGO_PKG_VERSION"));
@@ -500,15 +548,32 @@ pub fn answer_info() {
 
 /// `out <name> <count>`.
 pub fn answer_outputs(name: &str, count: usize) {
-    let words = {
-        let s = snap();
+    let report = {
+        let mut s = snap();
         s.modules
-            .iter()
+            .iter_mut()
             .find(|m| m.name == name && m.live)
-            .map(|m| m.outputs.clone())
+            .map(|m| {
+                // Renew capture from normal polling even when the oscilloscope is closed.
+                if m.bits.is_some() || m.numbers != 0 {
+                    let now = devices::millis() as u32;
+                    m.scope_at = Some(now);
+                    LAST_SCOPE.store(now.max(1), Ordering::Relaxed);
+                }
+                (
+                    m.outputs.clone(),
+                    m.rises.clone(),
+                    m.bits.unwrap_or(0),
+                    m.sample_ms,
+                    m.stats.steps,
+                )
+            })
     };
-    match words {
-        Some(words) => {
+    match report {
+        Some((words, rises, mask, ms, steps)) => {
+            if mask != 0 {
+                println!("{}", format_rates(name, ms, steps, mask, &rises));
+            }
             println!("{}", format_outputs(&words, count));
             println!("ok");
         }

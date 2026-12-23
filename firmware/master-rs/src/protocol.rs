@@ -104,7 +104,11 @@ pub enum Command {
     },
     /// `scope clear`: removes all scope channels.
     ScopeClear,
-    ScopeMask { name: String, numbers: u128, bits: u128 },
+    ScopeMask {
+        name: String,
+        numbers: u128,
+        bits: u128,
+    },
     /// `scope read`: drains captured samples for all subscribed channels.
     ScopeRead,
     /// Forces output `index` to the raw 32-bit `word`.
@@ -564,8 +568,10 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
         "scope" => match one(&mut args)? {
             "mask" => Command::ScopeMask {
                 name: name(one(&mut args)?)?,
-                numbers: u128::from_str_radix(one(&mut args)?, 16).map_err(|_| ParseError::BadIndex)?,
-                bits: u128::from_str_radix(one(&mut args)?, 16).map_err(|_| ParseError::BadIndex)?,
+                numbers: u128::from_str_radix(one(&mut args)?, 16)
+                    .map_err(|_| ParseError::BadIndex)?,
+                bits: u128::from_str_radix(one(&mut args)?, 16)
+                    .map_err(|_| ParseError::BadIndex)?,
             },
             "add" => {
                 let module = name(one(&mut args)?)?;
@@ -759,18 +765,28 @@ pub fn proj_chunk_line(
     Ok(line.replacen("core ", "proj ", 1))
 }
 
-/// One line of `scope read`: `scope <module> <slot> <now_ms> <lost> <hex_word>:<ms> ...`.
-pub fn format_scope_line(
-    name: &str,
-    slot: usize,
+/// A chronological batch; the host groups samples by module and output.
+pub fn format_scope_line<'a>(
     now_ms: u32,
     lost: u32,
-    samples: &[(u32, u32)],
+    samples: impl IntoIterator<Item = (&'a str, u8, u32, u32)>,
 ) -> String {
     let mut line = String::new();
-    let _ = write!(line, "scope {name} {slot} {now_ms} {lost}");
-    for (word, ms) in samples {
-        let _ = write!(line, " {word:x}:{ms}");
+    let _ = write!(line, "scope {now_ms} {lost}");
+    for (name, slot, word, ms) in samples {
+        let _ = write!(line, " {name}:{slot}:{word:x}:{ms}");
+    }
+    line
+}
+
+/// Cumulative rising edge counts for visible Boolean outputs, sampled with one clock.
+pub fn format_rates(name: &str, now_ms: u32, steps: u32, mask: u128, counts: &[u32]) -> String {
+    let mut line = String::new();
+    let _ = write!(line, "rate {name} {now_ms} {steps}");
+    for (slot, count) in counts.iter().take(128).enumerate() {
+        if mask & (1u128 << slot) != 0 {
+            let _ = write!(line, " {slot}:{count}");
+        }
     }
     line
 }
@@ -1332,8 +1348,14 @@ mod tests {
 
     #[test]
     fn scope_commands_parse_and_format() {
-        assert_eq!(typed("scope mask sheet1 10000000000000001 a"),
-            Command::ScopeMask { name: "sheet1".into(), numbers: (1 << 64) | 1, bits: 10 });
+        assert_eq!(
+            typed("scope mask sheet1 10000000000000001 a"),
+            Command::ScopeMask {
+                name: "sheet1".into(),
+                numbers: (1 << 64) | 1,
+                bits: 10
+            }
+        );
         assert_eq!(
             typed("scope add sheet1 2"),
             Command::ScopeAdd {
@@ -1351,8 +1373,16 @@ mod tests {
         assert_eq!(typed("scope clear"), Command::ScopeClear);
         assert_eq!(typed("scope read"), Command::ScopeRead);
         assert_eq!(
-            format_scope_line("sheet1", 2, 1000, 3, &[(0x2a, 990), (0x2b, 1000)]),
-            "scope sheet1 2 1000 3 2a:990 2b:1000"
+            format_scope_line(
+                1000,
+                3,
+                [
+                    ("sheet1", 2, 0x2a, 990),
+                    ("sheet2", 1, 0x2b, 1000),
+                    ("sheet1", 2, 0x2c, 1000)
+                ]
+            ),
+            "scope 1000 3 sheet1:2:2a:990 sheet2:1:2b:1000 sheet1:2:2c:1000"
         );
     }
 

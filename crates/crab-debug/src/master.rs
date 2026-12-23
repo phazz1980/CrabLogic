@@ -48,6 +48,8 @@ pub struct Live {
     /// The board supports high-frequency numeric capture (`caps=scope`).
     pub scope: bool,
     pub scope_mask: bool,
+    /// Rounded average frequency for visible Boolean outputs.
+    pub rate_hz: BTreeMap<usize, u32>,
     /// Table entries currently subscribed to `scope` capture.
     pub scope_entries: Vec<usize>,
     /// Zero of the time of `history` (the start of the session); only the master session sets it.
@@ -80,6 +82,7 @@ pub struct Live {
     /// Reason of the last restart of the master from the `reset=` line of `info`
     /// (`panic`, `int_wdt`, `poweron`, ...); `None` until told.
     pub master_reset: Option<String>,
+    pub master_bad_boots: Option<u32>,
     /// Watchdog trip info from `trip=<tag>` on the `reset=` line (e.g. `scan:200`).
     pub master_trip: Option<String>,
     /// Advanced on every transport connection; dialog edits cannot cross a reconnect.
@@ -120,7 +123,10 @@ pub enum Command {
     /// Clear all `scope` subscriptions on the board.
     ScopeClear,
     /// Plot entries first, followed by outputs in the visible viewport.
-    Visible(Vec<usize>),
+    Visible {
+        precise: Vec<usize>,
+        rate: Vec<usize>,
+    },
     Journal(bool),
     /// Bytes typed in the debug console (line ending included).
     TextIn(Vec<u8>),
@@ -217,6 +223,7 @@ struct Aux {
     /// Stable anchor mapping the board's `ev` millisecond clock to session seconds:
     /// `(board_ms, session_s)`. Keeps pulse intervals immune to USB/serial receive jitter.
     board_clock: Option<(u32, f64)>,
+    rate_prev: BTreeMap<usize, (u32, u32, u32)>,
 }
 
 /// Debugging session with the master firmware: same shape as [`crate::Session`].
@@ -653,12 +660,21 @@ fn handle_line(
             aux.in_info = false;
         } else if let Some(rest) = text.strip_prefix("reset=") {
             let mut words = rest.split_whitespace();
-            let reason = words.next().unwrap_or_default();
-            l.master_reset = (!reason.is_empty()).then(|| reason.to_owned());
-            l.master_trip = words
+            let reason = words.next().filter(|r| !r.is_empty()).map(str::to_owned);
+            let bad = words
+                .clone()
+                .find_map(|w| w.strip_prefix("bad="))
+                .and_then(|v| v.parse().ok());
+            let trip = words
                 .find_map(|w| w.strip_prefix("trip="))
                 .filter(|t| !t.is_empty())
                 .map(str::to_owned);
+            let changed =
+                l.master_reset != reason || l.master_bad_boots != bad || l.master_trip != trip;
+            l.master_reset = reason;
+            l.master_bad_boots = bad;
+            l.master_trip = trip;
+            return changed;
         } else if let Some(nvs) = NvsStats::parse(text) {
             let changed = l.nvs.as_ref() != Some(&nvs);
             l.nvs = Some(nvs);
@@ -676,7 +692,7 @@ fn handle_line(
     }
     if let Some(caps) = text.strip_prefix("caps=") {
         aux.events = caps.split(',').any(|c| c.trim() == "ev");
-        aux.scope = caps.split(',').any(|c| c.trim() == "scope");
+        aux.scope = caps.split(',').any(|c| c.trim() == "scope_stream");
         aux.text_watch = caps.split(',').any(|c| c.trim() == "text");
         l.events = aux.events;
         l.scope = aux.scope;
@@ -784,10 +800,13 @@ fn handle_line(
         return apply_events(rest, t_rx, table, modules, aux, &mut l);
     }
     // Captured numeric samples since the previous `scope read`:
-    // `scope <name> <slot> <board ms now> <lost> <hex_word>:<board ms> ...`.
+    // `scope <board ms now> <lost> <module>:<slot>:<hex_word>:<board ms> ...`.
     if let Some(rest) = text.strip_prefix("scope ") {
         let t_rx = started.elapsed().as_secs_f64();
         return apply_scope(rest, t_rx, table, modules, aux, &mut l);
+    }
+    if let Some(rest) = text.strip_prefix("rate ") {
+        return apply_rates(rest, table, modules, aux, &mut l);
     }
     if let Some(words) = text.strip_prefix("out") {
         let Some(&m) = asked.first() else {
@@ -809,8 +828,7 @@ fn handle_line(
                 Value::Int(x) => f64::from(x),
                 Value::Float(x) => f64::from(x),
             };
-            let scope_active =
-                aux.scope && !matches!(v, Value::Bool(_)) && l.scope_entries.contains(i);
+            let scope_active = aux.scope && l.scope_entries.contains(i);
             let h = &mut l.history[*i];
             // With events the chart of a 0/1 signal is drawn from them; the sample only
             // corrects a state the events did not tell (a lost event, a forced value).
@@ -1099,8 +1117,7 @@ fn apply_events(
     changed
 }
 
-/// Applies one line of `scope read`:
-/// `scope <name> <slot> <board ms now> <lost> <hex_word>:<board ms> ...`.
+/// Apply chronological samples for any subscribed output, without grouping on the MCU.
 fn apply_scope(
     rest: &str,
     t_rx: f64,
@@ -1110,34 +1127,36 @@ fn apply_scope(
     l: &mut Live,
 ) -> bool {
     let mut words = rest.split_whitespace();
-    let (Some(map), Some(slot)) = (
-        words
-            .next()
-            .and_then(|name| modules.iter().find(|m| m.name == name)),
-        words.next().and_then(|w| w.parse::<usize>().ok()),
-    ) else {
+    let Some(now) = words.next().and_then(|w| w.parse::<u32>().ok()) else {
         return false;
     };
-    let Some(Some(i)) = map.slots.get(slot) else {
-        return false;
-    };
-    let ty = table.entries[*i].ty;
-    if ty == SignalType::Bool {
-        return false;
-    }
-    let now: u32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
     let _lost = words.next();
     let board_now = board_time(aux, now, t_rx);
     let mut changed = false;
     for word in words {
         let mut f = word.split(':');
-        let (Some(raw), Some(ms)) = (
+        let (Some(name), Some(slot), Some(raw), Some(ms), None) = (
+            f.next(),
+            f.next().and_then(|w| w.parse::<usize>().ok()),
             f.next().and_then(|w| u32::from_str_radix(w, 16).ok()),
             f.next().and_then(|w| w.parse::<u32>().ok()),
+            f.next(),
         ) else {
             continue;
         };
-        let v = Value::from_raw(ty, raw);
+        let Some(i) = modules
+            .iter()
+            .find(|m| m.name == name)
+            .and_then(|m| m.slots.get(slot))
+            .copied()
+            .flatten()
+        else {
+            continue;
+        };
+        let Some(entry) = table.entries.get(i) else {
+            continue;
+        };
+        let v = Value::from_raw(entry.ty, raw);
         let y = match v {
             Value::Bool(b) => f64::from(u8::from(b)),
             Value::Int(x) => f64::from(x),
@@ -1147,11 +1166,73 @@ fn apply_scope(
             continue;
         }
         let age = f64::from(now.wrapping_sub(ms)) / 1000.0;
-        let h = &mut l.history[*i];
-        let t = (board_now - age).max(h.last().map_or(0.0, |p| p.0));
-        push_point(l, *i, t, y);
-        l.values[*i] = Some(v);
+        let last = l.history[i].last().copied();
+        let t = (board_now - age).max(last.map_or(0.0, |p| p.0));
+        if entry.ty == SignalType::Bool {
+            if let Some((_, prev)) = last.filter(|p| p.1 != y) {
+                push_point(l, i, t, prev);
+            }
+        }
+        push_point(l, i, t, y);
+        l.values[i] = Some(v);
         changed = true;
+    }
+    changed
+}
+
+/// One clock and cumulative rising-edge counters, independent of waveform capture.
+fn apply_rates(
+    rest: &str,
+    table: &DebugTable,
+    modules: &[ModuleMap],
+    aux: &mut Aux,
+    l: &mut Live,
+) -> bool {
+    let mut words = rest.split_whitespace();
+    let Some(map) = words
+        .next()
+        .and_then(|name| modules.iter().find(|m| m.name == name))
+    else {
+        return false;
+    };
+    let (Some(now), Some(steps)) = (
+        words.next().and_then(|w| w.parse::<u32>().ok()),
+        words.next().and_then(|w| w.parse::<u32>().ok()),
+    ) else {
+        return false;
+    };
+    let mut changed = false;
+    for word in words {
+        let Some((slot, count)) = word.split_once(':') else {
+            continue;
+        };
+        let (Ok(slot), Ok(count)) = (slot.parse::<usize>(), count.parse::<u32>()) else {
+            continue;
+        };
+        let Some(i) = map.slots.get(slot).copied().flatten() else {
+            continue;
+        };
+        if table
+            .entries
+            .get(i)
+            .is_none_or(|e| e.ty != SignalType::Bool)
+        {
+            continue;
+        }
+        let prev = aux.rate_prev.insert(i, (now, steps, count));
+        let hz = prev.and_then(|(before_ms, before_steps, before_count)| {
+            let dt = now.wrapping_sub(before_ms);
+            if dt == 0 || dt > 2000 || steps < before_steps || count < before_count {
+                return None;
+            }
+            let rate = f64::from(count - before_count) * 1000.0 / f64::from(dt);
+            (rate >= 5.0).then_some(rate.round() as u32)
+        });
+        let old = match hz {
+            Some(hz) => l.rate_hz.insert(i, hz),
+            None => l.rate_hz.remove(&i),
+        };
+        changed |= old != hz;
     }
     changed
 }
@@ -1217,49 +1298,32 @@ fn send_command(
             b"rmax
 ",
         ),
-        Command::Visible(indices) => {
-            let (masked, old) = {
+        Command::Visible { precise, rate } => {
+            {
                 let l = live.lock().expect("live state");
-                if !l.scope || l.schema_matches != Some(true) { return Ok(()); }
-                (l.scope_mask, l.scope_entries.clone())
-            };
-            let mut next = Vec::new();
-            for i in indices {
-                if table.entries.get(i).is_some_and(|e| masked || e.ty != SignalType::Bool)
-                    && place(i).is_some() && !next.contains(&i) {
-                    next.push(i);
-                    if !masked && next.len() == 4 { break; }
+                if !l.scope || !l.scope_mask || l.schema_matches != Some(true) {
+                    return Ok(());
                 }
             }
-            if masked {
-                for module in modules {
-                    let mut numbers = 0u128;
-                    let mut bits = 0u128;
-                    for (slot, index) in module.slots.iter().take(128).enumerate() {
-                        let Some(i) = index else { continue };
-                        if !next.contains(i) { continue; }
-                        if table.entries[*i].ty == SignalType::Bool {
-                            bits |= 1 << slot;
-                        } else {
-                            numbers |= 1 << slot;
-                        }
+            for module in modules {
+                let mut numbers = 0u128;
+                let mut bits = 0u128;
+                for (slot, index) in module.slots.iter().take(128).enumerate() {
+                    let Some(i) = index else { continue };
+                    if precise.contains(i) {
+                        numbers |= 1 << slot;
                     }
-                    port.write_all(format!("scope mask {} {numbers:x} {bits:x}\n", module.name).as_bytes())?;
-                }
-            } else {
-                if old.is_empty() { port.write_all(b"scope clear\n")?; }
-                for &i in old.iter().filter(|i| !next.contains(i)) {
-                    if let Some((name, slot)) = place(i) {
-                        port.write_all(format!("scope del {name} {slot}\n").as_bytes())?;
+                    if rate.contains(i) && table.entries[*i].ty == SignalType::Bool {
+                        bits |= 1 << slot;
                     }
                 }
-                for &i in next.iter().filter(|i| !old.contains(i)) {
-                    if let Some((name, slot)) = place(i) {
-                        port.write_all(format!("scope add {name} {slot}\n").as_bytes())?;
-                    }
-                }
+                port.write_all(
+                    format!("scope mask {} {numbers:x} {bits:x}\n", module.name).as_bytes(),
+                )?;
             }
-            live.lock().expect("live state").scope_entries = next;
+            let mut l = live.lock().expect("live state");
+            l.scope_entries = precise;
+            l.rate_hz.retain(|i, _| rate.contains(i));
             Ok(())
         }
         Command::Scope { index, on } => {
@@ -1368,6 +1432,11 @@ fn set_status(live: &Arc<Mutex<Live>>, connected: bool, status: String) {
         l.stats = None;
         l.uptime_ms = None;
         l.nvs = None;
+        l.rate_hz.clear();
+        l.master_reset = None;
+        l.master_bad_boots = None;
+        l.master_trip = None;
+        l.master_safe = None;
     }
 }
 
@@ -1691,6 +1760,7 @@ mod tests {
         let l = live.lock().unwrap();
         assert_eq!(l.nvs.as_ref().map(|n| (n.writes, n.hour)), Some((12, 3)));
         assert_eq!(l.master_reset.as_deref(), Some("task_wdt"));
+        assert_eq!(l.master_bad_boots, Some(1));
         assert!(l.console.is_empty(), "{:?}", l.console);
         assert!(!aux.in_info);
     }
@@ -1921,7 +1991,7 @@ mod tests {
     }
 
     #[test]
-    fn visible_outputs_select_numeric_and_bool_slots_and_limit_legacy_scope() {
+    fn visible_outputs_keep_exact_and_rate_subscriptions_separate() {
         let mut table = bool_table();
         let mut modules = bool_module();
         for i in 2..7 {
@@ -1936,14 +2006,44 @@ mod tests {
             l.schema_matches = Some(true);
         }
         let mut wire = Wire(Vec::new());
-        send_command(Command::Visible((0..7).collect()), &table, &modules, &mut wire, &live).unwrap();
-        assert_eq!(wire.0, b"scope mask sheet1 7e 1\n");
+        send_command(
+            Command::Visible {
+                precise: vec![2, 3],
+                rate: (0..7).collect(),
+            },
+            &table,
+            &modules,
+            &mut wire,
+            &live,
+        )
+        .unwrap();
+        assert_eq!(wire.0, b"scope mask sheet1 c 1\n");
         wire.0.clear();
-        send_command(Command::Visible(vec![]), &table, &modules, &mut wire, &live).unwrap();
+        send_command(
+            Command::Visible {
+                precise: vec![],
+                rate: vec![],
+            },
+            &table,
+            &modules,
+            &mut wire,
+            &live,
+        )
+        .unwrap();
         assert_eq!(wire.0, b"scope mask sheet1 0 0\n");
         live.lock().unwrap().scope_mask = false;
-        send_command(Command::Visible(vec![6,0,1,2,3,4,5]), &table, &modules, &mut wire, &live).unwrap();
-        assert_eq!(live.lock().unwrap().scope_entries, vec![6,1,2,3]);
+        send_command(
+            Command::Visible {
+                precise: vec![6],
+                rate: vec![0],
+            },
+            &table,
+            &modules,
+            &mut wire,
+            &live,
+        )
+        .unwrap();
+        assert!(live.lock().unwrap().scope_entries.is_empty());
     }
 
     #[test]
@@ -2032,6 +2132,37 @@ mod tests {
     }
 
     #[test]
+    fn rate_from_cumulative_rises_is_independent_of_scope() {
+        let (table, modules, live) = (bool_table(), bool_module(), bool_live());
+        let mut aux = Aux::default();
+        let mut l = live.lock().unwrap();
+        assert!(!apply_rates(
+            "sheet1 1000 1000 0:10 1:3",
+            &table,
+            &modules,
+            &mut aux,
+            &mut l
+        ));
+        assert!(apply_rates(
+            "sheet1 1150 1150 0:25 1:8",
+            &table,
+            &modules,
+            &mut aux,
+            &mut l
+        ));
+        assert_eq!(l.rate_hz.get(&0), Some(&100));
+        assert!(!l.rate_hz.contains_key(&1), "numeric slot must not show Hz");
+        assert!(apply_rates(
+            "sheet1 1300 1300 0:25",
+            &table,
+            &modules,
+            &mut aux,
+            &mut l
+        ));
+        assert!(l.rate_hz.is_empty());
+    }
+
+    #[test]
     fn scope_samples_record_numeric_triangle_at_board_time() {
         let (table, modules, live) = (bool_table(), bool_module(), bool_live());
         let mut aux = Aux::default();
@@ -2039,7 +2170,7 @@ mod tests {
         // Int slot 1 ramps 10 -> 11 -> 12 at 10 ms intervals.
         let started = Instant::now() - Duration::from_secs(1);
         assert!(handle_line(
-            "scope sheet1 1 1020 0 a:1000 b:1010 c:1020",
+            "scope 1020 0 sheet1:1:a:1000 sheet1:1:b:1010 sheet1:1:c:1020",
             &table,
             &modules,
             &mut Vec::new(),
@@ -2051,7 +2182,10 @@ mod tests {
         let l = live.lock().unwrap();
         let h = &l.history[1];
         assert_eq!(h.len(), 3);
-        assert_eq!(h.iter().map(|p| p.1).collect::<Vec<_>>(), [10.0, 11.0, 12.0]);
+        assert_eq!(
+            h.iter().map(|p| p.1).collect::<Vec<_>>(),
+            [10.0, 11.0, 12.0]
+        );
         assert!(((h[1].0 - h[0].0) - 0.010).abs() < 1e-6);
         assert!(((h[2].0 - h[1].0) - 0.010).abs() < 1e-6);
         assert_eq!(l.values[1], Some(Value::Int(12)));

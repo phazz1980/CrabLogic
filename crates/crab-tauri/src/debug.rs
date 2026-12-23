@@ -112,6 +112,8 @@ pub struct Output {
 /// Value of an output and whether it is forced by hand.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DebugPort {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hz: Option<u32>,
     pub integer: bool,
     pub value: Json,
     pub forced: bool,
@@ -194,7 +196,7 @@ fn firmware_mismatch(master_id: Option<&str>, bundled: Option<&str>) -> Option<F
 struct Running {
     plots: Mutex<Vec<String>>,
     visible: Mutex<Vec<String>>,
-    capture: Arc<Mutex<Vec<usize>>>,
+    capture: Arc<Mutex<(Vec<usize>, Vec<usize>)>>,
     session: Arc<MasterSession>,
     outputs: Vec<Output>,
     watch: crate::watch::Watch,
@@ -292,11 +294,19 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
         text_debug_unavailable: live.connected
             && live.text_watch == Some(false)
             && !live.texts.is_empty(),
-        diag: crate::diag::report(
+        diag: crate::diag::report_with_reset(
             live.stats
                 .as_ref()
                 .filter(|_| live.connected && live.schema_matches == Some(true)),
             live.uptime_ms
+                .filter(|_| live.connected && !live.needs_password),
+            live.master_reset
+                .as_deref()
+                .filter(|_| live.connected && !live.needs_password),
+            live.master_bad_boots
+                .filter(|_| live.connected && !live.needs_password),
+            live.master_trip
+                .as_deref()
                 .filter(|_| live.connected && !live.needs_password),
         ),
         values: Vec::new(),
@@ -316,6 +326,7 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
                     return (
                         o.key.clone(),
                         DebugPort {
+                            hz: None,
                             integer: false,
                             value,
                             forced: false,
@@ -323,6 +334,15 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
                     );
                 }
                 let port = DebugPort {
+                    hz: if live
+                        .forced
+                        .get(o.var.unwrap_or(o.index))
+                        .is_some_and(Option::is_some)
+                    {
+                        None
+                    } else {
+                        live.rate_hz.get(&o.index).copied()
+                    },
                     integer: o.ty == SignalType::Int,
                     value: live
                         .values
@@ -498,7 +518,7 @@ fn relay_frames(
     watch: crate::watch::Watch,
     stop: Arc<AtomicBool>,
     bundled: Option<String>,
-    capture: Arc<Mutex<Vec<usize>>>,
+    capture: Arc<Mutex<(Vec<usize>, Vec<usize>)>>,
 ) {
     let mut sent = None;
     let mut prev: Option<DebugFrame> = None;
@@ -517,7 +537,10 @@ fn relay_frames(
             let desired = capture.lock().unwrap_or_else(|e| e.into_inner());
             let state = (live.tune_epoch, live.scope_mask, desired.clone());
             if sent.as_ref() != Some(&state) {
-                session.send(Command::Visible(desired.clone()));
+                session.send(Command::Visible {
+                    precise: desired.0.clone(),
+                    rate: desired.1.clone(),
+                });
                 sent = Some(state);
             }
         } else {
@@ -530,9 +553,13 @@ fn relay_frames(
                 firmware_mismatch(live.master_id.as_deref(), bundled.as_deref());
         }
         (next.values, next.texts) = crate::watch::values_of(&live, &watch);
-        if let Some(clock) = live.clock {
-            let now_ms = clock.elapsed().as_secs_f64() * 1000.0;
-            next.timeline = collect_timeline(&live, &outputs, now_ms, &mut cursor);
+        // With the new scope protocol the canvas shows the latest values and average
+        // frequency. Detailed timestamps are read only by the separate plot window.
+        if live.events {
+            if let Some(clock) = live.clock {
+                let now_ms = clock.elapsed().as_secs_f64() * 1000.0;
+                next.timeline = collect_timeline(&live, &outputs, now_ms, &mut cursor);
+            }
         }
         // Lines are counted always, so the monitor attached later starts from the present.
         let fresh: Vec<String> = live.console_after(seen).to_vec();
@@ -707,7 +734,7 @@ fn connect_session(
     (first.values, first.texts) = crate::watch::values_of(&live, &watch);
 
     let stop = Arc::new(AtomicBool::new(false));
-    let capture = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::new(Mutex::new((Vec::new(), Vec::new())));
     let relay = {
         let capture = capture.clone();
         let (app, weak, outputs, watch, stop) = (
@@ -914,6 +941,7 @@ mod tests {
         assert_eq!(
             frame.ports["pump.run"],
             DebugPort {
+                hz: None,
                 integer: false,
                 value: json!(true),
                 forced: false
@@ -922,6 +950,7 @@ mod tests {
         assert_eq!(
             frame.ports["tank.level"],
             DebugPort {
+                hz: None,
                 integer: false,
                 value: Json::Null,
                 forced: true

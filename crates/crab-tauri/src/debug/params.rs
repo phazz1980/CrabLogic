@@ -46,12 +46,11 @@ fn targets<'a>(running: &'a Running, block: &'a str) -> impl Iterator<Item = Tar
             .params
             .iter()
             .enumerate()
-            .filter_map(move |(slot, param)| {
-                (param.block == block).then(|| Target {
-                    module: module.name.clone(),
-                    slot,
-                    spec: param.clone(),
-                })
+            .filter(move |(_, param)| param.block == block)
+            .map(|(slot, param)| Target {
+                module: module.name.clone(),
+                slot,
+                spec: param.clone(),
             })
     })
 }

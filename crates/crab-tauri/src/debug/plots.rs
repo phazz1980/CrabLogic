@@ -5,15 +5,31 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 fn update_capture(run: &super::Running) {
     let plots = run.plots.lock().unwrap_or_else(|e| e.into_inner());
     let visible = run.visible.lock().unwrap_or_else(|e| e.into_inner());
-    let mut indices = Vec::new();
-    for key in plots.iter().chain(visible.iter()) {
-        if let Some(o) = run.outputs.iter().find(|o| o.text.is_none() && o.key == *key) {
-            if !indices.contains(&o.index) {
-                indices.push(o.index);
+    let mut precise = Vec::new();
+    for key in plots.iter() {
+        if let Some(o) = run
+            .outputs
+            .iter()
+            .find(|o| o.text.is_none() && o.key == *key)
+        {
+            if !precise.contains(&o.index) {
+                precise.push(o.index);
             }
         }
     }
-    *run.capture.lock().unwrap_or_else(|e| e.into_inner()) = indices;
+    let mut rate = Vec::new();
+    for key in visible.iter() {
+        if let Some(o) = run
+            .outputs
+            .iter()
+            .find(|o| o.ty == SignalType::Bool && o.key == *key)
+        {
+            if !rate.contains(&o.index) {
+                rate.push(o.index);
+            }
+        }
+    }
+    *run.capture.lock().unwrap_or_else(|e| e.into_inner()) = (precise, rate);
 }
 
 #[tauri::command]
@@ -23,6 +39,15 @@ pub fn visible_outputs(app: AppHandle, ports: Vec<String>) -> Result<(), String>
         update_capture(run);
         Ok(())
     })
+}
+
+/// A closed plot window must immediately stop detailed capture.
+pub(crate) fn stop_plots(app: &AppHandle) {
+    let _ = with_running(app, |run| {
+        run.plots.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        update_capture(run);
+        Ok(())
+    });
 }
 
 #[derive(Serialize)]
@@ -46,8 +71,7 @@ pub struct Frame {
 pub async fn open_plot(app: AppHandle, port: Option<String>) -> Result<(), String> {
     if let Some(port) = port {
         with_running(&app, |run| {
-            run
-                .outputs
+            run.outputs
                 .iter()
                 .find(|o| o.key == port && o.text.is_none())
                 .ok_or("Выберите числовой или логический выход")?;

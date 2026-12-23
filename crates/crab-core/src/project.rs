@@ -940,6 +940,82 @@ pub fn hash_hex(hash: &[u8; 8]) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+impl Project {
+    /// Four bits per device and sixteen endpoint bits per slot, in physical slot order.
+    pub fn zigbee_inventory(
+        &self,
+    ) -> Result<([i32; 3], std::collections::BTreeMap<&str, i32>), String> {
+        use crate::ParamValue;
+        let mut words = [0i32; 3];
+        let mut devices = std::collections::BTreeMap::new();
+        let mut addresses = std::collections::BTreeMap::new();
+        for d in &self.config.zigbee_device {
+            let kind = match d.kind.as_str() {
+                "light" => 1,
+                "plug" => 2,
+                "temp" => 3,
+                "dimmer" => 4,
+                "color_light" => 5,
+                "plug_meter" => 6,
+                "motion" => 7,
+                "contact" => 8,
+                "illuminance" => 9,
+                "thermostat" => 10,
+                "switch" => 11,
+                "button" => 12,
+                "relay" => 13,
+                "meter" => 14,
+                _ => return Err(format!("Неизвестная категория Zigbee {}", d.kind)),
+            };
+            if d.slot > 3
+                || d.id.is_empty()
+                || devices.insert(d.id.as_str(), d).is_some()
+                || words[0] & (0x0f << (4 * d.slot)) != 0
+            {
+                return Err(format!("Повтор или ошибка ID/слота Zigbee {}", d.id));
+            }
+            words[0] |= kind << (4 * d.slot);
+        }
+        for b in &self.logic.blocks {
+            if !matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe") {
+                continue;
+            }
+            let error = || {
+                format!(
+                    "{} — выберите совместимое виртуальное устройство и Endpoint 1–16",
+                    b.id
+                )
+            };
+            let Some(ParamValue::Text(id)) = b.params.get("device") else {
+                return Err(error());
+            };
+            let d = devices.get(id.as_str()).ok_or_else(error)?;
+            let is_switch = matches!(
+                d.kind.as_str(),
+                "light" | "plug" | "dimmer" | "color_light" | "plug_meter" | "switch" | "relay"
+            );
+            let is_sensor = !is_switch;
+            if is_sensor != (b.kind == "zigbee_sensor_probe") {
+                return Err(error());
+            }
+            let ep = match b.params.get("endpoint").or_else(|| b.params.get("slot")) {
+                Some(ParamValue::Int(v @ 1..=16)) => *v as i32,
+                None => 1,
+                _ => return Err(error()),
+            };
+            let address = i32::from(d.slot) * 16 + ep;
+            let word = &mut words[1 + (d.slot / 2) as usize];
+            let bit = 1 << ((address - 1) % 32);
+            if *word & bit != 0 {
+                return Err(format!("{} — Endpoint {} уже занят", d.name, ep));
+            }
+            *word |= bit;
+            addresses.insert(b.id.as_str(), address);
+        }
+        Ok((words, addresses))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1347,81 +1423,5 @@ type = \"wifi\"
             .unwrap(),
         );
         assert_ne!(edited.content_hash().unwrap(), hash);
-    }
-}
-
-impl Project {
-    /// Four bits per device and sixteen endpoint bits per slot, in physical slot order.
-    pub fn zigbee_inventory(
-        &self,
-    ) -> Result<([i32; 3], std::collections::BTreeMap<&str, i32>), String> {
-        use crate::ParamValue;
-        let mut words = [0i32; 3];
-        let mut devices = std::collections::BTreeMap::new();
-        let mut addresses = std::collections::BTreeMap::new();
-        for d in &self.config.zigbee_device {
-            let kind = match d.kind.as_str() {
-                "light" => 1,
-                "plug" => 2,
-                "temp" => 3,
-                "dimmer" => 4,
-                "color_light" => 5,
-                "plug_meter" => 6,
-                "motion" => 7,
-                "contact" => 8,
-                "illuminance" => 9,
-                "thermostat" => 10,
-                "switch" => 11,
-                "button" => 12,
-                "relay" => 13,
-                "meter" => 14,
-                _ => return Err(format!("Неизвестная категория Zigbee {}", d.kind)),
-            };
-            if d.slot > 3
-                || d.id.is_empty()
-                || devices.insert(d.id.as_str(), d).is_some()
-                || words[0] & (0x0f << (4 * d.slot)) != 0
-            {
-                return Err(format!("Повтор или ошибка ID/слота Zigbee {}", d.id));
-            }
-            words[0] |= kind << (4 * d.slot);
-        }
-        for b in &self.logic.blocks {
-            if !matches!(b.kind.as_str(), "zigbee_on_off" | "zigbee_sensor_probe") {
-                continue;
-            }
-            let error = || {
-                format!(
-                    "{} — выберите совместимое виртуальное устройство и Endpoint 1–16",
-                    b.id
-                )
-            };
-            let Some(ParamValue::Text(id)) = b.params.get("device") else {
-                return Err(error());
-            };
-            let d = devices.get(id.as_str()).ok_or_else(error)?;
-            let is_switch = matches!(
-                d.kind.as_str(),
-                "light" | "plug" | "dimmer" | "color_light" | "plug_meter" | "switch" | "relay"
-            );
-            let is_sensor = !is_switch;
-            if is_sensor != (b.kind == "zigbee_sensor_probe") {
-                return Err(error());
-            }
-            let ep = match b.params.get("endpoint").or_else(|| b.params.get("slot")) {
-                Some(ParamValue::Int(v @ 1..=16)) => *v as i32,
-                None => 1,
-                _ => return Err(error()),
-            };
-            let address = i32::from(d.slot) * 16 + ep;
-            let word = &mut words[1 + (d.slot / 2) as usize];
-            let bit = 1 << ((address - 1) % 32);
-            if *word & bit != 0 {
-                return Err(format!("{} — Endpoint {} уже занят", d.name, ep));
-            }
-            *word |= bit;
-            addresses.insert(b.id.as_str(), address);
-        }
-        Ok((words, addresses))
     }
 }

@@ -87,7 +87,8 @@ impl Flips {
     }
 
     fn hz(&self, now_ms: u64) -> Option<u32> {
-        self.rate.filter(|_| now_ms.saturating_sub(self.times[1]) < FAST_OFF_MS)
+        self.rate
+            .filter(|_| now_ms.saturating_sub(self.times[1]) < FAST_OFF_MS)
     }
 
     fn clear(&mut self) {

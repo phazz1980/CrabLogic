@@ -1077,12 +1077,14 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
             } else {
                 trimmed.to_owned()
             };
-            p.config.zigbee_device.push(crab_core::project::ZigbeeVirtualDevice {
-                id,
-                name: final_name,
-                slot,
-                kind: kind.clone(),
-            });
+            p.config
+                .zigbee_device
+                .push(crab_core::project::ZigbeeVirtualDevice {
+                    id,
+                    name: final_name,
+                    slot,
+                    kind: kind.clone(),
+                });
             Ok(())
         }
         BusEdit::ZigbeeDeviceRemove { id } => {
@@ -1160,7 +1162,10 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
             set(p, &bid, "endpoint", ParamValue::Int(next_ep))?;
             Ok(())
         }
-        BusEdit::ZigbeeEndpointMove { block_id, device_id } => {
+        BusEdit::ZigbeeEndpointMove {
+            block_id,
+            device_id,
+        } => {
             let block = p
                 .logic
                 .block(block_id)
@@ -1180,11 +1185,19 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &BusEdit) -> Result<(), Strin
                     "light" | "plug" | "dimmer" | "color_light" | "plug_meter" | "switch" | "relay"
                 ) | (
                     "zigbee_sensor_probe",
-                    "temp" | "motion" | "contact" | "illuminance" | "thermostat" | "button" | "meter"
+                    "temp"
+                        | "motion"
+                        | "contact"
+                        | "illuminance"
+                        | "thermostat"
+                        | "button"
+                        | "meter"
                 )
             );
             if !compatible {
-                return Err("Категория целевого устройства несовместима с этим типом Endpoint".into());
+                return Err(
+                    "Категория целевого устройства несовместима с этим типом Endpoint".into(),
+                );
             }
             let used_eps: HashSet<i64> = p
                 .logic

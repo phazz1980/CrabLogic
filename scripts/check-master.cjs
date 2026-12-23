@@ -34,4 +34,5 @@ assert.equal(pages.length, 1, chip + ': expected one device page');
 assert.ok(pages[0].includes(Buffer.concat([adapter, Buffer.from('</script></body></html>')])), chip + ': outdated adapter');
 assert.ok(segments.some(s => s.includes(caps)), chip + ': wrong chip or capabilities');
 assert.ok(segments.some(s => s.includes(version)), chip + ': wrong version');
+assert.ok(segments.some(s => s.includes('caps=us,bus,text,scope_stream,scope_mask,rate')), chip + ': outdated debug protocol (rebuild master and editor together)');
 console.log(chip, 'adapter SHA256', crypto.createHash('sha256').update(adapter).digest('hex'));

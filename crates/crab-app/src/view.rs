@@ -694,7 +694,10 @@ fn view_block(p: &Project, lib: &Library, block: &Block, pos: &BlockPos) -> View
         label: crab_layout::block_title(block, def),
         group: def.map_or_else(String::new, |d| d.info.group.clone()),
         shape,
-        retained: block.var_name().and_then(|name| p.logic.var(name)).is_some_and(|var| var.retain),
+        retained: block
+            .var_name()
+            .and_then(|name| p.logic.var(name))
+            .is_some_and(|var| var.retain),
         write_on_change: block.write_on_change(),
         sheet: pos.sheet,
         x: pos.x as f32,

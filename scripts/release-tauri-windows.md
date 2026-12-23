@@ -12,6 +12,8 @@
 | esp32c3 | riscv32imc-esp-espidf |
 | esp32c6 | riscv32imac-esp-espidf |
 
+For the current Zigbee-RS C6 profile, add --features zigbee-rs to the C6 command (this matches the first C6 MODCAPS profile checked by the packager). On Windows use a short Cargo target directory if ESP-IDF rejects the output path. The packager also rejects masters without the new scope_stream,scope_mask,rate protocol; old editor/master combinations are not supported for the new debug modes.
+
 5. Run `scripts/package-tauri-release.ps1 -BinRoot <release binaries> -MasterRoot <fresh ELFs> -ToolsRoot <pinned tools> -OutputDirectory <new output>`. ToolsRoot must contain `wamrc-2.4.5/wamrc.exe` and `wamrc-esp-2.4.5/wamrc.exe`. The script creates the flat Tauri ZIP and verifies each archived file against the staging directory. It does not publish or flash anything.
 
 Before publishing, confirm the release stamp is only the version, the freshly built master version and partition table match each chip, and the generated checksums match the upload.

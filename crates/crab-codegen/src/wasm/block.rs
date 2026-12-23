@@ -538,7 +538,12 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 self.op(I::GlobalGet(active));
                 Ty::I
             }
-            "generator" if matches!(inst.params.get("single_cycle"), Some(ParamValue::Bool(true))) => {
+            "generator"
+                if matches!(
+                    inst.params.get("single_cycle"),
+                    Some(ParamValue::Bool(true))
+                ) =>
+            {
                 let (start, running, high) = (self.state_i(), self.state_i(), self.state_i());
                 let (period, elapsed) = (self.tmp_i(), self.tmp_i());
                 self.flag(inst, 0);

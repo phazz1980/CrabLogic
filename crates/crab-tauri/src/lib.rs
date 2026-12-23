@@ -1072,6 +1072,9 @@ pub fn run() {
     let edit_lock = state.edit_lock();
     tauri::Builder::default()
         .on_window_event(|window, event| {
+            if window.label() == "plots" && matches!(event, tauri::WindowEvent::Destroyed) {
+                debug::plots::stop_plots(window.app_handle());
+            }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Some(plot) = window.get_webview_window("plots") {
                     let _ = plot.destroy();
