@@ -1,2 +1,2 @@
-version = "2.5.8"
-modcaps = "flashmod,abi5,aot,sparkplug,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,rv32imc"
+version = "2.5.9"
+modcaps = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,journal1,rv32imc"
