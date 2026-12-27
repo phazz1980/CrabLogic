@@ -614,27 +614,24 @@ impl Emitter<'_, '_> {
             .unwrap_or(0) as i32;
         // Fails for a widget the master cannot show yet.
         self.web_widget(inst)?;
-        // A widget with nothing linked (its images on the sheets carry the links) shows
-        // nothing of its own: it must not overwrite what an image wrote.
-        if inst.inputs.is_empty()
-            && matches!(
-                kind,
-                "web_led"
-                    | "web_icon"
-                    | "web_gauge"
-                    | "web_tank"
-                    | "web_value"
-                    | "web_chart"
-                    | "web_text"
-                    | "web_logger"
-            )
+        // A service definition or an unconnected image must never overwrite an actual writer
+        // with the compiler-generated default zero.
+        if crab_core::widget_blocks::is_web_sink(kind)
+            && !self
+                .program
+                .project
+                .logic
+                .widget_input_driven(inst.block, &inst.lib.def)
         {
             return Ok(true);
         }
         match kind {
             "web_led" | "web_icon" | "web_gauge" | "web_tank" | "web_value" | "web_chart" => {
                 let x = self.tmp_f();
-                self.input_as(inst, 0, Ty::F);
+                // The chart has mutually exclusive float and integer ports. The master
+                // still accepts graph values as f32 over the existing ABI.
+                let input = usize::from(kind == "web_chart" && inst.inputs.contains_key("in_i"));
+                self.input_as(inst, input, Ty::F);
                 self.op(I::LocalSet(x));
                 self.net_call4(19, [A::C(idx), A::F(x), A::C(0), A::C(0)]);
                 self.op(I::Drop);

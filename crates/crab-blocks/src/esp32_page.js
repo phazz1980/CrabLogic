@@ -155,6 +155,21 @@
         Object.keys(w.bind || {}).forEach(function (name) { historyTags[w.bind[name]] = true; });
       }
     });
+    // Separate latest values from ordered source samples and log messages.
+    var trendRows = Object.create(null), logRows = Object.create(null);
+    var trendTags = Object.create(null), logTags = Object.create(null);
+    var trendMask = 0, logMask = 0;
+    (model.widgets || []).forEach(function (w) {
+      var row = idxByWidget[w.id], tag = w.bind && w.bind.value;
+      if (row == null || !tag || row < 0 || row >= 32) return;
+      if (w.type === 'trend') {
+        trendRows[row] = tag; trendTags[tag] = true; trendMask = (trendMask | (1 << row)) >>> 0;
+      }
+      if (w.type === 'logger') {
+        logRows[row] = tag; logTags[tag] = true; logMask = (logMask | (1 << row)) >>> 0;
+      }
+    });
+    panel.setEventStreams(trendTags, logTags);
     if (panel._record && panel._viewFor && panel._refresh && window.requestAnimationFrame) {
       var record = panel._record, dirty = new Set(), scheduled = false;
       panel._record = function (tag, ts, value, quality) {
@@ -435,6 +450,70 @@
       pollState();
       startEvents();
     }
+
+    var telemetryT = 0, telemetryL = 0, telemetryTimer, telemetryBusy = false;
+    var deviceClock, sourceEpoch;
+    function telemetryNext(delay) {
+      clearTimeout(telemetryTimer);
+      telemetryTimer = setTimeout(readTelemetry, delay);
+    }
+    function readTelemetry() {
+      if (stale || telemetryBusy || !(trendMask || logMask)) return;
+      if (document.hidden) { telemetryNext(500); return; }
+      telemetryBusy = true;
+      var uri = '/ui/stream?tm=' + trendMask + '&lm=' + logMask + '&t=' + telemetryT + '&l=' + telemetryL;
+      function accept(m) {
+        if (!m || !Array.isArray(m.trend) || !Array.isArray(m.log) || !Number.isSafeInteger(m.t) ||
+            !Number.isSafeInteger(m.l) || !Number.isFinite(m.now)) throw new Error('invalid stream');
+        var now = m.now >>> 0;
+        if (!deviceClock || m.treset || m.lreset) {
+          deviceClock = { last: now, extended: now };
+          sourceEpoch = Date.now() - now;
+          if (m.treset) Object.keys(trendTags).forEach(function (tag) { panel.history[tag] = []; });
+        } else {
+          deviceClock.extended += (now - deviceClock.last) >>> 0;
+          deviceClock.last = now;
+        }
+        function stamp(ms) { return sourceEpoch + deviceClock.extended - ((now - (ms >>> 0)) >>> 0); }
+        var points = Object.create(null), logs = Object.create(null);
+        m.trend.forEach(function (p) {
+          var tag = trendRows[p[0]];
+          if (tag !== undefined) (points[tag] || (points[tag] = [])).push([stamp(p[1]), p[2]]);
+        });
+        m.log.forEach(function (p) {
+          var tag = logRows[p[0]];
+          if (tag !== undefined) (logs[tag] || (logs[tag] = [])).push([stamp(p[1]), p[2]]);
+        });
+        Object.keys(trendTags).forEach(function (tag) {
+          if (points[tag] || m.tlost || m.treset) panel.appendTrendSamples(tag, points[tag] || [], !!(m.tlost || m.treset));
+        });
+        Object.keys(logTags).forEach(function (tag) {
+          var rows = logs[tag] || [];
+          if (m.llost || m.lreset) rows.unshift([Date.now(), m.lreset ? '[Перезапуск контроллера]' : '[Пропуск событий: ' + m.llost + ']']);
+          if (rows.length) panel.appendLogEvents(tag, rows);
+        });
+        telemetryT = m.t; telemetryL = m.l;
+        return m.more ? 10 : 100;
+      }
+      function finish(m) {
+        var delay = 1000;
+        try { delay = accept(m); } catch (e) {}
+        telemetryBusy = false;
+        if (!stale) telemetryNext(delay);
+      }
+      function http() {
+        var controller = new AbortController(), timeout = setTimeout(function () { controller.abort(); }, 3000);
+        F(uri, controller.signal).then(function (r) {
+          if (!r.ok || !checkModel(r.headers.get('X-Crab-Model'))) throw new Error('stream unavailable');
+          return r.json();
+        }).then(function (m) { clearTimeout(timeout); finish(m); }, function () { clearTimeout(timeout); finish(null); });
+      }
+      if (wsOpen && ws) wsCall(uri, function (ok, m) {
+        if (!ok) { http(); return; }
+        try { finish(JSON.parse(m.b)); } catch (e) { finish(null); }
+      }); else http();
+    }
+    if (trendMask || logMask) telemetryNext(0);
 
     var histories = [];
     (model.widgets || []).forEach(function (w, wi) {

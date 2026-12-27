@@ -31,6 +31,8 @@ const ENV_VAR_XTENSA: &str = "CRAB_WAMRC_ESP";
 pub enum AotTarget {
     /// ESP32-C3.
     Riscv32Imc,
+    /// ESP32-C6, intentionally using the same RV32IMC subset as C3 (C6 also has A).
+    Riscv32ImcC6,
     /// Classic ESP32: needs a wamrc built with Espressif's LLVM (`firmware/master-rs/tools/build-wamrc.cmd`);
     /// the image is pre-linked by `aot_xtensa::prelink` after wamrc.
     XtensaEsp32,
@@ -42,7 +44,7 @@ impl AotTarget {
     /// wamrc flags selecting the CPU (same as `firmware/master-rs/build.rs`).
     pub fn args(self) -> &'static [&'static str] {
         match self {
-            AotTarget::Riscv32Imc => &[
+            AotTarget::Riscv32Imc | AotTarget::Riscv32ImcC6 => &[
                 "--target=riscv32",
                 "--target-abi=ilp32",
                 "--cpu=generic-rv32",
@@ -163,7 +165,9 @@ pub fn ensure_for(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<PathBuf, WamrcError> {
     match target {
-        AotTarget::Riscv32Imc => ensure(manual, cancel, on_line, progress),
+        AotTarget::Riscv32Imc | AotTarget::Riscv32ImcC6 => {
+            ensure(manual, cancel, on_line, progress)
+        }
         AotTarget::XtensaEsp32 | AotTarget::XtensaEsp32S3 => {
             let env = std::env::var_os(ENV_VAR_XTENSA).map(PathBuf::from);
             match locate_in(None, env.as_deref(), tool_dir_xtensa().as_deref()) {

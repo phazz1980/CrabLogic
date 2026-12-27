@@ -232,7 +232,78 @@ struct Aux {
     /// Stable anchor mapping the board's `ev` millisecond clock to session seconds:
     /// `(board_ms, session_s)`. Keeps pulse intervals immune to USB/serial receive jitter.
     board_clock: Option<(u32, f64)>,
-    rate_prev: BTreeMap<usize, (u32, u32, u32)>,
+    rate_prev: BTreeMap<usize, RateWindow>,
+}
+
+// Two seconds of cumulative rise counts, independent of USB poll jitter.
+const RATE_WINDOW_MS: u32 = 2000;
+const RATE_STOP_MS: u32 = 1000;
+#[derive(Debug, Default)]
+struct RateWindow {
+    points: VecDeque<(u32, u32, u32)>,
+    last_rise_ms: u32,
+}
+impl RateWindow {
+    fn observe(&mut self, now: u32, steps: u32, count: u32, old: Option<u32>) -> Option<u32> {
+        if let Some(&(ms, prev_steps, prev_count)) = self.points.back() {
+            let dt = now.wrapping_sub(ms);
+            if dt > 0x8000_0000 || steps < prev_steps || count < prev_count {
+                self.points.clear();
+                self.last_rise_ms = now;
+                self.points.push_back((now, steps, count));
+                return None;
+            }
+            if dt < 20 {
+                return old;
+            }
+            // A module output can register at most one rising transition in a step.
+            if count - prev_count > steps - prev_steps {
+                return old;
+            }
+            if count > prev_count {
+                self.last_rise_ms = now;
+            } else if old.is_some() && now.wrapping_sub(self.last_rise_ms) < RATE_STOP_MS {
+                self.points.push_back((now, steps, count));
+                while self.points.len() > 2 && now.wrapping_sub(self.points[1].0) >= RATE_WINDOW_MS
+                {
+                    self.points.pop_front();
+                }
+                return old;
+            }
+        } else {
+            self.last_rise_ms = now;
+        }
+        self.points.push_back((now, steps, count));
+        while self.points.len() > 2 && now.wrapping_sub(self.points[1].0) >= RATE_WINDOW_MS {
+            self.points.pop_front();
+        }
+        // Explicitly stop only after one whole second of board time without a rise.
+        if now.wrapping_sub(self.last_rise_ms) >= RATE_STOP_MS {
+            return None;
+        }
+        let (first_ms, _, first_count) = *self.points.front()?;
+        let dt = now.wrapping_sub(first_ms);
+        if dt < 150 {
+            return old;
+        }
+        if count - first_count < 2 {
+            return if dt >= RATE_WINDOW_MS { None } else { old };
+        }
+        let rate = f64::from(count - first_count) * 1000.0 / f64::from(dt);
+        // Entry/exit are deliberately different: an actual 5 Hz signal must not flicker.
+        let threshold = if old.is_some() { 3.5 } else { 4.5 };
+        if rate < threshold {
+            return if dt >= RATE_WINDOW_MS { None } else { old };
+        }
+        if let Some(hz) = old {
+            // Within one count of the window boundary, keep the established display.
+            if (rate - f64::from(hz)).abs() <= 750.0 / f64::from(dt) + 1e-6 {
+                return old;
+            }
+        }
+        // Once established, use the cumulative window, not one short poll.
+        Some(rate.round() as u32)
+    }
 }
 
 /// Debugging session with the master firmware: same shape as [`crate::Session`].
@@ -1290,37 +1361,12 @@ fn apply_rates(
         {
             continue;
         }
-        let prev = aux.rate_prev.get(&i).copied();
-        if let Some((before_ms, before_steps, before_count)) = prev {
-            let dt = now.wrapping_sub(before_ms);
-            // A single rise in a 200 ms poll is not evidence of a 5 Hz signal.
-            // Accumulate short polls until two rises or the 5 Hz observation
-            // window. Clear a stopped fast signal after two missed periods.
-            let stopped = count == before_count
-                && l.rate_hz
-                    .get(&i)
-                    .is_some_and(|hz| dt.saturating_mul(*hz) >= 2000);
-            if dt < 400
-                && steps >= before_steps
-                && count >= before_count
-                && count - before_count < 2
-                && !stopped
-            {
-                continue;
-            }
-        }
-        aux.rate_prev.insert(i, (now, steps, count));
-        let hz = prev.and_then(|(before_ms, before_steps, before_count)| {
-            let dt = now.wrapping_sub(before_ms);
-            if dt == 0 || dt > 2000 || steps < before_steps || count < before_count {
-                return None;
-            }
-            if count - before_count < 2 {
-                return None;
-            }
-            let rate = f64::from(count - before_count) * 1000.0 / f64::from(dt);
-            (rate >= 5.0).then_some(rate.round() as u32)
-        });
+        let hz = aux.rate_prev.entry(i).or_default().observe(
+            now,
+            steps,
+            count,
+            l.rate_hz.get(&i).copied(),
+        );
         let old = match hz {
             Some(hz) => l.rate_hz.insert(i, hz),
             None => l.rate_hz.remove(&i),
@@ -2335,14 +2381,57 @@ mod tests {
         ));
         assert_eq!(l.rate_hz.get(&0), Some(&100));
         assert!(!l.rate_hz.contains_key(&1), "numeric slot must not show Hz");
-        assert!(apply_rates(
+        assert!(!apply_rates(
             "sheet1 1300 1300 0:25",
             &table,
             &modules,
             &mut aux,
             &mut l
         ));
+        assert!(l.rate_hz.contains_key(&0));
+        assert!(apply_rates(
+            "sheet1 2150 2150 0:25",
+            &table,
+            &modules,
+            &mut aux,
+            &mut l
+        ));
         assert!(l.rate_hz.is_empty());
+    }
+
+    #[test]
+    fn five_hz_does_not_switch_back_to_boolean_on_window_boundary() {
+        for offset in [0, 37, 89, 173] {
+            let mut w = RateWindow::default();
+            let mut hz = None;
+            let mut ms = offset;
+            for n in 0..200 {
+                ms += [31, 47, 89, 53, 211, 61][n % 6];
+                hz = w.observe(ms, ms, ms / 200, hz);
+                if ms > 2500 {
+                    assert_eq!(hz, Some(5), "offset={offset}, ms={ms}");
+                }
+            }
+            assert_eq!(w.observe(ms + 250, ms + 250, ms / 200, hz), Some(5));
+            assert_eq!(w.observe(ms + 1000, ms + 1000, ms / 200, hz), None);
+        }
+    }
+
+    #[test]
+    fn irregular_rate_polls_are_stable_and_short_gap_does_not_clear_frequency() {
+        let mut w = RateWindow::default();
+        let mut hz = None;
+        let mut ms = 0;
+        for n in 0..100 {
+            ms += [21, 57, 83, 34, 109][n % 5];
+            hz = w.observe(ms, ms, ms / 20, hz);
+            if ms > 1200 {
+                assert!((49..=51).contains(&hz.unwrap()), "{ms}: {hz:?}");
+            }
+        }
+        let count = ms / 20;
+        assert_eq!(w.observe(ms + 200, ms + 200, count, hz), hz);
+        assert_eq!(w.observe(ms + 1000, ms + 1000, count, hz), None);
     }
 
     #[test]

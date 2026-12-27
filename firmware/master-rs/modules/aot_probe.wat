@@ -1,0 +1,26 @@
+;; Non-I/O benchmark for comparing interpreter and XIP AOT on ESP32-C6.
+;; Only 3 debug outputs are written; never touches pins, network, retain or other modules.
+(module
+  (@custom "crab.mem" "\40\00\00\00")
+  (import "crab" "output_i" (func $out_i (param i32 i32) (result i32)))
+  (import "crab" "output_f" (func $out_f (param i32 f32) (result f32)))
+  (memory (export "memory") 1 1)
+  (data (i32.const 0) "\01\00\00\00")
+  (global $steps (mut i32) (i32.const 0))
+  (func (export "abi_version") (result i32) i32.const 5)
+  (func (export "period_ms") (result i32) i32.const 10)
+  (func (export "outputs") (result i32) i32.const 3)
+  (func (export "step") (param $dt i32)
+    (local $v i32) (local $i i32) (local $sum f32)
+    (local.set $v (i32.load (i32.const 0)))
+    (loop $work
+      (local.set $v (i32.add (i32.mul (local.get $v) (i32.const 1664525)) (i32.const 1013904223)))
+      (local.set $sum (f32.add (local.get $sum)
+        (f32.mul (f32.convert_i32_u (i32.and (local.get $v) (i32.const 255))) (f32.const 0.25))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $work (i32.lt_u (local.get $i) (i32.const 256))))
+    (i32.store (i32.const 0) (local.get $v))
+    (global.set $steps (i32.add (global.get $steps) (i32.const 1)))
+    (drop (call $out_i (i32.const 0) (local.get $v)))
+    (drop (call $out_f (i32.const 1) (local.get $sum)))
+    (drop (call $out_i (i32.const 2) (global.get $steps)))))

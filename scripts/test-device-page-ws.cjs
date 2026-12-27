@@ -16,6 +16,10 @@ async function session() {
     receive(msg) { this.onmessage({ data: JSON.stringify(msg) }); }
   }
   class Panel {
+    setEventStreams(trends, logs) {
+      assert.deepEqual(Object.keys(trends), []);
+      assert.deepEqual(Object.keys(logs), []);
+    }
     onWrite(f) { write = f; }
     update(v) { updates.push(v); }
   }

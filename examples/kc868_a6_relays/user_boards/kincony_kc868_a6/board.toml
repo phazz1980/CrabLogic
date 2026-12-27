@@ -117,3 +117,75 @@ address = 34
 sda = 4
 scl = 15
 inverted = true
+
+[[expander_pin]]
+device = "inputs"
+pin = 0
+name = "X1"
+functions = ["din"]
+
+[[expander_pin]]
+device = "inputs"
+pin = 1
+name = "X2"
+functions = ["din"]
+
+[[expander_pin]]
+device = "inputs"
+pin = 2
+name = "X3"
+functions = ["din"]
+
+[[expander_pin]]
+device = "inputs"
+pin = 3
+name = "X4"
+functions = ["din"]
+
+[[expander_pin]]
+device = "inputs"
+pin = 4
+name = "X5"
+functions = ["din"]
+
+[[expander_pin]]
+device = "inputs"
+pin = 5
+name = "X6"
+functions = ["din"]
+
+[[expander_pin]]
+device = "relays"
+pin = 0
+name = "K1"
+functions = ["dout"]
+
+[[expander_pin]]
+device = "relays"
+pin = 1
+name = "K2"
+functions = ["dout"]
+
+[[expander_pin]]
+device = "relays"
+pin = 2
+name = "K3"
+functions = ["dout"]
+
+[[expander_pin]]
+device = "relays"
+pin = 3
+name = "K4"
+functions = ["dout"]
+
+[[expander_pin]]
+device = "relays"
+pin = 4
+name = "K5"
+functions = ["dout"]
+
+[[expander_pin]]
+device = "relays"
+pin = 5
+name = "K6"
+functions = ["dout"]

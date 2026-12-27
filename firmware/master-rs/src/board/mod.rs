@@ -93,7 +93,26 @@ const MAX_TICKS: u32 = 100_000;
 /// `retain` and `retain_text` keep values in NVS (`retain.rs`); UART blocks: `uart.rs`; PCF8574 expanders: `pcf.rs`.
 #[cfg(chip = "esp32c3")]
 const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,journal1,rv32imc";
-// Run portable WASM on C6 until AOT is verified on that chip.
+// C6 normally enables AOT; a WASM-only comparison build remains available.
+#[cfg(all(chip = "esp32c6", feature = "c6-aot"))]
+fn supports_aot() -> bool {
+    extern "C" {
+        fn crab_wamr_c6_xip_available() -> i32;
+    }
+    // The new C symbol also ensures a stale ESP-IDF component cannot link this build.
+    unsafe { crab_wamr_c6_xip_available() != 0 }
+}
+#[cfg(not(all(chip = "esp32c6", feature = "c6-aot")))]
+fn supports_aot() -> bool {
+    !cfg!(chip = "esp32c6")
+}
+fn aot_caps_suffix() -> &'static str {
+    if cfg!(chip = "esp32c6") && supports_aot() {
+        ",aot"
+    } else {
+        ""
+    }
+}
 #[cfg(all(chip = "esp32c6", feature = "zigbee-rs"))]
 const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbvirtual1,zbvirtual2,zbjoin60,zbreset1,tune1,journal1,esp32c6";
 #[cfg(all(chip = "esp32c6", not(feature = "zigbee-rs"), not(zigbee_sensor_probe)))]
@@ -147,7 +166,7 @@ struct Slot {
     /// Longest time between two steps, microseconds.
     period_max_us: u32,
     sum_us: u32,
-    last_step: Option<Instant>,
+    last_step: Option<u64>,
     /// Heap the instance took when it was loaded.
     heap: u32,
     /// When a failed module starts again.
@@ -331,7 +350,7 @@ impl Master {
     /// [`HEAP_RESERVE`] is refused before it starts, and one that did is undone
     /// (`specs/safety-audit`, item 9).
     fn load(&self, area: &Area) -> Result<(Module, u32), String> {
-        if cfg!(chip = "esp32c6") && area.meta.mode == ExecutionMode::AotXip {
+        if !supports_aot() && area.meta.mode == ExecutionMode::AotXip {
             return Err("ESP32-C6 поддерживает только WASM".to_owned());
         }
         let caps = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
@@ -518,14 +537,17 @@ impl Master {
         let Some(handle) = self.slots[index].handle else {
             return false;
         };
-        let begin = Instant::now();
-        let leases_before = self.kernel.get(handle).map_or(0, |m| m.host().leases.len());
-        if let Some(m) = self.kernel.get_mut(handle) {
-            m.host_mut().now_ms = devices::millis() as u32;
-        }
+        // Use the scan's monotonic microsecond clock for both timing and
+        // event timestamps. A step needs only one start and one end read.
+        let begin = tick::now_us();
+        let leases_before = self.kernel.get_mut(handle).map_or(0, |m| {
+            let host = m.host_mut();
+            host.now_ms = (begin / 1000) as u32;
+            host.leases.len()
+        });
         pcf::stepping(handle.index());
         let result = self.kernel.step(handle, dt_ms);
-        let us = begin.elapsed().as_micros() as u32;
+        let us = tick::now_us().saturating_sub(begin) as u32;
         // Faults the module counted itself (an index outside an array): added to the failures of the
         // slot. A counter below the last read means the module restarted from zero.
         let reported = self.kernel.get_mut(handle).map_or(0, |m| m.faults());
@@ -559,7 +581,7 @@ impl Master {
         }
         let slot = &mut self.slots[index];
         if let Some(last) = slot.last_step.replace(begin) {
-            let period = begin.duration_since(last).as_micros() as u32;
+            let period = begin.saturating_sub(last) as u32;
             slot.period_max_us = slot.period_max_us.max(period);
         }
         let seen = core::mem::replace(&mut slot.fault_seen, reported);
@@ -615,9 +637,9 @@ impl Master {
 
     fn scan(&mut self, dt_ms: u32) {
         for i in 0..self.slots.len() {
-            let now = devices::uptime_ms();
             let restart = &self.slots[i].restart;
             if restart.waiting() {
+                let now = devices::uptime_ms();
                 if restart.due(now) {
                     self.restart_failed(i, now);
                 }
@@ -701,7 +723,7 @@ impl Master {
         } else if u.received == 0 {
             u.meta.mode = match data.get(..4) {
                 Some(b"\0asm") => ExecutionMode::Interpreter,
-                Some(b"\0aot") if !cfg!(chip = "esp32c6") => ExecutionMode::AotXip,
+                Some(b"\0aot") if supports_aot() => ExecutionMode::AotXip,
                 _ => {
                     println!("err not a module");
                     io::with_input(|i| i.cancel_body());
@@ -1210,8 +1232,11 @@ impl Master {
             self.overruns_noted = over;
             return;
         }
+        if over == self.overruns_noted {
+            return;
+        }
         let now = devices::uptime_ms();
-        if over == self.overruns_noted || now < self.overruns_noted_at + OVERRUN_NOTE_MS {
+        if now < self.overruns_noted_at + OVERRUN_NOTE_MS {
             return;
         }
         let text = format!(
@@ -1359,10 +1384,16 @@ impl Master {
         loop {
             ticker.wait();
             watchdog::feed();
-            let dt = self.cycle.begin(tick::now_us());
+            let start = tick::now_us();
+            let dt = self.cycle.begin(start);
             self.scan(dt);
-            let overran = self.cycle.end(tick::now_us());
+            let end = tick::now_us();
+            let overran = self.cycle.end(end);
+            #[cfg(feature = "scan-profile")]
+            let publishing = tick::now_us();
             self.publish();
+            #[cfg(feature = "scan-profile")]
+            let publish_us = tick::now_us().saturating_sub(publishing) as u32;
             if reboot::due() {
                 self.reboot();
             }
@@ -1373,8 +1404,30 @@ impl Master {
             }
             let busy = tick::now_us();
             self.between_steps();
-            self.cycle
-                .between(tick::now_us().saturating_sub(busy).min(u32::MAX as u64) as u32);
+            let between_us = tick::now_us().saturating_sub(busy).min(u32::MAX as u64) as u32;
+            self.cycle.between(between_us);
+            #[cfg(feature = "scan-profile")]
+            if let Some(mut window) = io::PROFILE.try_lock() {
+                let mut data = [
+                    0,
+                    0,
+                    0,
+                    end.saturating_sub(start) as u32,
+                    publish_us,
+                    between_us,
+                ];
+                let mut step = None;
+                if let [s] = self.slots.as_slice() {
+                    if !s.paused && !s.restart.waiting() {
+                        if let Some(m) = s.handle.and_then(|h| self.kernel.get(h)) {
+                            step = Some(s.steps);
+                            data[0] = s.last_us;
+                            (data[1], data[2]) = m.step_profile();
+                        }
+                    }
+                }
+                window.record(start, self.layout, step, data);
+            }
             let want = self.wanted_period();
             if want != self.cycle.period_ms() {
                 self.cycle.set_period(want);

@@ -288,6 +288,26 @@ mod tests {
                 assert_eq!(b["decimals"], 2);
             }
         }
+
+        // This is the same batch the Dashboard sends after its Int selector changes.
+        assert!(post("/api/batch", &json!({"commands":[{"name":"set_params","args":{"id":"test_web_5","params":{"integer":true}}}]})).0);
+        let view = state.lock().unwrap().logic_view().unwrap();
+        let charts: Vec<_> = view
+            .blocks
+            .iter()
+            .filter(|b| b.kind == "web_chart")
+            .collect();
+        assert!(!charts.is_empty());
+        assert!(charts
+            .iter()
+            .all(|b| b.inputs.len() == 1 && b.inputs[0].name == "in_i" && b.inputs[0].ty == Int));
+        assert!(post("/api/batch", &json!({"commands":[{"name":"set_params","args":{"id":"test_web_5","params":{"integer":false}}}]})).0);
+        let view = state.lock().unwrap().logic_view().unwrap();
+        assert!(view
+            .blocks
+            .iter()
+            .filter(|b| b.kind == "web_chart")
+            .all(|b| b.inputs.len() == 1 && b.inputs[0].name == "in" && b.inputs[0].ty == Float));
     }
 
     #[test]

@@ -13,7 +13,7 @@
 #include "aot_runtime.h"
 #endif
 #include "sdkconfig.h"
-#if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C6
 #include "soc/soc.h"
 #endif
 #if CONFIG_IDF_TARGET_ESP32
@@ -99,6 +99,21 @@ static int aot_to_ibus(AOTModule *a)
     }
     a->code = (void *)((uint32_t)a->code + ibus_delta);
     return 0;
+#elif CONFIG_IDF_TARGET_ESP32C6
+    // C6 has a single executable/readable flash virtual address range (SOC_DROM_LOW ==
+    // SOC_IROM_LOW, ESP-IDF 5.3.3). The data mapping is already the instruction mapping.
+    // Do not add the C3 alias offset or request a second mapping.
+    uintptr_t begin = (uintptr_t)a->code;
+    if (begin < (uintptr_t)SOC_IROM_LOW || begin >= (uintptr_t)SOC_IROM_HIGH ||
+        (begin & 1u) || a->code_size > (uintptr_t)SOC_IROM_HIGH - begin)
+        return -1;
+    uintptr_t end = begin + a->code_size;
+    for (uint32_t i = 0; i < a->func_count; i++) {
+        uintptr_t p = (uintptr_t)a->func_ptrs[i];
+        if ((p & 1u) || p < begin || p >= end)
+            return -1;
+    }
+    return 0;
 #elif CONFIG_IDF_TARGET_ESP32
     uint32_t i, slot, text_low, text_high;
     size_t phys, page;
@@ -144,6 +159,16 @@ static int aot_to_ibus(AOTModule *a)
 }
 
 #endif
+// Capability check from the linked native runtime, not merely the Rust build flag.
+int crab_wamr_c6_xip_available(void)
+{
+#if CONFIG_IDF_TARGET_ESP32C6 && WASM_ENABLE_AOT
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 // Unloads a module and, on the classic ESP32, drops its instruction-bus mapping.
 void crab_wamr_unload(wasm_module_t m)
 {

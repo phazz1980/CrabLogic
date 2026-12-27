@@ -2072,7 +2072,9 @@ mod tests {
         }
         let p = current(&state);
         let (words, ids) = p.zigbee_inventory().unwrap();
-        assert_eq!(words, [15, 65543, 0]);
+        // Each temperature device occupies one four-bit slot (kind 3).
+        let kinds = 0x33;
+        assert_eq!(words, [kinds, 65543, 0]);
         let id = ids.iter().find(|(_, v)| **v == 2).unwrap().0.to_string();
         state
             .bus_edit(&BusEdit::ZigbeeEndpointMove {
@@ -2082,12 +2084,12 @@ mod tests {
             .unwrap();
         let p = current(&state);
         let (words, ids) = p.zigbee_inventory().unwrap();
-        assert_eq!(words, [15, 196613, 0]);
+        assert_eq!(words, [kinds, 196613, 0]);
         assert_eq!(ids[id.as_str()], 18);
         state.bus_edit(&add(1)).unwrap();
         assert_eq!(
             current(&state).zigbee_inventory().unwrap().0,
-            [15, 196615, 0]
+            [kinds, 196615, 0]
         );
     }
     #[test]

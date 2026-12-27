@@ -1059,16 +1059,6 @@
       Array.prototype.forEach.call(g.children, function (it) { it.classList.toggle('ed-sel', it.dataset.id === id); });
     });
   }
-  var shownWidgetHelp = null;
-  function reportWidgetHelp(type) {
-    var documentId = qp.get('frameDocument');
-    if (!isEmbed || isView || !documentId || window.parent === window || shownWidgetHelp === type) return;
-    shownWidgetHelp = type;
-    window.parent.postMessage({ type: 'crab-widget-help', frameDocument: documentId, widgetType: type }, '*');
-  }
-  $('propsDlg').addEventListener('close', function () {
-    if (!$('propsDlg').open) reportWidgetHelp(null);
-  });
   function openProps(id) {
     var w = find(id);
     if (!w) return;
@@ -1082,10 +1072,10 @@
     var w = propsId && find(propsId);
     if (!w) return;
     var def = CL.widgets[w.type];
-    reportWidgetHelp(def ? w.type : null);
+    CL.widgetHelp.show($('propsDlg'), def);
     $('propsTitle').textContent = def ? def.title : w.type;
     var singleIdTag = !!CL.singleIdTag;
-    var schemaOwnsNumberType = singleIdTag && (w.type === 'setpoint' || w.type === 'select');
+    var schemaOwnsNumberType = singleIdTag && (w.type === 'setpoint' || w.type === 'select' || w.type === 'trend');
     $('propsDlg').classList.toggle('is-single-id', singleIdTag);
     $('propsClose').hidden = singleIdTag;
     var idIn = $('propsId');
@@ -1203,7 +1193,7 @@
     }
 
     if (schemaOwnsNumberType) {
-      // CrabLogic compiles the widget's real output port from props.integer.
+      // CrabLogic compiles the widget's real port from props.integer.
       // The generic dashboard tag's cType alone does not change it.
       var numberType = el('select');
       [['float', 'Дробное (float)'], ['int', 'Целое (int)']].forEach(function (pair) {
@@ -1789,7 +1779,7 @@
       if (p && 'value' in p) batch[k] = p.value;
     });
     model.widgets.forEach(function (w) {
-      var port = w.type === 'button' || w.type === 'switch' || w.type === 'slider' || w.type === 'setpoint' || w.type === 'text_input' || w.type === 'select' ? w.id + '.out' : w.id + '.in';
+      var port = w.type === 'button' || w.type === 'switch' || w.type === 'slider' || w.type === 'setpoint' || w.type === 'text_input' || w.type === 'select' ? w.id + '.out' : w.id + (w.type === 'trend' && w.props.integer === true ? '.in_i' : '.in');
       if (w.bind.value && simPorts[port] && 'value' in simPorts[port]) batch[w.bind.value] = simPorts[port].value;
     });
     panel.update(batch);

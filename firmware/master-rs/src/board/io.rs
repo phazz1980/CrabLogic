@@ -12,6 +12,31 @@ use super::spin::Spin;
 use super::{snapshot, usb, CHUNK};
 
 const IO_STACK: usize = 4096;
+#[cfg(feature = "scan-profile")]
+pub(super) static PROFILE: Spin<crab_master_rs::profile::Window> =
+    Spin::new(crab_master_rs::profile::Window::IDLE);
+
+#[cfg(feature = "scan-profile")]
+fn answer_profile() {
+    use crab_master_rs::profile::{FIELDS, N};
+    let mut window = PROFILE.lock_wait();
+    if window.state() != "ready" {
+        let state = window.state();
+        drop(window);
+        return println!("err profile {state}");
+    }
+    println!(
+        "profile n={N} elapsed_us={} min p50 p95 max",
+        window.elapsed_us()
+    );
+    for (i, name) in FIELDS.iter().enumerate() {
+        if let Some([min, median, p95, max]) = window.summary(i) {
+            println!("{name} {min} {median} {p95} {max}");
+        }
+    }
+    println!("ok");
+}
+
 /// How long a read of the port waits for the first byte, milliseconds: also how late an answer
 /// of the scan may go out.
 const READ_WAIT_MS: u32 = 2;
@@ -181,6 +206,17 @@ fn feed_events(bytes: &[u8], from_net: bool, events: &mut Vec<Event>) {
 
 fn handle(event: Event, from_net: bool) {
     if let Event::Line(line) = &event {
+        #[cfg(feature = "scan-profile")]
+        if !from_net {
+            match line.as_str() {
+                "profile start" => {
+                    PROFILE.lock_wait().start();
+                    return println!("ok");
+                }
+                "profile read" => return answer_profile(),
+                _ => {}
+            }
+        }
         #[cfg(chip = "esp32")]
         if !from_net && baud::handle(line) {
             return;

@@ -221,7 +221,7 @@ async function run() {
       await goto("Веб");
       const iframe = "document.querySelector('iframe')";
       const doc = `${iframe}.contentDocument`;
-      const helpSelector = "document.querySelector('[data-widget-help]')";
+      const helpSelector = `${doc}.getElementById('propsHelp')`;
       for (const [type, block] of Object.entries(widgetHelpMap)) {
         const widget = `${doc}.querySelector('.cl-item[data-id="probe-${type}"]')`;
         await until("real widget exists: " + type, () => evaluate(`Boolean(${iframe}?.contentDocument && ${widget})`));
@@ -231,34 +231,28 @@ async function run() {
         } else {
           await evaluate(`(${widget}).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
         }
-        await until("real properties plus right help: " + type, () => evaluate(
-          `(${doc}.getElementById('propsDlg').open && ${helpSelector}?.dataset.widgetHelp === ${JSON.stringify(type)})`,
+        await until("real properties plus modal help: " + type, () => evaluate(
+          `(${doc}.getElementById('propsDlg').open && !${helpSelector}?.hidden && ${helpSelector}?.dataset.widgetType === ${JSON.stringify(type)})`,
         ));
-        if (!process.argv.includes("--layout-only")) {
-          const expected = fs.readFileSync(path.join(repo, "library", block, "docs.md"), "utf8").match(/^#\s+([^\r\n]+)/m)[1].trim();
-          const rendered = await evaluate(`${helpSelector}.querySelector('h3').textContent.trim()`);
-          assert.equal(rendered, expected, type);
-        }
-        if (type === "lamp") {
-          // A message from the current iframe with a previous document token must not replace its help.
-          await evaluate(`${iframe}.contentWindow.eval("parent.postMessage({type:'crab-widget-help',frameDocument:'stale-document',widgetType:'gauge'}, '*')")`);
-          await wait(60);
-          assert.equal(await evaluate(`${helpSelector}.dataset.widgetHelp`), "lamp");
-        }
-        const sideBySide = await evaluate(`${helpSelector}.getBoundingClientRect().left >= ${iframe}.getBoundingClientRect().right - 2`);
-        assert.ok(sideBySide, "properties and help must stay side by side");
+        const expected = await evaluate(`${iframe}.contentWindow.CL.widgets[${JSON.stringify(type)}].title`);
+        const rendered = await evaluate(`${helpSelector}.querySelector('h3').textContent.trim()`);
+        assert.equal(rendered, expected, type);
+        assert.ok(await evaluate(`${doc}.getElementById('propsDlg').contains(${helpSelector})`), "help is inside the modal");
+        assert.ok(await evaluate(`${helpSelector}.getBoundingClientRect().left >= ${doc}.getElementById('propsBody').getBoundingClientRect().right - 2`), "help is on the right");
+        assert.equal(await evaluate(`${iframe}.contentWindow.getComputedStyle(${doc}.getElementById('propsDlg')).borderRadius`), "4px");
+        assert.equal(await evaluate("Boolean(document.querySelector('[data-widget-help]'))"), false, "main sidebar stays unchanged");
         if (type === "lamp" && process.env.CRAB_WIDGET_HELP_SCREENSHOT) {
           const shot = await send("Page.captureScreenshot", { format: "png" });
           fs.writeFileSync(process.env.CRAB_WIDGET_HELP_SCREENSHOT, Buffer.from(shot.data, "base64"));
         }
         await evaluate(`${doc}.getElementById('propsDone').click()`);
-        await until("help clears when properties close: " + type, () => evaluate(`!${helpSelector}`));
+        await until("help clears when properties close: " + type, () => evaluate(`${helpSelector}.hidden && !${doc}.getElementById('propsDlg').open`));
       }
       await evaluate(`${doc}.querySelector('.cl-item[data-id="probe-lamp"]').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
-      await until("reopen lamp before leaving", () => evaluate(`Boolean(${helpSelector})`));
+      await until("reopen lamp before leaving", () => evaluate(`!${helpSelector}.hidden`));
       await goto("Логика");
-      await until("switch clears help with the Web frame", () => evaluate(`!${helpSelector} && !${iframe}`));
-      console.log("Web Help: real properties/context, " + (process.argv.includes("--layout-only") ? "18 side-panel bindings" : "18 individual Markdown pages") + ", close and route switch passed.");
+      await until("switch clears help with the Web frame", () => evaluate(`!${iframe}`));
+      console.log("Web Help: all 19 shared modal documents, 4px radius, sidebar preserved, close and route switch passed.");
       return;
     }
     await set(tags, true, "Logic, left");

@@ -29,6 +29,36 @@ pub const WEB_WIDGETS: [&str; 19] = [
     "web_net",
 ];
 
+/// Display-only widgets write to the shared web item solely when an actual input feeds them.
+/// Its definition in the project tree is not itself a writer.
+pub fn is_web_sink(kind: &str) -> bool {
+    matches!(
+        kind,
+        "web_led"
+            | "web_icon"
+            | "web_gauge"
+            | "web_tank"
+            | "web_value"
+            | "web_chart"
+            | "web_text"
+            | "web_logger"
+    )
+}
+
+impl crate::Logic {
+    /// Unlike a compiler default of zero, a connected input, constant or variable binding is a real writer.
+    pub fn widget_input_driven(&self, block: &crate::Block, def: &crate::BlockDef) -> bool {
+        def.active_inputs(&block.params).any(|port| {
+            block.consts.contains_key(&port.name)
+                || block.bound.contains_key(&port.name)
+                || self
+                    .links
+                    .iter()
+                    .any(|link| link.to.block == block.id && link.to.port == port.name)
+        })
+    }
+}
+
 /// Widgets of the screens.
 pub const SCREEN_WIDGETS: [&str; 6] = [
     "disp_value",

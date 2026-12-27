@@ -1,6 +1,6 @@
 [package]
 name = "crab-master-rs"
-version = "2.5.10"
+version = "2.5.11"
 edition = "2021"
 publish = false
 build = "build.rs"
@@ -10,9 +10,14 @@ build = "build.rs"
 [workspace]
 
 [features]
+default = ["c6-aot"]
 # Test commands of the master (`selftest panic`, `selftest hang`, `pulsetest`, `pulsebench`): only in test builds
 # (`cargo build --release --features selftest`), never in a released firmware (specs/safety-audit).
 selftest = []
+# USB-only, fixed-window diagnostics for an isolated single-sheet bench.
+scan-profile = []
+# C6 AOT is the normal build; --no-default-features keeps the WASM-only comparison mode.
+c6-aot = []
 zigbee-rs = [
     "dep:zigbee",
     "dep:zigbee-types",
