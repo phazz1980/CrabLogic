@@ -823,7 +823,7 @@ fn run_modbus(ctx: &mut Ctx, stand: &Stand) -> (StandResult, Option<ModbusResult
         mean_ms: stats.map(|s| s.mean_ms),
         p95_ms: stats.map(|s| s.p95_ms),
         max_ms: stats.map(|s| s.max_ms),
-        req_per_s: (secs > 0.0 && stats.is_some()).then(|| poll.requests as f64 / secs),
+        req_per_s: (secs > 0.0 && stats.is_some()).then_some(poll.requests as f64 / secs),
         note: poll.first_error.as_ref().map(|e| {
             if poll.gave_up {
                 format!("Опрос остановлен: плата не отвечает ({e}).")
