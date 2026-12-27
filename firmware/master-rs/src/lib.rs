@@ -18,6 +18,8 @@ pub mod journal_lease;
 pub mod modbus;
 pub mod netauth;
 pub mod pbkdf2;
+#[cfg(feature = "scan-profile")]
+pub mod profile;
 pub mod protocol;
 pub mod restart;
 pub mod send_queue;

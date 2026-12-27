@@ -182,6 +182,8 @@ impl Wamr {
             yields_per_call: (limits.fuel_per_call / limits.yield_budget.max(1) as u64)
                 .min(u32::MAX as u64) as u32,
             yields_left: 0,
+            #[cfg(feature = "scan-profile")]
+            profile: (0, 0),
         });
         let mut m = WamrInstance {
             ctx: ctx.into_boxed_slice(),
@@ -331,7 +333,7 @@ impl Engine for Wamr {
 /// of [`Ctx`], so the pointer is the same for every host type.
 #[repr(C)]
 struct Head {
-    dispatch: unsafe fn(*mut Head, usize, Inst, *mut u64),
+    dispatch: unsafe fn(*mut Head, usize, Env, *mut u64),
 }
 
 #[repr(C)]
@@ -343,6 +345,8 @@ struct Ctx<H> {
     /// How many times `crab.yield` may be called in one call of the module.
     yields_per_call: u32,
     yields_left: u32,
+    #[cfg(feature = "scan-profile")]
+    profile: (u32, u32),
 }
 
 /// Every import of the ABI enters here (a raw native: arguments and the result are 64-bit slots).
@@ -354,21 +358,45 @@ unsafe extern "C" fn native(env: Env, args: *mut u64) {
     let id = wasm_runtime_get_function_attachment(env) as usize;
     let head = wasm_runtime_get_user_data(env) as *mut Head;
     if !head.is_null() {
-        ((*head).dispatch)(head, id, wasm_runtime_get_module_inst(env), args);
+        ((*head).dispatch)(head, id, env, args);
     }
 }
 
 #[link_section = ".iram1.crab_dispatch"]
-unsafe fn dispatch<H: Host>(head: *mut Head, import_id: usize, inst: Inst, args: *mut u64) {
+unsafe fn dispatch<H: Host>(head: *mut Head, import_id: usize, env: Env, args: *mut u64) {
     let ctx = &mut *(head as *mut Ctx<H>);
+    #[cfg(feature = "scan-profile")]
+    {
+        ctx.profile.1 = ctx.profile.1.saturating_add(1);
+    }
     let Some(import) = IMPORTS.get(import_id) else {
         return;
     };
     // The low half of slot 0 takes the result.
     let result = args as *mut u32;
+    if matches!(
+        import_id,
+        id::PARAM_I | id::PARAM_F | id::INPUT_I | id::INPUT_F
+    ) {
+        // The generated debugger checks parameter presence on every scan.
+        // Read the live host value every time, including after tune/reset.
+        *result = ctx
+            .host
+            .call(import_id, &[Val::I32(*args as i32)], Mem::new(None))
+            .map_or(0, |v| v.i() as u32);
+        return;
+    }
+    if matches!(import_id, id::OUTPUT_I | id::OUTPUT_F) {
+        // WAMR checked the registered signatures (ii)i and (if)f. Both
+        // arguments are values, so neither needs a linear memory lookup.
+        let slot = *args as i32;
+        let bits = *args.add(1) as u32;
+        *result = crab_master_rs::wamr::watch_output(&mut ctx.host, import_id, slot, bits);
+        return;
+    }
     if import_id == id::YIELD {
         if ctx.yields_left == 0 {
-            wasm_runtime_set_exception(inst, TOO_LONG.as_ptr());
+            wasm_runtime_set_exception(wasm_runtime_get_module_inst(env), TOO_LONG.as_ptr());
         } else {
             ctx.yields_left -= 1;
             *result = ctx.budget as u32;
@@ -385,7 +413,7 @@ unsafe fn dispatch<H: Host>(head: *mut Head, import_id: usize, inst: Inst, args:
         };
     }
     let mut len = 0u32;
-    let base = crab_wamr_memory(inst, &mut len);
+    let base = crab_wamr_memory(wasm_runtime_get_module_inst(env), &mut len);
     let mem = if base.is_null() || len == 0 {
         Mem::new(None)
     } else {
@@ -439,6 +467,11 @@ pub struct WamrInstance<H> {
 }
 
 impl<H> WamrInstance<H> {
+    #[cfg(feature = "scan-profile")]
+    pub fn step_profile(&self) -> (u32, u32) {
+        self.ctx[0].profile
+    }
+
     pub fn mode(&self) -> ExecutionMode {
         self.mode
     }
@@ -589,7 +622,16 @@ impl<H> Instance<H> for WamrInstance<H> {
     #[link_section = ".iram1.crab_call_step"]
     fn call_step(&mut self, dt_ms: u32) -> Result<Run, String> {
         let mut argv = [dt_ms, 0, 0, 0];
+        #[cfg(feature = "scan-profile")]
+        let start = {
+            self.ctx[0].profile = (0, 0);
+            super::tick::now_us()
+        };
         self.call(self.step, 1, &mut argv)?;
+        #[cfg(feature = "scan-profile")]
+        {
+            self.ctx[0].profile.0 = super::tick::now_us().saturating_sub(start) as u32;
+        }
         Ok(Run::Done)
     }
 

@@ -1085,6 +1085,83 @@ fn web_page_goes_through_the_master() {
     assert_eq!(io.web_items[8].text, "Привет, Мир");
 }
 
+#[test]
+fn integer_web_chart_sends_its_active_input_to_master() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/web_wasm")).unwrap();
+    project
+        .logic
+        .links
+        .retain(|l| !(l.to.block == "trend" && l.to.port == "in"));
+    let chart = project
+        .logic
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "trend")
+        .unwrap();
+    chart
+        .params
+        .insert("integer".into(), crab_core::ParamValue::Bool(true));
+    chart
+        .consts
+        .insert("in_i".into(), crab_core::ParamValue::Int(37));
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    module.step(10).unwrap();
+    let io = module.io();
+    assert_eq!(io.web_items[7].kind, 4);
+    assert_eq!(io.web_items[7].value, 37.0);
+}
+
+#[test]
+fn chart_definition_does_not_overwrite_its_connected_copy() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/web_wasm")).unwrap();
+    project
+        .logic
+        .links
+        .retain(|l| !(l.to.block == "trend" && l.to.port == "in"));
+    let copy = project
+        .add_tag_copy(
+            "trend",
+            crab_core::BlockPos {
+                sheet: 1,
+                x: 100,
+                y: 100,
+            },
+        )
+        .unwrap();
+    project
+        .set_input_const(
+            &lib,
+            &crab_core::PortRef::new(&copy, "in"),
+            Some(crab_core::ParamValue::Float(42.0)),
+        )
+        .unwrap();
+    project.logic.order.push(crab_core::OrderLink {
+        before: copy,
+        after: "trend".into(),
+    });
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    module.step(10).unwrap();
+    assert_eq!(
+        module
+            .io()
+            .web_items
+            .iter()
+            .find(|item| item.kind == 4)
+            .unwrap()
+            .value,
+        42.0,
+        "unused owner runs after copy, but must not write zero"
+    );
+}
+
 /// A linked input holds a control: the number input shows the slider and the page cannot change it.
 #[test]
 fn a_linked_input_holds_a_web_control() {

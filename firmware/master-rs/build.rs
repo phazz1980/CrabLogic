@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-/// ESP32-C3 is RV32IMC, soft float, no atomics; `--xip` makes the image runnable from flash.
+/// ESP32-C3 and ESP32-C6 can share the RV32IMC subset, soft float and no atomics;
+/// `--xip` makes the image runnable from flash.
 const WAMRC_C3: &[&str] = &[
     "--target=riscv32",
     "--target-abi=ilp32",
@@ -27,6 +28,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-check-cfg=cfg(zigbee_sensor_probe)");
     println!("cargo:rerun-if-env-changed=CRAB_ZIGBEE_SENSOR_PROBE");
+    println!("cargo:rerun-if-env-changed=CRAB_C6_INTERP_ONLY");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("espidf") {
         return;
     }
@@ -52,7 +54,15 @@ fn main() {
     let wamrc = env::var("CRAB_WAMRC")
         .map(PathBuf::from)
         .unwrap_or_else(|_| root.join(".deps/wamrc/wamrc.exe"));
-    let build_aot = target != "riscv32imac-esp-espidf";
+    let c6_aot = env::var_os("CARGO_FEATURE_C6_AOT").is_some();
+    if target == "riscv32imac-esp-espidf" && c6_aot {
+        assert_ne!(
+            env::var("CRAB_C6_INTERP_ONLY").as_deref(),
+            Ok("1"),
+            "c6-aot requires WAMR AOT"
+        );
+    }
+    let build_aot = target != "riscv32imac-esp-espidf" || c6_aot;
     if build_aot && !wamrc.exists() {
         panic!(
             "не найден wamrc ({}): положите его в .deps/wamrc или задайте CRAB_WAMRC (см. README)",

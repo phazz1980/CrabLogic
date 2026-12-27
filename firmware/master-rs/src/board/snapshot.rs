@@ -16,7 +16,7 @@ use crab_master_rs::protocol::{
 use esp_idf_svc::sys;
 
 use super::spin::{Guard, Spin};
-use super::{devices, free_heap, retain, MODCAPS};
+use super::{aot_caps_suffix, devices, free_heap, retain, MODCAPS};
 
 /// Lines the journal keeps.
 pub const JOURNAL_LINES: usize = 16;
@@ -445,7 +445,7 @@ pub fn answer_list() {
     println!("caps=us,bus,text,scope_stream,scope_mask,rate,baud460800");
     #[cfg(not(chip = "esp32"))]
     println!("caps=us,bus,text,scope_stream,scope_mask,rate");
-    println!("modcaps={MODCAPS}");
+    println!("modcaps={MODCAPS}{}", aot_caps_suffix());
     // The Rust master is not built per project: the editor reads this prefix as "current".
     println!("id=rs-{}", env!("CARGO_PKG_VERSION"));
     // The address of the Wi-Fi client, once it has one: the editor shows it on the Wi-Fi block.

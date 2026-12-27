@@ -153,7 +153,7 @@
     if (numOrNull(b.min) !== null && 'min' in props) props.min = b.min;
     if (numOrNull(b.max) !== null && 'max' in props) props.max = b.max;
     if (numOrNull(b.step) !== null && 'step' in props) props.step = b.step;
-    if (clType === 'select') props.integer = b.integer === true;
+    if (clType === 'select' || clType === 'trend') props.integer = b.integer === true;
     else if (typeof b.integer === 'boolean' && 'integer' in props) props.integer = b.integer;
     if (typeof b.secret === 'boolean' && 'secret' in props) props.secret = b.secret;
     if (typeof b.url === 'string' && 'url' in props) props.url = b.url;
@@ -219,7 +219,7 @@
           outputOnly: WRITABLE_TYPES[clType] ? b.output_only === true : false
         };
         if (tagType === 'number') {
-          if (clType === 'setpoint' || clType === 'select') tagObj.cType = props.integer === true ? 'int' : 'float';
+          if (clType === 'setpoint' || clType === 'select' || clType === 'trend') tagObj.cType = props.integer === true ? 'int' : 'float';
           if (numOrNull(props.min) !== null) tagObj.min = props.min;
           if (numOrNull(props.max) !== null) tagObj.max = props.max;
         }
@@ -509,7 +509,7 @@
       if (!schemaWidget) return false;
       // The integer flag selects a real schema port, not just a dashboard style.
       // Keep local layout and presentation, but never restore a stale port type.
-      if ((w.type === 'setpoint' || w.type === 'select') && w.type === schemaWidget.type &&
+      if ((w.type === 'setpoint' || w.type === 'select' || w.type === 'trend') && w.type === schemaWidget.type &&
           typeof schemaWidget.props.integer === 'boolean') {
         w.props.integer = schemaWidget.props.integer;
       }
@@ -534,10 +534,10 @@
       fallbackPanel.tags.forEach(function (t) {
         if (!existing[t.name]) {
           m.tags.push(t);
-        } else if (t.writable) {
-          existing[t.name].outputOnly = !!t.outputOnly;
+        } else {
+          if (t.writable) existing[t.name].outputOnly = !!t.outputOnly;
           var owner = byId[t.name];
-          if (owner && owner.type === 'setpoint' && existing[t.name].type === 'number' &&
+          if (owner && (owner.type === 'setpoint' || owner.type === 'select' || owner.type === 'trend') && existing[t.name].type === 'number' &&
               !m.widgets.some(function (other) {
                 return other.id !== owner.id && Object.values(other.bind || {}).indexOf(t.name) !== -1;
               })) {

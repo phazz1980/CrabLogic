@@ -137,12 +137,19 @@ fn run_inner(args: BenchArgs, library: Option<&Path>) -> Result<(), String> {
     let (mut serial, port) = crate::open_master_port(Some(port_name))?;
     let info =
         mm::wait_for_master_info(&mut serial, Duration::from_secs(8)).map_err(|e| e.to_string())?;
+    // The full bench erases modules and exercises GPIO. Do not silently run C3 stands on C6.
+    if info.caps.iter().any(|cap| cap == "esp32c6") {
+        return Err("ESP32-C6: штатный bench с GPIO пока не проверен; используйте отдельный AOT-тест без GPIO".into());
+    }
     let chip = match args.chip.as_deref() {
         Some(name) => Chip::from_name(name).ok_or("--chip: esp32, esp32c3 или esp32s3")?,
         None => match info.aot_target() {
             Some(crab_build::wamrc::AotTarget::XtensaEsp32) => Chip::Esp32,
             Some(crab_build::wamrc::AotTarget::XtensaEsp32S3) => Chip::Esp32s3,
             Some(crab_build::wamrc::AotTarget::Riscv32Imc) => Chip::Esp32c3,
+            Some(crab_build::wamrc::AotTarget::Riscv32ImcC6) => {
+                return Err("ESP32-C6: bench пока не поддерживается".into())
+            }
             None => return Err("не удалось определить чип по мастеру: укажите --chip".into()),
         },
     };

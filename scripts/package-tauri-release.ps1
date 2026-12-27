@@ -51,6 +51,8 @@ foreach($chip in 'esp32','esp32s3','esp32c3','esp32c6'){
   $elf = Join-Path $images "$chip/crab-master-rs.elf"
   & node (Join-Path $PSScriptRoot 'check-master.cjs') $elf $chip $master $caps
   if($LASTEXITCODE) { throw "Invalid $chip ELF" }
+  # C6 appends this capability at runtime after checking the linked WAMR component.
+  if($chip -eq 'esp32c6') { $caps += ',aot' }
   $target = Join-Path $stage "firmware/$chip"
   New-Item -ItemType Directory -Path $target -Force | Out-Null
   Copy-Item -LiteralPath $elf -Destination $target

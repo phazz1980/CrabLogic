@@ -421,3 +421,43 @@ fn dropping_an_evicted_module_ends_its_leases() {
     drop(k.evict(a).unwrap());
     assert_eq!(hal.take(), a_safe());
 }
+
+#[test]
+fn aot_probe_wasm_reference_is_deterministic_without_hardware() {
+    let bytes = wat::parse_str(include_str!(
+        "../../../firmware/master-rs/modules/aot_probe.wat"
+    ))
+    .unwrap();
+    let hal = StubHal::default();
+    let mut m = Wasmi::new()
+        .load(
+            &bytes,
+            &[],
+            Limits::default(),
+            ModuleHost::new(
+                Board {
+                    hal: hal.clone(),
+                    writes: 0,
+                },
+                3,
+            ),
+        )
+        .unwrap();
+    assert_eq!(m.period_ms(), 10);
+    let mut state = 1u32;
+    for steps in 1..=16 {
+        let mut sum = 0.0f32;
+        for _ in 0..256 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            sum += (state & 255) as f32 * 0.25;
+        }
+        assert_eq!(m.call_step(10).unwrap(), crab_kernel::engine::Run::Done);
+        assert_eq!(
+            m.host().outputs[..3],
+            [Word(state), Word::float(sum), Word::int(steps)]
+        );
+        assert!(m.host().leases.is_empty());
+        assert_eq!(m.host().devices.writes, 0);
+    }
+    assert!(hal.take().is_empty());
+}

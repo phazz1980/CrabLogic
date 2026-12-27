@@ -10,6 +10,20 @@ memory = true
 [[input]]
 name = "in"
 type = "float"
+when = "not integer"
+
+[[input]]
+name = "in_i"
+label = "in"
+type = "int"
+when = "integer"
+
+[[param]]
+name = "integer"
+type = "bool"
+label = "Целое число"
+default = false
+description = "Выбирает тип входа графика: int вместо float."
 
 [[param]]
 name = "caption"

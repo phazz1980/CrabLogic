@@ -75,6 +75,7 @@ async function roundtrip(type) {
   const panel = d.panel();
   const id = 'test_' + type;
   const props = d.CL.defaultProps(type);
+  if (type === "trend") props.integer = true;
   const bind = {};
   if (def.tags?.length) {
     const tag = def.tags[0];
@@ -91,6 +92,7 @@ async function roundtrip(type) {
   if (errors.length) throw errors[0][1];
   const logic = project.logic.block.find(b => b.id === id);
   assert.equal(logic?.type, blockType);
+  if (type === "trend") assert.equal(logic.integer, true);
   const again = designer(project, () => assert.fail('Unexpected mutation on reopen'), errors);
   await flush();
   assert.equal(again.panel().widgets.find(w => w.id === id)?.type, type);
@@ -134,7 +136,7 @@ async function roundtrip(type) {
     console.log('Immediate switching, queued edits and failed save retry OK');
   } catch(e) { failed++; console.error(e); }
   try {
-    for (const [type, blockType] of [['setpoint', 'web_input'], ['select', 'web_select']]) {
+    for (const [type, blockType] of [['setpoint', 'web_input'], ['select', 'web_select'], ['trend', 'web_chart']]) {
       if (!allowed.includes(type)) continue;
       for (const integer of [true, false]) {
         const errors = [];

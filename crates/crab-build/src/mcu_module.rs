@@ -512,6 +512,8 @@ impl MasterInfo {
         let has = |cap: &str| self.caps.iter().any(|c| c == cap);
         if !has("aot") {
             None
+        } else if has("esp32c6") {
+            Some(AotTarget::Riscv32ImcC6)
         } else if has("rv32imc") {
             Some(AotTarget::Riscv32Imc)
         } else if has("xtensa-esp32") {
@@ -1122,6 +1124,12 @@ end
             info_with(&["aot", "xtensa-esp32s3"]).aot_target(),
             Some(AotTarget::XtensaEsp32S3)
         );
+        assert_eq!(
+            info_with(&["aot", "esp32c6"]).aot_target(),
+            Some(AotTarget::Riscv32ImcC6)
+        );
+        assert_eq!(info_with(&["esp32c6"]).aot_target(), None);
+        assert_eq!(AotTarget::Riscv32ImcC6.args(), AotTarget::Riscv32Imc.args());
         assert_eq!(info_with(&["aot"]).aot_target(), None);
         assert_eq!(info_with(&["rv32imc"]).aot_target(), None);
         assert_eq!(info_with(&["xtensa-esp32"]).aot_target(), None);
@@ -1131,7 +1139,11 @@ end
     #[test]
     fn image_is_wasm_when_master_cannot_aot() {
         let cache = temp_cache("noaot");
-        for caps in [&["flashmod"][..], &["aot"][..]] {
+        for caps in [
+            &["flashmod"][..],
+            &["aot"][..],
+            &["flashmod", "esp32c6"][..],
+        ] {
             let mut asked = false;
             let image = module_image(&info_with(caps), TINY_WASM, &cache, &mut |_| {
                 asked = true;

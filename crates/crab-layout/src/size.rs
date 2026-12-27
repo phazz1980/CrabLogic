@@ -137,11 +137,13 @@ mod tests {
         let (lib, _) = Library::load(root.join("library")).unwrap();
         let mut project = Project::load(root.join("examples/pump")).unwrap();
         let id = project
-            .add_block(&lib, "restart", BlockPos::from_f32(1, 0.0, 0.0))
+            .add_block(&lib, "and", BlockPos::from_f32(1, 0.0, 0.0))
             .unwrap();
         let block = project.logic.block(&id).unwrap();
-        let def = &lib.get("restart").unwrap().def;
-        let (w, _) = block_size(block, Some(def));
+        let mut def = lib.get("and").unwrap().def.clone();
+        def.inputs[0].label = Some("cancel".into());
+        def.outputs[0].label = Some("blocked".into());
+        let (w, _) = block_size(block, Some(&def));
         assert!(w >= 110, "expected wider box for cancel + blocked, got {w}");
     }
 }

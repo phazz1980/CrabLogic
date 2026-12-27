@@ -248,6 +248,9 @@ impl Bus {
         let Some(b) = self.boxes.get_mut(&h) else {
             return Vec::new();
         };
+        if b.seen == b.subs.len() && b.queue.is_empty() {
+            return Vec::new();
+        }
         for i in b.seen..b.subs.len() {
             let last = self
                 .topics
@@ -314,6 +317,22 @@ mod tests {
 
     fn sub(bus: &mut Bus, h: Handle, topic: &str) {
         bus.note_subscriptions(h, &[topic.to_owned()]);
+    }
+
+    #[test]
+    fn quiet_mailbox_still_replays_new_subscriptions_once() {
+        let [h] = handles();
+        let mut bus = Bus::new();
+        bus.configure("s", TopicKind::State, 8).unwrap();
+        bus.attach(h, 2);
+        bus.publish("s", vec![7]);
+        assert!(bus.take(h).is_empty());
+        sub(&mut bus, h, "s");
+        assert_eq!(bus.take(h), vec![("s".into(), vec![7])]);
+        assert!(bus.take(h).is_empty());
+        bus.publish("s", vec![8]);
+        assert_eq!(bus.take(h), vec![("s".into(), vec![8])]);
+        assert_eq!(bus.lost(h), 0);
     }
 
     #[test]

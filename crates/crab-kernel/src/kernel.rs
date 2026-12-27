@@ -240,46 +240,41 @@ where
     /// One scan of one module, for a host that paces the modules itself (its own periods,
     /// pauses, statistics). On an error the module's leases end.
     pub fn step(&mut self, h: Handle, dt_ms: u32) -> Result<(), String> {
-        let result = self.step_one(h, dt_ms);
-        if let Some(m) = self.modules.get_mut(h) {
-            match result {
-                Err(_) => {
-                    m.host_mut().leases.release();
-                    m.host_mut().devices.fault();
-                }
-                // Only a step that ran to its end proves which pins the module drives.
-                Ok(Run::Done) if m.host().leases.has_inherited() => {
-                    m.host_mut().leases.release_inherited();
-                }
-                Ok(_) => {}
+        // An evicted place has no module: its messages wait.
+        let Some(m) = self.modules.get_mut(h) else {
+            return Ok(());
+        };
+        let result = Self::step_one(m, &mut self.bus, h, dt_ms);
+        match result {
+            Err(_) => {
+                m.host_mut().leases.release();
+                m.host_mut().devices.fault();
             }
+            // Only a step that ran to its end proves which pins the module drives.
+            Ok(Run::Done) if m.host().leases.has_inherited() => {
+                m.host_mut().leases.release_inherited();
+            }
+            Ok(_) => {}
         }
         result.map(|_| ())
     }
 
-    fn step_one(&mut self, h: Handle, dt_ms: u32) -> Result<Run, String> {
-        // An evicted place has no module: its messages wait.
-        if !self.modules.contains(h) {
-            return Ok(Run::Done);
-        }
+    fn step_one(m: &mut I, bus: &mut Bus, h: Handle, dt_ms: u32) -> Result<Run, String> {
         // A module still in its last step gets the waiting messages before its next one.
-        let suspended = self.modules.get(h).is_some_and(|m| m.suspended());
-        let waiting = if suspended {
-            Vec::new()
-        } else {
-            self.bus.take(h)
-        };
-        let Some(m) = self.modules.get_mut(h) else {
-            return Ok(Run::Done);
-        };
-        for (topic, data) in waiting {
-            deliver_message(m, &topic, &data)?;
+        if !m.suspended() {
+            for (topic, data) in bus.take(h) {
+                deliver_message(m, &topic, &data)?;
+            }
         }
         let run = step_module(m, dt_ms)?;
-        let published = core::mem::take(&mut m.host_mut().published);
-        self.note(h);
-        for (topic, data) in published {
-            self.bus.publish(&topic, data);
+        let host = m.host_mut();
+        if !host.subscriptions.is_empty() {
+            bus.note_subscriptions(h, &host.subscriptions);
+        }
+        if !host.published.is_empty() {
+            for (topic, data) in core::mem::take(&mut host.published) {
+                bus.publish(&topic, data);
+            }
         }
         Ok(run)
     }
