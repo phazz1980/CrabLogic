@@ -20,7 +20,10 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 foreach ($file in 'crablogic-tauri.exe','crablogic.exe','crablogic-mcp.exe','crablogic-pdf.exe','crablogic-web.exe') {
   Copy-Item -LiteralPath (Join-Path $bin $file) -Destination $stage
 }
-foreach ($subdir in 'library','help','examples') {
+foreach ($file in 'LICENSE','THIRD_PARTY_NOTICES.md') {
+  Copy-Item -LiteralPath (Join-Path $root $file) -Destination $stage
+}
+foreach ($subdir in 'library','help','examples','licenses') {
   & robocopy (Join-Path $root $subdir) (Join-Path $stage $subdir) /E /XD .crab .flp .git target node_modules /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
   if($LASTEXITCODE -ge 8) { throw "Unable to copy $subdir" }
 }

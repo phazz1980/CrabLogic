@@ -1,5 +1,6 @@
 [package]
 name = "display"
+license = "MIT"
 version = "0.1.0"
 edition = "2021"
 description = "Display driver block (OLED SSD1306/SH1106 and HD44780 LCD via PCF8574): screens and menu"

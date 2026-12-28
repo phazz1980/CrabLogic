@@ -1,5 +1,6 @@
 [package]
 name = "crab-editor"
+license.workspace = true
 description = "Graphical FBD editor of CrabLogic"
 version.workspace = true
 edition.workspace = true

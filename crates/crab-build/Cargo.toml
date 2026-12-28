@@ -1,5 +1,6 @@
 [package]
 name = "crab-build"
+license.workspace = true
 description = "Putting CrabLogic onto a board: the Rust master firmware and WASM sheet modules"
 version.workspace = true
 edition.workspace = true

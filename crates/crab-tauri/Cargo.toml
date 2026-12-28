@@ -1,5 +1,6 @@
 [package]
 name = "crab-tauri"
+license.workspace = true
 description = "Tauri v2 desktop shell of CrabLogic: commands over the shared project model and AI command set"
 version.workspace = true
 edition.workspace = true

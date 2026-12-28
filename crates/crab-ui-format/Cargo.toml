@@ -1,5 +1,6 @@
 [package]
 name = "crab-ui-format"
+license.workspace = true
 version.workspace = true
 edition.workspace = true
 description = "Compact binary description of display screens and menu (crab.config ABI)"

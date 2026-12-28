@@ -1,5 +1,6 @@
 [package]
 name = "lora_e220"
+license = "MIT"
 version = "0.1.0"
 edition = "2021"
 description = "LoRa E220 (433 MHz) driver: frame of the star network, master/slave automata, module setup"

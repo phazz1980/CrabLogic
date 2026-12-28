@@ -1,5 +1,6 @@
 [package]
 name = "crab-schematic"
+license.workspace = true
 description = "Electrical documentation of a panel: circuits, wire numbers, sheets"
 version.workspace = true
 edition.workspace = true

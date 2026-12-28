@@ -1,5 +1,6 @@
 [package]
 name = "crab-server"
+license.workspace = true
 description = "Lightweight HTTP/WebSocket server for the CrabLogic landing page and interactive browser demo"
 version.workspace = true
 edition.workspace = true

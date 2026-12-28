@@ -1,5 +1,6 @@
 [package]
 name = "crab-debug"
+license.workspace = true
 description = "Online debugging protocol and host session of CrabLogic"
 version.workspace = true
 edition.workspace = true

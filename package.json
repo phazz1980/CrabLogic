@@ -1,5 +1,6 @@
 {
   "name": "crablogic-ui-workspace",
+  "license": "MIT",
   "private": true,
   "workspaces": [
     "ui",

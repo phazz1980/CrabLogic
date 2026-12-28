@@ -1,5 +1,6 @@
 [package]
 name = "crab-app"
+license.workspace = true
 description = "Shared application core of CrabLogic without a UI shell (used by crab-tauri and crab-server)"
 version.workspace = true
 edition.workspace = true

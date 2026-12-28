@@ -1,5 +1,6 @@
 [package]
 name = "crab-web"
+license.workspace = true
 description = "Web editor of CrabLogic: a local HTTP server over the shared AI command set"
 version.workspace = true
 edition.workspace = true

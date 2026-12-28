@@ -1,5 +1,6 @@
 [package]
 name = "crab-telemetry"
+license.workspace = true
 description = "Opt-in anonymous usage statistics of CrabLogic (consent, events, disk queue)"
 version.workspace = true
 edition.workspace = true

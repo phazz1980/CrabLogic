@@ -1,5 +1,6 @@
 [package]
 name = "crab-pdf-render"
+license.workspace = true
 description = "Typst-to-PDF helper of CrabLogic: the only executable that carries Typst"
 version.workspace = true
 edition.workspace = true

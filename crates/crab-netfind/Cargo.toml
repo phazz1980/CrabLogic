@@ -1,5 +1,6 @@
 [package]
 name = "crab-netfind"
+license.workspace = true
 version.workspace = true
 edition.workspace = true
 description = "LAN board search wire format: request, reply record and reply rate limiter (no_std + alloc, no dependencies)"

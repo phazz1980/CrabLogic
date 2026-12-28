@@ -1,5 +1,6 @@
 [package]
 name = "crab-sim"
+license.workspace = true
 version.workspace = true
 edition.workspace = true
 description = "Runs WASM block modules (wasmi) to simulate a block on the PC"

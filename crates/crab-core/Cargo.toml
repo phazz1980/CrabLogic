@@ -1,5 +1,6 @@
 [package]
 name = "crab-core"
+license.workspace = true
 description = "Project model, block library and schema checks of CrabLogic"
 version.workspace = true
 edition.workspace = true

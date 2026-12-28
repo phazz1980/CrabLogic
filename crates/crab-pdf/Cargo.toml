@@ -1,5 +1,6 @@
 [package]
 name = "crab-pdf"
+license.workspace = true
 description = "Picture of all sheets of an CrabLogic project as PDF"
 version.workspace = true
 edition.workspace = true

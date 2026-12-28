@@ -1,5 +1,6 @@
 [package]
 name = "crab-kernel"
+license.workspace = true
 version.workspace = true
 edition.workspace = true
 description = "Module microkernel: handles, message bus, resource leases, host ABI and engine trait (no_std + alloc)"

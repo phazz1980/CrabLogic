@@ -1,5 +1,6 @@
 [package]
 name = "crab-cli"
+license.workspace = true
 description = "Command line of CrabLogic: check, module generation and upload, master flashing"
 version.workspace = true
 edition.workspace = true

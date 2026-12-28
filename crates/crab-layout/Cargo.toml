@@ -1,5 +1,6 @@
 [package]
 name = "crab-layout"
+license.workspace = true
 description = "Geometry of the logic sheets: block sizes, one canvas, wire routing, clearances (specs/canvas-rules)"
 version.workspace = true
 edition.workspace = true
