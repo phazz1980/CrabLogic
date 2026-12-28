@@ -17,3 +17,12 @@ For the current Zigbee-RS C6 profile, add --features zigbee-rs to the C6 command
 5. Run `scripts/package-tauri-release.ps1 -BinRoot <release binaries> -MasterRoot <fresh ELFs> -ToolsRoot <pinned tools> -OutputDirectory <new output>`. ToolsRoot must contain `wamrc-2.4.5/wamrc.exe` and `wamrc-esp-2.4.5/wamrc.exe`. The script creates the flat Tauri ZIP and verifies each archived file against the staging directory. It does not publish or flash anything.
 
 Before publishing, confirm the release stamp is only the version, the freshly built master version and partition table match each chip, and the generated checksums match the upload.
+
+## Обязательное обновление публичного сайта при релизе
+
+Релиз считается завершённым только после публикации ZIP и проверки актуализированного сайта https://phazz1980.github.io/CrabLogic/. GitHub Pages публикует `main:/docs`, а не ветку или тег релиза.
+
+1. Сверить опубликованный стабильный релиз и загруженные артефакты GitHub: версия редактора, версии мастеров для поддерживаемых чипов, точное имя ZIP и SHA-256. Не менять сайт на промежуточную сборку, draft или prerelease.
+2. Обновить `docs/index.html` во всех шести языках: заголовок, статус и футер, описание изменений, список плат и возможностей, быстрый старт, ссылки на точный ZIP, checksum и описание релиза. Не объявлять невыпущенные возможности. Сверить подсказки кнопок с текущей версией. Не показывать недоступное браузерное демо.
+3. Проверить и при изменениях интерфейса обновить `docs/img/editor.png` и `docs/img/web-designer.png` скриншотами именно опубликованной версии на открытых примерах без личных данных. Проверить адаптивность, переключение языка и диалог загрузки.
+4. Опубликовать только изменения сайта и документации в `main:/docs` и дождаться успешной сборки GitHub Pages; не переносить в main несогласованные изменения ядра или редактора. Проверить публичную страницу, ссылки на архив и SHA-256, изображения и версию после публикации. Зафиксировать URL сайта и результат проверки в итоговом сообщении о релизе.
