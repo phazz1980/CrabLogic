@@ -1,0 +1,9 @@
+{
+  "version": "2.10.3",
+  "master_version": "2.5.11",
+  "zip_url": "https://github.com/phazz1980/CrabLogic/releases/download/v2.10.3/CrabLogic-tauri-2.10.3.zip",
+  "checksum_url": "https://github.com/phazz1980/CrabLogic/releases/download/v2.10.3/CrabLogic-tauri-2.10.3.zip.sha256",
+  "sha256": "611958e20e4633c8ccc15063e0d95374adc9decba93ca324cd9fa83882f20cb4",
+  "checksum_sha256": "e178a51e02649646096915bebfc73842dd987b8c11fc528bba76a874e1209041",
+  "release_url": "https://github.com/phazz1980/CrabLogic/releases/tag/v2.10.3"
+}

@@ -1,0 +1,50 @@
+name: Update release information on website
+on:
+  release:
+    types: [published, released]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: stable-release-site
+  cancel-in-progress: false
+jobs:
+  update:
+    if: github.event_name != 'release' || (!github.event.release.prerelease && !github.event.release.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate updater
+        run: python scripts/test-sync-release-site.py
+      - name: Sync latest verified stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/sync-release-site.py
+      - name: Publish only website metadata and HTML
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add -- docs/index.html docs/release.json
+          if git diff --cached --quiet; then
+            echo 'Stable site already up to date.'
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              gh api --method POST "repos/${GITHUB_REPOSITORY}/pages/builds" --jq .status
+            fi
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Update website to verified stable release'
+          git push origin HEAD:main
+          # A GITHUB_TOKEN push alone does not trigger a legacy Pages build.
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/pages/builds" --jq .status
