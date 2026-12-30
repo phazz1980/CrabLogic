@@ -533,6 +533,8 @@ export interface WidgetChoice {
   /** The web page, or the screen of a display, the widget stands on. */
   group: string;
   title: string;
+  /** Actual value-port type; empty for decorations. */
+  ty?: string;
   /** The widget already stands on a sheet. */
   placed: boolean;
 }
@@ -764,6 +766,17 @@ export interface FoundBoard {
 export function findBoards(hostsFirst: string[]): Promise<FoundBoard[]> {
   if (!isTauri()) return mockCall([]);
   return invoke<FoundBoard[]>("find_boards", { hostsFirst });
+}
+
+export interface FoundMqttBoard {
+  board: { id: string; name: string; chip: string; version: string; build_id: string; capabilities: string };
+  verified: boolean;
+}
+
+/** Read-only, challenge-bound search over an explicitly provisioned MQTT broker. */
+export function findMqttBoards(): Promise<FoundMqttBoard[]> {
+  if (!isTauri()) return mockCall([]);
+  return invoke<FoundMqttBoard[]>("find_mqtt_boards");
 }
 
 /** Network address the board on `port` reports over USB; null when it is not on a network. */
@@ -1253,6 +1266,8 @@ export interface JobEvent {
   kind: JobKind;
   state: JobState;
   text: string;
+  phase?: string | null;
+  percent?: number | null;
 }
 
 const MOCK_BUSY_TEXT = "Уже идёт заливка";
@@ -1267,17 +1282,17 @@ function emitMockJob(job: JobEvent): void {
 function runMockJob(kind: JobKind, label: string): Promise<Record<string, never>> {
   if (mockJobBusy) return Promise.reject(new Error(MOCK_BUSY_TEXT));
   mockJobBusy = true;
-  const steps: [number, string][] = [
-    [0, `${label}: подключение`],
-    [600, `${label}: передача модулей`],
-    [1300, `${label}: проверка`],
+  const steps: [number, string, string, number | null][] = [
+    [0, "Проверка ядра", "check", null],
+    [600, "Заливка ядра", "kernel", 45],
+    [1300, "Заливка модулей", "modules", 75],
   ];
-  for (const [delay, text] of steps) {
-    setTimeout(() => emitMockJob({ kind, state: "running", text }), delay);
+  for (const [delay, text, phase, percent] of steps) {
+    setTimeout(() => emitMockJob({ kind, state: "running", text, phase, percent }), delay);
   }
   setTimeout(() => {
     mockJobBusy = false;
-    emitMockJob({ kind, state: "ok", text: `${label}: готово` });
+    emitMockJob({ kind, state: "ok", text: `${label}: готово`, percent: 100 });
   }, 2000);
   return mockCall({});
 }
@@ -1320,13 +1335,18 @@ export function listPorts(): Promise<PortInfo[]> {
 }
 
 /** Uploads the modules to the board; returns at once, progress comes as `job` events. */
-export function upload(port: string | null, debug: boolean): Promise<unknown> {
+export function otaPreparationAvailable(host: string | null): Promise<boolean> {
+  if (!isTauri()) return Promise.resolve(false);
+  return invoke<boolean>("ota_preparation_available", { host });
+}
+
+export function upload(port: string | null, debug: boolean, forceMaster = false, prepareOta = false): Promise<unknown> {
   if (!isTauri()) {
     void port;
     void debug;
     return runMockJob("upload", "Заливка модулей");
   }
-  return invoke<unknown>("upload", { port, debug });
+  return invoke<unknown>("upload", { port, debug, forceMaster, prepareOta });
 }
 
 /** Flashes the master firmware; returns at once, progress comes as `job` events. */
@@ -1798,6 +1818,7 @@ export interface DebugFrame {
   firmware_mismatch?: { board: string; bundled: string } | null;
   safe_mode?: { bad_boots: number; trip?: string | null } | null;
   text_debug_unavailable?: boolean;
+  watch_mask?: boolean;
   /** Cycle and memory figures; null while the board has not told. */
   diag: DiagInfo | null;
   /** Inputs, variables and array elements with live values. */
@@ -1948,6 +1969,8 @@ export interface ProjectSettings {
   password: string;
   /** Allow the network without a password («Разрешить сеть без пароля»). */
   open_network: boolean;
+  mqtt_ota_enabled: boolean;
+  mqtt_service_enabled: boolean;
   retain_settle_s: number;
   retain_period_s: number;
   period_ms: number;
@@ -1966,6 +1989,8 @@ let mockProjectSettings: ProjectSettings = {
   host: null,
   password: "",
   open_network: false,
+  mqtt_ota_enabled: false,
+  mqtt_service_enabled: false,
   retain_settle_s: 5,
   retain_period_s: 600,
   period_ms: 10,

@@ -47,7 +47,7 @@ export class DebugPlayback {
     this.base = frame;
     // Clear tracks for ports that are currently forced so they show immediately.
     for (const [key, port] of Object.entries(frame.ports)) {
-      if (port.forced) this.tracks.delete(key);
+      if (port.forced || port.value === null) this.tracks.delete(key);
     }
 
     const timeline = frame.timeline;
@@ -65,7 +65,7 @@ export class DebugPlayback {
     for (const [key, incoming] of Object.entries(timeline.samples)) {
       if (incoming.length === 0) continue;
       // Forced ports display the hand-set value immediately, bypassing the buffer.
-      if (frame.ports[key]?.forced) {
+      if (frame.ports[key]?.forced || frame.ports[key]?.value === null) {
         this.tracks.delete(key);
         continue;
       }

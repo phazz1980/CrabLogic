@@ -10,6 +10,62 @@ memory = true
 [[input]]
 name = "in"
 type = "float"
+when = "signal == 1 or (signal == 0 and not integer)"
+
+[[input]]
+name = "in_i"
+label = "in"
+type = "int"
+when = "signal == 2 or (signal == 0 and integer)"
+
+[[input]]
+name = "in_b"
+label = "in"
+type = "bool"
+when = "signal == 3"
+
+[[param]]
+name = "signal"
+type = "int"
+label = "Тип сигнала"
+default = 0
+
+[[param.choice]]
+value = 0
+label = "Совместимый (старый проект)"
+
+[[param.choice]]
+value = 1
+label = "Float"
+
+[[param.choice]]
+value = 2
+label = "Int"
+
+[[param.choice]]
+value = 3
+label = "Bool"
+
+[[param]]
+name = "series_owner"
+type = "string"
+show = "hidden"
+default = ""
+
+[[param]]
+name = "series_index"
+type = "int"
+show = "hidden"
+default = 0
+min = 0
+
+[[param]]
+name = "integer"
+type = "bool"
+when = "signal == 0"
+label = "Целое число"
+default = false
+description = "Выбирает тип входа графика: int вместо float."
 
 [[param]]
 name = "caption"

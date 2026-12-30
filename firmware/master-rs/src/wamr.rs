@@ -1,5 +1,20 @@
 //! Small, platform-neutral WAMR configuration shared by the board runtime.
 
+use crab_kernel::abi::id;
+use crab_kernel::host::{Host, Mem, Val};
+
+/// WAMR raw output slots. Use the same host callback for forcing, edges and events.
+#[inline(always)]
+pub fn watch_output(host: &mut impl Host, import: usize, slot: i32, bits: u32) -> u32 {
+    let value = if import == id::OUTPUT_F {
+        Val::F32(f32::from_bits(bits))
+    } else {
+        Val::I32(bits as i32)
+    };
+    host.call(import, &[Val::I32(slot), value], Mem::new(None))
+        .map_or(0, |v| v.i() as u32)
+}
+
 /// Execution backend selected for one module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionMode {
@@ -83,6 +98,35 @@ pub fn declared_memory(wasm: &[u8]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_watches_preserve_bits_and_return_the_forced_word() {
+        use crab_kernel::abi::{id, Ty::*, IMPORTS};
+        use crab_kernel::host::{Host, Mem, Val};
+        struct Probe;
+        impl Host for Probe {
+            fn call(&mut self, import: usize, args: &[Val], mut mem: Mem<'_>) -> Option<Val> {
+                assert!(mem.bytes().is_none());
+                assert_eq!(args[0], Val::I32(-1));
+                match import {
+                    id::OUTPUT_I => assert_eq!(args[1], Val::I32(-23)),
+                    id::OUTPUT_F => {
+                        assert!(matches!(args[1], Val::F32(v) if v.to_bits() == 0x80000000))
+                    }
+                    _ => unreachable!(),
+                }
+                Some(Val::F32(f32::from_bits(0x7fc01234)))
+            }
+        }
+        for (id, ty, word) in [
+            (id::OUTPUT_I, I32, -23i32 as u32),
+            (id::OUTPUT_F, F32, 0x80000000),
+        ] {
+            assert_eq!(IMPORTS[id].params, &[I32, ty]);
+            assert_eq!(IMPORTS[id].results, &[ty]);
+            assert_eq!(Probe.watch_word(id, -1, word), 0x7fc01234);
+        }
+    }
 
     #[test]
     fn memory_without_custom_section() {

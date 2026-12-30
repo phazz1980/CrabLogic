@@ -145,22 +145,55 @@ impl UsbPanel {
                 }
             } else {
                 // Display-only widgets consume the signal connected to their input.
+                let port = if b.kind == "web_chart" {
+                    match b.params.get("signal") {
+                        Some(ParamValue::Int(1)) => "in",
+                        Some(ParamValue::Int(2)) => "in_i",
+                        Some(ParamValue::Int(3)) => "in_b",
+                        _ if matches!(b.params.get("integer"), Some(ParamValue::Bool(true))) => {
+                            "in_i"
+                        }
+                        _ => "in",
+                    }
+                } else {
+                    "in"
+                };
                 let link = logic
                     .links
                     .iter()
-                    .find(|l| l.to.port == "in" && logic.tag_of(&l.to.block) == b.id);
+                    .find(|l| l.to.port == port && logic.tag_of(&l.to.block) == b.id);
                 let source = link.and_then(|l| logic.block(&l.from.block));
-                let input = link.and_then(|l| logic.block(&l.to.block)).unwrap_or(b);
-                let inverted = input.inverted_inputs.contains("in")
+                let input = link
+                    .and_then(|l| logic.block(&l.to.block))
+                    .or_else(|| {
+                        // A placed chart copy may be supplied by a constant or bound variable.
+                        (b.kind == "web_chart")
+                            .then(|| {
+                                logic.blocks.iter().find(|card| {
+                                    logic.tag_of(&card.id) == b.id
+                                        && (card.consts.contains_key(port)
+                                            || card.bound.contains_key(port))
+                                })
+                            })
+                            .flatten()
+                    })
+                    .unwrap_or(b);
+                let inverted = input.inverted_inputs.contains(port)
                     ^ link
                         .zip(source)
                         .is_some_and(|(l, s)| s.inverted.contains(&l.from.port));
                 Binding {
                     outputs: link
                         .and_then(|l| find(&l.from.to_string()))
+                        .or_else(|| {
+                            input
+                                .bound
+                                .get(port)
+                                .and_then(|name| find(&format!("var:{name}")))
+                        })
                         .into_iter()
                         .collect(),
-                    constant: json!(input.consts.get("in")),
+                    constant: json!(input.consts.get(port)),
                     inverted,
                     control: None,
                 }
@@ -287,6 +320,26 @@ pub(crate) fn request(app: &AppHandle, key: &str, write: Option<Write>) -> Resul
         {
             return Err("Откройте панель заново из редактора".into());
         }
+        // A live authorized USB preview is another observer. Its tags
+        // stay available while the browser polls, even in sparse mode.
+        let mut observation = super::Observation {
+            numbers: Vec::new(),
+            texts: Vec::new(),
+        };
+        for binding in panel.widgets.values() {
+            for &i in &binding.outputs {
+                let port = &run.outputs[i];
+                if let Some(text) = port.text {
+                    observation.texts.push(text);
+                } else {
+                    observation.numbers.push(port.index);
+                }
+            }
+        }
+        run.capture.lock().unwrap_or_else(|e| e.into_inner()).panel = Some((
+            super::Instant::now() + super::Duration::from_secs(3),
+            observation,
+        ));
         run.session.read_live(|l| {
             if !online(l) {
                 return Err("Нет связи с USB-платой".into());
@@ -400,6 +453,46 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn usb_chart_reads_each_series_independently_at_its_active_port() {
+        let logic: Logic = serde_json::from_value(json!({
+            "block":[
+                {"id":"float","type":"web_chart","signal":1},
+                {"id":"integer","type":"web_chart","signal":2,"series_owner":"float","series_index":2},
+                {"id":"boolean","type":"web_chart","signal":3,"series_owner":"float","series_index":3},
+                {"id":"f","type":"const"},{"id":"i","type":"const"},{"id":"b","type":"const"}],
+            "link":[{"from":"f.out","to":"float.in"},{"from":"i.out","to":"integer.in_i"},{"from":"b.out","to":"boolean.in_b"}]
+        })).unwrap();
+        let outputs: Vec<_> = [
+            ("f.out", SignalType::Float),
+            ("i.out", SignalType::Int),
+            ("b.out", SignalType::Bool),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (key, ty))| Output {
+            index,
+            key: key.into(),
+            ty,
+            var: None,
+            text: None,
+        })
+        .collect();
+        let panel =
+            UsbPanel::new(&Chosen::Serial("COM4".into()), &logic, &outputs, |_| true).unwrap();
+        let mut live = Live::default();
+        live.values = vec![
+            Some(Value::Float(1.25)),
+            Some(Value::Int(42)),
+            Some(Value::Bool(true)),
+        ];
+        let frame = panel.values(&outputs, &live);
+        assert_eq!(frame["values"]["float"], 1.25);
+        assert_eq!(frame["values"]["integer"], 42);
+        assert_eq!(frame["values"]["boolean"], true);
+        assert!(frame["writable"].as_array().unwrap().is_empty());
     }
 
     #[test]

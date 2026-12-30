@@ -109,6 +109,13 @@ pub enum Command {
         numbers: u128,
         bits: u128,
     },
+    /// A sparse debug subscription is bound to the exact image's slot map.
+    WatchSelect {
+        name: String,
+        crc: u32,
+        numbers: u128,
+        texts: u32,
+    },
     /// `scope read`: drains captured samples for all subscribed channels.
     ScopeRead,
     /// Forces output `index` to the raw 32-bit `word`.
@@ -564,6 +571,17 @@ pub fn parse_command(line: &str) -> Result<Command, ParseError> {
         }
         "ev" => Command::Events {
             name: name(one(&mut args)?)?,
+        },
+        "watch" => match one(&mut args)? {
+            "mask" => Command::WatchSelect {
+                name: name(one(&mut args)?)?,
+                crc: u32::from_str_radix(one(&mut args)?, 16).map_err(|_| ParseError::BadIndex)?,
+                numbers: u128::from_str_radix(one(&mut args)?, 16)
+                    .map_err(|_| ParseError::BadIndex)?,
+                texts: u32::from_str_radix(one(&mut args)?, 16)
+                    .map_err(|_| ParseError::BadIndex)?,
+            },
+            _ => return Err(ParseError::UnknownCommand),
         },
         "scope" => match one(&mut args)? {
             "mask" => Command::ScopeMask {
@@ -1348,6 +1366,24 @@ mod tests {
 
     #[test]
     fn scope_commands_parse_and_format() {
+        assert_eq!(
+            typed("watch mask sheet1 1234abcd 80000000000000010000000180000000 80000001"),
+            Command::WatchSelect {
+                name: "sheet1".into(),
+                crc: 0x1234abcd,
+                numbers: 0x80000000000000010000000180000000,
+                texts: 0x80000001,
+            }
+        );
+        assert_eq!(
+            parse_command("watch mask sheet1 nope 1 1"),
+            Err(ParseError::BadIndex)
+        );
+        assert_eq!(
+            parse_command("watch mask sheet1 1234 1 100000000"),
+            Err(ParseError::BadIndex)
+        );
+
         assert_eq!(
             typed("scope mask sheet1 10000000000000001 a"),
             Command::ScopeMask {

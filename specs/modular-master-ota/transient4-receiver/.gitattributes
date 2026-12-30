@@ -1,0 +1,2 @@
+# Signatures bind exact raw bytes.
+fixtures-large/* -text -diff

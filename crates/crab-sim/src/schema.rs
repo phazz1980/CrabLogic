@@ -320,7 +320,7 @@ fn plain_number(v: &ParamValue) -> f64 {
 impl Simulation {
     /// Builds the simulation of a schema that passes the check.
     pub fn new(logic: &Logic, lib: &Library) -> Result<Self, String> {
-        Self::build(logic, lib, &[], true, true)
+        Self::build(logic, lib, &[], true, true, true)
     }
 
     /// [`Simulation::new`] with the editor's rules for empty inputs: an unused tag waiting in
@@ -342,6 +342,7 @@ impl Simulation {
             &skip,
             project.config.run.modbus_enabled != Some(false),
             project.zigbee_enabled(),
+            project.config.run.mqtt_enabled != Some(false),
         )
     }
 
@@ -351,6 +352,7 @@ impl Simulation {
         skip_empty: &[String],
         modbus_enabled: bool,
         zigbee_enabled: bool,
+        mqtt_enabled: bool,
     ) -> Result<Self, String> {
         let report = check(logic, lib, None);
         if let Some(e) = report.diagnostics.iter().find(|d| {
@@ -373,7 +375,11 @@ impl Simulation {
             let service_off = (!modbus_enabled
                 && crab_core::project::MODBUS_KINDS.contains(&block.kind.as_str()))
                 || (!zigbee_enabled
-                    && crab_core::project::ZIGBEE_KINDS.contains(&block.kind.as_str()));
+                    && crab_core::project::ZIGBEE_KINDS.contains(&block.kind.as_str()))
+                || (!mqtt_enabled
+                    && (block.kind == "mqtt"
+                        || block.kind.starts_with("mqtt_")
+                        || block.kind.starts_with("sparkplug_")));
             let params: Vec<f64> = def
                 .params
                 .iter()

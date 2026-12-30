@@ -70,6 +70,23 @@ pub fn send(slot: usize, addr: u8, data: &[u8]) -> i32 {
     code
 }
 
+/// After all module owners have dropped, queued writes are cancelled but
+/// a write already taken by the worker may still be on the bus.
+pub(super) fn drain(timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(q) = QUEUE.try_lock() {
+            if q.as_ref().is_none_or(|queue| queue.all_free()) {
+                return true;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// Stack never used by the thread, bytes; `None` before it started.
 pub fn stack_left() -> Option<u32> {
     let task = TASK.load(Ordering::Relaxed);

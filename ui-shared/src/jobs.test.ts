@@ -17,6 +17,9 @@ describe("mock jobs", () => {
 
     expect(seen.map((e) => e.state)).toEqual(["running", "running", "running", "ok"]);
     expect(seen.every((e) => e.kind === "upload")).toBe(true);
+    expect(seen.slice(0, 3).map((e) => [e.phase, e.percent])).toEqual([
+      ["check", null], ["kernel", 45], ["modules", 75],
+    ]);
     expect(seen[seen.length - 1].text).toContain("готово");
   });
 

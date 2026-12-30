@@ -1,6 +1,7 @@
 export type AppShortcut =
   | "check"
   | "upload"
+  | "forceMaster"
   | "fullscreen"
   | "save"
   | "saveAs"
@@ -60,6 +61,9 @@ export function isTextInput(target: EventTarget | KeyTargetLike | null): boolean
 export function matchAppShortcut(e: ShortcutEventLike): AppShortcut | null {
   if (e.key === "F7" && !e.ctrlKey && !e.metaKey && !e.altKey) {
     return "check";
+  }
+  if (e.key === "F5" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+    return "forceMaster";
   }
   if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.altKey) {
     return "upload";

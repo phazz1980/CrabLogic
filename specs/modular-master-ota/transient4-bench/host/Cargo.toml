@@ -1,0 +1,15 @@
+[package]
+name = "transient4-bench-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[workspace]
+[dependencies]
+crab-update = { path = "../../../../crates/crab-update" }
+crab-update-host = { path = "../../../../crates/crab-update-host" }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+sha2 = "0.10"
+serde_json = "1"
+getrandom = "0.2"
+crc32fast = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

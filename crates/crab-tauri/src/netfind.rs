@@ -68,6 +68,28 @@ pub async fn find_boards(hosts_first: Vec<String>) -> Result<Vec<FoundJson>, Str
     .map_err(|e| e.to_string())
 }
 
+/// Use only the controller's existing MQTT block and local password. No
+/// duplicate broker settings or untrusted keys from discovered peers.
+#[tauri::command]
+pub async fn find_mqtt_boards(state: crate::Shared<'_>) -> Result<Vec<crab_update_host::mqtt_discovery::Found>, String> {
+    let settings = {
+        let s=crate::lock(&state)?;
+        let p=s.project_copy()?;
+        let local=crab_core::LocalValues::open_default().map_err(|e|e.to_string())?;
+        p.mqtt_maintenance_broker(s.library_data(),&local)?
+            .ok_or("Включите MQTT контроллера и разрешите обновление через MQTT в настройках проекта.")?
+    };
+    let pins=crab_update_host::desktop_ota::discovery_pins(crab_core::local::config_dir().as_deref())?;
+    let broker=crab_update_host::mqtt_stream::Broker{
+        host:settings.host.clone(),port:settings.port,user:settings.user.clone(),
+        password:settings.password.clone(),keep_alive:settings.keep_alive,
+    };
+    tauri::async_runtime::spawn_blocking(move||{
+        crab_update_host::mqtt_discovery::discover_controller_broker(broker,&pins)
+            .map_err(|e|format!("Поиск MQTT: {e}"))
+    }).await.map_err(|e|e.to_string())?
+}
+
 /// Network address the board on `port` reports over USB.
 #[tauri::command]
 pub async fn board_ip_usb(port: String) -> Result<Option<String>, String> {

@@ -31,7 +31,7 @@ pub enum Kind {
 impl Kind {
     fn title(self) -> &'static str {
         match self {
-            Kind::Upload => "Заливка модулей",
+            Kind::Upload => "Подготовка схемы",
             Kind::Flash => "Заливка мастер-прошивки",
         }
     }
@@ -43,6 +43,8 @@ pub struct JobEvent {
     pub kind: Kind,
     pub state: &'static str,
     pub text: String,
+    pub phase: Option<&'static str>,
+    pub percent: Option<u8>,
 }
 
 /// Flag of the running job; a second job is refused while it is set.
@@ -92,18 +94,85 @@ where
     std::thread::spawn(move || {
         // The flag is freed when this binding goes out of scope, after the last event.
         let _guard = guard;
-        let emit = |state: &'static str, text: String| {
-            let _ = app.emit(JOB_EVENT, JobEvent { kind, state, text });
+        let emit = |state: &'static str, text: String, phase, percent| {
+            let _ = app.emit(
+                JOB_EVENT,
+                JobEvent {
+                    kind,
+                    state,
+                    text,
+                    phase,
+                    percent,
+                },
+            );
         };
-        emit("running", format!("{}...", kind.title()));
-        let mut progress = |line: &str| emit("running", line.to_owned());
+        emit(
+            "running",
+            format!("{}...", kind.title()),
+            Some("build"),
+            None,
+        );
+        let mut progress = |line: &str| {
+            if let Some((phase, title, sent, total)) = parse_bytes(line) {
+                let percent = ((sent as u128 * 100) / total as u128).min(100) as u8;
+                emit(
+                    "running",
+                    format!("{title} · отправлено {sent}/{total} байт"),
+                    Some(phase),
+                    Some(percent),
+                );
+            } else if let Some((phase, text, percent)) = parse_progress(line) {
+                emit("running", text.to_owned(), Some(phase), percent);
+            } else {
+                emit("running", line.to_owned(), None, None);
+            }
+        };
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| work(&mut progress)))
             .unwrap_or_else(|_| Err("внутренняя ошибка заливки".to_owned()));
         match outcome {
-            Ok(text) => emit("ok", text),
-            Err(text) => emit("error", text),
+            Ok(text) => emit("ok", text, None, Some(100)),
+            Err(text) => emit("error", text, None, None),
         }
     });
+}
+
+fn parse_bytes(line: &str) -> Option<(&'static str, &'static str, usize, usize)> {
+    let mut parts = line.strip_prefix("@crab-bytes ")?.split_whitespace();
+    let (phase, title) = match parts.next()? {
+        "recovery-send" => ("recovery-send", "Передача временного ядра"),
+        "main-send" => ("main-send", "Передача основного ядра"),
+        _ => return None,
+    };
+    let sent = parts.next()?.parse::<usize>().ok()?;
+    let total = parts.next()?.parse::<usize>().ok()?;
+    (total > 0 && sent <= total && parts.next().is_none()).then_some((phase, title, sent, total))
+}
+
+fn parse_progress(line: &str) -> Option<(&'static str, &'static str, Option<u8>)> {
+    let (phase, value) = line.strip_prefix("@crab-progress ")?.split_once(' ')?;
+    let percent = if value == "-" {
+        None
+    } else {
+        Some(value.parse::<u8>().ok().filter(|&n| n <= 100)?)
+    };
+    let (phase, title) = match phase {
+        "check" => ("check", "Проверка ядра"),
+        "kernel" => ("kernel", "Подготовка защищённого обновления"),
+        "kernel-wait" => ("kernel-wait", "Ожидание защищённого подключения"),
+        "kernel-negotiate" => ("kernel-negotiate", "Согласование обновления"),
+        "backup" => ("backup", "Сохранение схемы и параметров"),
+        "recovery-preparing" => ("recovery-preparing", "Подготовка временного ядра"),
+        "recovery-boot" => ("recovery-boot", "Запуск временного ядра"),
+        "main-preparing" => ("main-preparing", "Подготовка записи основного ядра"),
+        "main-verify" => ("main-verify", "Проверка записанного ядра"),
+        "main-boot" => ("main-boot", "Запуск нового ядра"),
+        "restore" => ("restore", "Восстановление схемы и параметров"),
+        "reconnect" => ("reconnect", "Подключение платы"),
+        "prepare" => ("prepare", "Подготовка модулей"),
+        "modules" => ("modules", "Заливка модулей"),
+        _ => return None,
+    };
+    Some((phase, title, percent))
 }
 
 /// A serial port for the front end: `name` is what to pass back (`COM5`), `label` is for the list.
@@ -208,6 +277,30 @@ fn set_net_state_once(port: &str, project: &Project) -> Result<NetKeyState, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_is_structured_and_validated() {
+        assert_eq!(
+            parse_progress("@crab-progress kernel 62"),
+            Some(("kernel", "Подготовка защищённого обновления", Some(62)))
+        );
+        assert_eq!(
+            parse_progress("@crab-progress check -"),
+            Some(("check", "Проверка ядра", None))
+        );
+        assert_eq!(parse_progress("@crab-progress modules 101"), None);
+        assert_eq!(parse_progress("@crab-progress unknown 10"), None);
+        for (phase, title) in [("backup", "Сохранение схемы и параметров"), ("recovery-boot", "Запуск временного ядра"), ("main-verify", "Проверка записанного ядра"), ("restore", "Восстановление схемы и параметров")] {
+            assert_eq!(parse_progress(&format!("@crab-progress {phase} -")), Some((phase, title, None)));
+        }
+        assert_eq!(
+            parse_bytes("@crab-bytes main-send 2048 4096"),
+            Some(("main-send", "Передача основного ядра", 2048, 4096))
+        );
+        assert_eq!(parse_bytes("@crab-bytes recovery-send 2 1"), None);
+        assert_eq!(parse_bytes("@crab-bytes main-send 0 0"), None);
+        assert_eq!(parse_bytes("@crab-bytes unknown 1 2"), None);
+    }
 
     #[test]
     fn second_job_is_refused_until_the_first_ends() {

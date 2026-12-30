@@ -25,16 +25,22 @@ mod flash;
 mod i2c_send;
 mod io;
 mod modbus;
+mod module_storage;
 mod mqtt;
 mod net;
 mod netcmd;
 mod netfind;
 mod note_queue;
 mod notes;
+#[cfg(feature = "transient4-control")]
+pub(crate) mod ota_boot;
+#[cfg(feature = "transient4-control")]
+pub(crate) mod ota_tls;
 mod pcf;
 mod projcopy;
 mod pulse;
 mod reboot;
+mod recovery_config;
 mod retain;
 mod snapshot;
 mod sparkplug;
@@ -62,15 +68,15 @@ use crab_master_rs::protocol::{
     TuneAction, TuneArgs, MAX_SLOTS,
 };
 use crab_master_rs::restart::Restart;
-use crab_master_rs::storage::{
-    crc32_update, Area, Meta, Storage, MAX_PROJECT, PROJECT_AREA, SECTOR,
-};
+use crab_master_rs::storage::extents::Address;
+use crab_master_rs::storage::upload::Upload as Transfer;
+use crab_master_rs::storage::{Area, Meta, PROJECT_AREA};
 use crab_master_rs::wamr::{crab_mem, ExecutionMode};
 use esp_idf_svc::sys;
 
 use devices::BoardDevices;
 use engine::{Image, Wamr, WamrInstance};
-use flash::PartitionFlash;
+use module_storage::BoardStorage;
 
 /// How often a growing overrun count goes to the journal, milliseconds.
 const OVERRUN_NOTE_MS: u64 = 10_000;
@@ -92,21 +98,40 @@ const MAX_TICKS: u32 = 100_000;
 /// `math`, `tag_text` and `on_fault` are done by `crab-kernel` itself (its host and the pin leases).
 /// `retain` and `retain_text` keep values in NVS (`retain.rs`); UART blocks: `uart.rs`; PCF8574 expanders: `pcf.rs`.
 #[cfg(chip = "esp32c3")]
-const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,journal1,rv32imc";
-// Run portable WASM on C6 until AOT is verified on that chip.
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,web_chart_series,restart,tune1,tune_mask32,journal1,rv32imc";
+// C6 normally enables AOT; a WASM-only comparison build remains available.
+#[cfg(all(chip = "esp32c6", feature = "c6-aot"))]
+fn supports_aot() -> bool {
+    extern "C" {
+        fn crab_wamr_c6_xip_available() -> i32;
+    }
+    // The new C symbol also ensures a stale ESP-IDF component cannot link this build.
+    unsafe { crab_wamr_c6_xip_available() != 0 }
+}
+#[cfg(not(all(chip = "esp32c6", feature = "c6-aot")))]
+fn supports_aot() -> bool {
+    !cfg!(chip = "esp32c6")
+}
+fn aot_caps_suffix() -> &'static str {
+    if cfg!(chip = "esp32c6") && supports_aot() {
+        ",aot"
+    } else {
+        ""
+    }
+}
 #[cfg(all(chip = "esp32c6", feature = "zigbee-rs"))]
-const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbvirtual1,zbvirtual2,zbjoin60,zbreset1,tune1,journal1,esp32c6";
+const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,web_chart_series,restart,zigbee,zbvirtual1,zbvirtual2,zbjoin60,zbreset1,tune1,tune_mask32,journal1,esp32c6";
 #[cfg(all(chip = "esp32c6", not(feature = "zigbee-rs"), not(zigbee_sensor_probe)))]
-const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbjoin60,zbreset1,tune1,journal1,esp32c6";
+const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,web_chart_series,restart,zigbee,zbjoin60,zbreset1,tune1,tune_mask32,journal1,esp32c6";
 #[cfg(all(chip = "esp32c6", not(feature = "zigbee-rs"), zigbee_sensor_probe))]
-const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,zigbee,zbsensorcfg1,zbprofile1,zbtherm1,zbthermhold1,zbthermset1,zbjoin60,zbreset1,tune1,journal1,esp32c6";
+const MODCAPS: &str = "flashmod,abi5,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,web_chart_series,restart,zigbee,zbsensorcfg1,zbprofile1,zbtherm1,zbthermhold1,zbthermset1,zbjoin60,zbreset1,tune1,tune_mask32,journal1,esp32c6";
 /// Classic ESP32: AOT images from a wamrc built with Espressif's LLVM, pre-linked by the editor
 /// (`crab-build/src/aot_xtensa.rs`) and run from flash through the instruction bus (`shim.c`).
 #[cfg(chip = "esp32")]
-const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,dac,restart,tune1,journal1,xtensa-esp32";
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,web_chart_series,dac,restart,tune1,tune_mask32,journal1,xtensa-esp32";
 /// ESP32-S3: AOT images from wamrc-esp (`--cpu=esp32s3`), pre-linked by the editor; no DAC.
 #[cfg(chip = "esp32s3")]
-const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,restart,tune1,journal1,xtensa-esp32s3";
+const MODCAPS: &str = "flashmod,abi5,aot,sparkplug,sparkplug_ncmd,sparkplug_text,bus,math,tag_text,on_fault,retain,retain_text,uart_format,uart_console,uart_input,pcf_expander,modbus,web,web_chart_series,restart,tune1,tune_mask32,journal1,xtensa-esp32s3";
 
 type Module = WamrInstance<ModuleHost<BoardDevices>>;
 
@@ -131,8 +156,8 @@ fn free_heap() -> u32 {
 /// A module of the master: its image in the storage and, if it started, its instance.
 struct Slot {
     name: String,
-    /// Offset of its area in the storage.
-    at: usize,
+    /// Physical location of the stored record (not a concatenated offset).
+    at: Address,
     /// `None` for a module that did not start.
     handle: Option<Handle>,
     /// Stepped by `tick` only.
@@ -147,7 +172,7 @@ struct Slot {
     /// Longest time between two steps, microseconds.
     period_max_us: u32,
     sum_us: u32,
-    last_step: Option<Instant>,
+    last_step: Option<u64>,
     /// Heap the instance took when it was loaded.
     heap: u32,
     /// When a failed module starts again.
@@ -159,7 +184,7 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(name: String, at: usize, handle: Option<Handle>, heap: u32) -> Self {
+    fn new(name: String, at: Address, handle: Option<Handle>, heap: u32) -> Self {
         Self {
             name,
             at,
@@ -183,14 +208,7 @@ impl Slot {
 
 /// A `put` between its header and the last chunk.
 struct Upload {
-    /// The mode is known once the first chunk has come.
-    meta: Meta,
-    at: usize,
-    /// The next sector to erase and the end of the area; `ready` is sent when they meet.
-    erase_at: usize,
-    erase_end: usize,
-    received: usize,
-    crc: u32,
+    transfer: Transfer,
     last_rx: Instant,
 }
 
@@ -211,12 +229,114 @@ fn fallback(line: &str) -> &'static str {
     }
 }
 
+/// The only scan-thread handoff for authenticated OTA. No USB/TCP text
+/// command can construct a request: it must carry the independently
+/// verified fresh Current + signed CompactOffer admission token.
+#[cfg(feature = "transient4-control")]
+#[allow(dead_code)]
+pub(crate) mod ota_admission {
+    use crab_update::{
+        live_admission::VerifiedLiveOffer,
+        live_control::Mailbox,
+        recovery::{Plan, Transaction},
+        recovery_journal::Anchor,
+    };
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        time::{Duration, Instant},
+    };
+    pub(crate) struct Request {
+        pub(super) permit: VerifiedLiveOffer,
+        pub(super) response: Arc<Mailbox<Result<QuiescedUpdate, &'static str>>>,
+        issued: Instant,
+        cancelled: Arc<AtomicBool>,
+    }
+    pub(crate) struct QuiescedUpdate {
+        pub plan: Plan,
+        pub transaction: Transaction,
+        pub old_anchor: Anchor,
+        pub boot_id: u64,
+        /// Own this guard until final stage/restart. Never resume logic on
+        /// dropped/disconnected worker or unknown host CAS outcome.
+        pub management: crab_master_rs::maintenance::ManagementGuard<'static>,
+    }
+    pub(crate) struct Sender(Arc<Mailbox<Request>>);
+    pub(crate) struct ReceiverGate(Arc<Mailbox<Request>>);
+    impl Sender {
+        pub(crate) fn try_send(&self, request: Request) -> Result<(), ()> {
+            self.0.try_post(request).map_err(|_| ())
+        }
+    }
+    impl ReceiverGate {
+        pub(super) fn take(&self) -> Option<Request> {
+            self.0.try_take()
+        }
+    }
+    pub(crate) fn channel() -> (Sender, ReceiverGate) {
+        let slot = Arc::new(Mailbox::new());
+        (Sender(slot.clone()), ReceiverGate(slot))
+    }
+    /// A disconnected/expired request may never stop a live scan later. If
+    /// quiescence has actually begun, a failed worker still leaves it stopped.
+    impl Request {
+        pub(super) fn expired(&self) -> bool {
+            self.cancelled.load(Ordering::Acquire) || self.issued.elapsed() > Duration::from_secs(5)
+        }
+    }
+    pub(crate) struct Waiter {
+        rx: Arc<Mailbox<Result<QuiescedUpdate, &'static str>>>,
+        cancelled: Arc<AtomicBool>,
+    }
+    impl Waiter {
+        pub(crate) fn wait(self) -> Result<QuiescedUpdate, &'static str> {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(30) {
+                if let Some(result) = self.rx.try_take() {
+                    return result;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err("admission worker timeout")
+        }
+    }
+    impl Drop for Waiter {
+        fn drop(&mut self) {
+            self.cancelled.store(true, Ordering::Release);
+        }
+    }
+    pub(crate) fn request(permit: VerifiedLiveOffer) -> (Request, Waiter) {
+        let response = Arc::new(Mailbox::new());
+        let rx = response.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        (
+            Request {
+                permit,
+                response,
+                issued: Instant::now(),
+                cancelled: cancelled.clone(),
+            },
+            Waiter { rx, cancelled },
+        )
+    }
+    pub(super) struct Runtime {
+        pub anchor: Anchor,
+        pub boot_id: u64,
+        pub receiver: ReceiverGate,
+    }
+}
+
 struct Master {
     wamr: Wamr,
     kernel: Kernel<Module, BoardDevices>,
-    storage: Storage<PartitionFlash>,
+    storage: BoardStorage,
     slots: Vec<Slot>,
     upload: Option<Upload>,
+    quiesced: bool,
+    #[cfg(feature = "transient4-control")]
+    ota: Option<ota_admission::Runtime>,
     started: Instant,
     /// Grows whenever modules start or go: the snapshot is rebuilt then.
     layout: u32,
@@ -257,16 +377,158 @@ fn count_boot() -> u32 {
     }
 }
 
+/// Isolated link probe for the actual pre-authorized supervisor mount.
+/// No production entry point calls this; caller must supply the live,
+/// verified lease and exclusive ownership.
+#[cfg(feature = "transient4-storage")]
+pub(crate) unsafe fn probe_storage_boot(
+    stamp: crab_master_rs::storage::extents::Stamp,
+    authority: Box<dyn crab_master_rs::storage::extents::Authority>,
+) -> Result<(), String> {
+    std::hint::black_box(Master::quiesce_for_ota as *const ());
+    let store = unsafe { BoardStorage::open_leased(stamp, authority)? };
+    let mut master = Master::new_with_storage(Wamr::new()?, store)?;
+    master
+        .quiesce(Duration::from_secs(2))
+        .map_err(str::to_owned)?;
+    if !master.revoke_storage() {
+        return Err("live flash view".into());
+    }
+    Ok(())
+}
+
+/// Genuine finite autonomous scan on disposable, exact synthetic images.
+/// No I/O thread or network service is started; only generator/counter
+/// compiler output is admitted. Never linked in ordinary release builds.
+#[cfg(feature = "transient4-runtime-test")]
+pub(crate) unsafe fn probe_storage_runtime(
+    stamp: crab_master_rs::storage::extents::Stamp,
+    authority: Box<dyn crab_master_rs::storage::extents::Authority>,
+    wasm: &[u8],
+    aot: &[u8],
+    project: &[u8],
+) -> Result<(), String> {
+    use crab_master_rs::storage::extents::Region;
+    let store = unsafe { BoardStorage::open_leased(stamp, authority)? };
+    if store.areas().count() != 3 {
+        return Err("unexpected synthetic module count".into());
+    }
+    for (name, region, mode, expected) in [
+        (
+            "lab_wasm",
+            Region::Permanent,
+            ExecutionMode::Interpreter,
+            wasm,
+        ),
+        ("lab_aot", Region::Leased, ExecutionMode::AotXip, aot),
+        (
+            PROJECT_AREA,
+            Region::Permanent,
+            ExecutionMode::Interpreter,
+            project,
+        ),
+    ] {
+        let (at, area) = store
+            .areas()
+            .find(|(_, a)| a.meta.name == name)
+            .ok_or("missing fixture")?;
+        if at.region != region
+            || area.meta.mode != mode
+            || !area.meta.allow.is_empty()
+            || area.meta.len != expected.len()
+            || area.meta.crc != crab_master_rs::storage::crc32(expected)
+        {
+            return Err("unexpected synthetic metadata".into());
+        }
+        let view = unsafe { store.mapped(at, area) }.ok_or("synthetic map")?;
+        if view.as_slice() != expected {
+            return Err("synthetic bytes differ".into());
+        }
+    }
+    let mut master = Master::new_with_storage(Wamr::new()?, store)?;
+    if master.slots.len() != 2
+        || master.slots.iter().any(|s| s.handle.is_none())
+        || !projcopy::lab_matches(project)
+    {
+        return Err("module/project startup failed".into());
+    }
+    println!(
+        "TR4_AUTONOMOUS_MOUNT boot={} modules=2 capacity={} project={} bytes",
+        stamp.boot_id,
+        master.storage.capacity(),
+        project.len()
+    );
+    let period = master.wanted_period();
+    let (mut ticker, error) = tick::Ticker::new(period);
+    if error.is_some() {
+        return Err("runtime ticker initialization failed".into());
+    }
+    watchdog::set_period(period);
+    let mut changes = 0u32;
+    let mut prior = None;
+    for _ in 0..100 {
+        ticker.wait();
+        watchdog::feed();
+        master.scan(period);
+        master.publish();
+        let mut values = Vec::new();
+        for slot in &master.slots {
+            let m = slot
+                .handle
+                .and_then(|h| master.kernel.get(h))
+                .ok_or("module stopped")?;
+            if slot.faults != 0 || slot.restart.waiting() {
+                return Err("synthetic scan fault".into());
+            }
+            values.push(m.host().outputs.iter().map(|w| w.0).collect::<Vec<_>>());
+        }
+        if values.len() != 2 || values[0].is_empty() || values[0] != values[1] {
+            return Err("interpreter/AOT output mismatch".into());
+        }
+        if prior.as_ref().is_some_and(|p| p != &values[0]) {
+            changes += 1;
+        }
+        prior = Some(values.remove(0));
+    }
+    if changes < 5 || master.slots.iter().any(|s| s.steps != 100) {
+        return Err("generator/counter did not execute".into());
+    }
+    println!(
+        "TR4_AUTONOMOUS_SCAN boot={} steps=100 each changes={} outputs={:?}",
+        stamp.boot_id, changes, prior
+    );
+    drop(ticker);
+    // Real quiesce first: must drop both AOT and actual project map.
+    if master.storage.no_views() {
+        return Err("expected live mapping owners".into());
+    }
+    master
+        .quiesce(Duration::from_secs(2))
+        .map_err(str::to_owned)?;
+    if !master.storage.no_views() || !master.revoke_storage() {
+        return Err("live flash view at revoke".into());
+    }
+    println!("TR4_AUTONOMOUS_REVOKED boot={} maps=0", stamp.boot_id);
+    Ok(())
+}
+
 impl Master {
+    #[cfg_attr(feature = "transient4-control", optimize(size))]
     fn new() -> Result<Self, String> {
-        let wamr = Wamr::new()?;
-        let storage = Storage::open(PartitionFlash::open()?);
+        Self::new_with_storage(Wamr::new()?, BoardStorage::open()?)
+    }
+
+    #[cfg_attr(feature = "transient4-control", optimize(size))]
+    fn new_with_storage(wamr: Wamr, storage: BoardStorage) -> Result<Self, String> {
         let mut master = Self {
             wamr,
             kernel: Kernel::new(),
             storage,
             slots: Vec::new(),
             upload: None,
+            quiesced: false,
+            #[cfg(feature = "transient4-control")]
+            ota: None,
             started: Instant::now(),
             layout: 0,
             bad_boots: {
@@ -284,12 +546,11 @@ impl Master {
                 master.bad_boots
             );
         }
-        let stored: Vec<(String, usize)> = master
+        let stored: Vec<(String, Address)> = master
             .storage
-            .areas()
-            .iter()
-            .filter(|a| !a.is_project())
-            .map(|a| (a.meta.name.clone(), a.at))
+            .winners()
+            .filter(|(_, a)| !a.is_project())
+            .map(|(at, a)| (a.meta.name.clone(), at))
             .collect();
         master.publish_project();
         for (name, at) in stored {
@@ -307,10 +568,10 @@ impl Master {
 
     /// Hands the stored copy of the project (if any) to `crab-io`, which answers `proj read`.
     fn publish_project(&self) {
-        let copy = self.storage.project().and_then(|a| {
+        let copy = self.storage.project().and_then(|(at, a)| {
             // SAFETY: the area stays until a newer copy is published (`chunk`, `delete`), and
             // `projcopy` is only read under its lock.
-            unsafe { self.storage.flash().mapped(a.data_at(), a.meta.len) }.map(|b| (b, a.meta.crc))
+            unsafe { self.storage.mapped(at, a) }.map(|b| (b, a.meta.crc))
         });
         projcopy::publish(copy);
     }
@@ -330,8 +591,8 @@ impl Master {
     /// Wi-Fi, lwIP) aborts on a failed allocation, so a load that would leave less than
     /// [`HEAP_RESERVE`] is refused before it starts, and one that did is undone
     /// (`specs/safety-audit`, item 9).
-    fn load(&self, area: &Area) -> Result<(Module, u32), String> {
-        if cfg!(chip = "esp32c6") && area.meta.mode == ExecutionMode::AotXip {
+    fn load(&self, at: Address, area: &Area) -> Result<(Module, u32), String> {
+        if !supports_aot() && area.meta.mode == ExecutionMode::AotXip {
             return Err("ESP32-C6 поддерживает только WASM".to_owned());
         }
         let caps = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
@@ -342,14 +603,14 @@ impl Master {
         };
         // SAFETY: an area is reused only after the module that runs from it is gone
         // (`put` and `del` drop the instance first).
-        let bytes = unsafe { self.storage.flash().mapped(area.data_at(), area.meta.len) }
+        let bytes = unsafe { self.storage.mapped(at, area) }
             .ok_or_else(|| "образ модуля выходит за раздел crabmod".to_owned())?;
         let mut memory = area.meta.memory;
         if memory == 0 && area.meta.mode == ExecutionMode::Interpreter {
-            memory = crab_mem(bytes).unwrap_or(0);
+            memory = crab_mem(bytes.as_slice()).unwrap_or(0);
         }
         let linear = if memory == 0 && area.meta.mode == ExecutionMode::Interpreter {
-            crab_master_rs::wamr::declared_memory(bytes)
+            crab_master_rs::wamr::declared_memory(bytes.as_slice())
                 .ok_or_else(|| "не удалось определить память WASM".to_owned())?
         } else {
             memory
@@ -382,7 +643,7 @@ impl Master {
                         free_heap()
                     )
                 })?;
-                copy.extend_from_slice(bytes);
+                copy.extend_from_slice(bytes.as_slice());
                 Image::Wasm(copy)
             }
             ExecutionMode::AotXip => Image::AotXip(bytes),
@@ -392,9 +653,12 @@ impl Master {
             ..Limits::default()
         };
         let host = ModuleHost::new(BoardDevices::default(), 0);
-        let module = self
+        let mut module = self
             .wamr
             .load_image(image, memory, &area.allow_list(), limits, host)?;
+        if module.watch_step {
+            module.host_mut().observe(false);
+        }
         let after = unsafe { sys::heap_caps_get_free_size(caps) } as u32;
         if after < HEAP_RESERVE {
             drop(module);
@@ -412,6 +676,7 @@ impl Master {
         &mut self,
         old: Handle,
         index: usize,
+        at: Address,
         area: &Area,
         mut err: Option<String>,
     ) -> Result<(Handle, u32), String> {
@@ -425,7 +690,7 @@ impl Master {
                 "не хватило памяти рядом со старой версией: старая выгружена на время загрузки",
             );
         }
-        let evicted = match self.load(area) {
+        let evicted = match self.load(at, area) {
             Ok((module, heap)) => match self.kernel.restore(evicted, module) {
                 Ok(h) => return Ok((h, heap)),
                 Err(e) => {
@@ -438,8 +703,9 @@ impl Master {
                 evicted
             }
         };
-        let previous = self.storage.area(self.slots[index].at).cloned();
-        match previous.map(|a| self.load(&a)) {
+        let previous_at = self.slots[index].at;
+        let previous = self.storage.area(previous_at).cloned();
+        match previous.map(|a| self.load(previous_at, &a)) {
             Some(Ok((module, heap))) => match self.kernel.restore(evicted, module) {
                 Ok(h) => {
                     self.slots[index].handle = Some(h);
@@ -459,7 +725,10 @@ impl Master {
     /// without touching its outputs; if the new one does not start, the old one keeps running.
     /// `by_hand` (upload, `swap`, `reset`, boot) starts the restart policy afresh; a restart by
     /// the policy keeps its pause growth, fault count, pause flag and reported pins.
-    fn start(&mut self, at: usize, by_hand: bool) -> Result<(), String> {
+    fn start(&mut self, at: Address, by_hand: bool) -> Result<(), String> {
+        if self.quiesced {
+            return Err("update quiesced".into());
+        }
         // Loading and starting a module is long and known: the scan watchdog waits longer.
         watchdog::hold(watchdog::HOLD_MS);
         let area = self
@@ -473,8 +742,8 @@ impl Master {
         // A running module is freed before the new one loads: the new `init` runs during the load
         // and takes buses (UART, SPI, counters) the old instance still holds until it is dropped.
         let (handle, heap) = match (running, index) {
-            (Some(old), Some(i)) => self.load_without_old(old, i, &area, None)?,
-            _ => match self.load(&area) {
+            (Some(old), Some(i)) => self.load_without_old(old, i, at, &area, None)?,
+            _ => match self.load(at, &area) {
                 Ok((module, heap)) => (self.kernel.add(module, &[], queue)?, heap),
                 Err(e) => return Err(e),
             },
@@ -514,18 +783,24 @@ impl Master {
     /// so every error goes to the journal (at most one per pause).
     /// In IRAM with the rest of the hot path (see `engine::native`).
     #[link_section = ".iram1.crab_step"]
+    #[cfg_attr(feature = "transient4-control", optimize(speed))]
     fn step(&mut self, index: usize, dt_ms: u32) -> bool {
         let Some(handle) = self.slots[index].handle else {
             return false;
         };
-        let begin = Instant::now();
-        let leases_before = self.kernel.get(handle).map_or(0, |m| m.host().leases.len());
-        if let Some(m) = self.kernel.get_mut(handle) {
-            m.host_mut().now_ms = devices::millis() as u32;
-        }
+        // Use the scan's monotonic microsecond clock for both timing and
+        // event timestamps. A step needs only one start and one end read.
+        let begin = tick::now_us();
+        let leases_before = self.kernel.get_mut(handle).map_or(0, |m| {
+            m.flags = m.host_mut().take_watch_flags();
+            m.pending_masks = m.host_mut().take_watch_masks();
+            let host = m.host_mut();
+            host.now_ms = (begin / 1000) as u32;
+            host.leases.len()
+        });
         pcf::stepping(handle.index());
         let result = self.kernel.step(handle, dt_ms);
-        let us = begin.elapsed().as_micros() as u32;
+        let us = tick::now_us().saturating_sub(begin) as u32;
         // Faults the module counted itself (an index outside an array): added to the failures of the
         // slot. A counter below the last read means the module restarted from zero.
         let reported = self.kernel.get_mut(handle).map_or(0, |m| m.faults());
@@ -559,7 +834,7 @@ impl Master {
         }
         let slot = &mut self.slots[index];
         if let Some(last) = slot.last_step.replace(begin) {
-            let period = begin.duration_since(last).as_micros() as u32;
+            let period = begin.saturating_sub(last) as u32;
             slot.period_max_us = slot.period_max_us.max(period);
         }
         let seen = core::mem::replace(&mut slot.fault_seen, reported);
@@ -613,11 +888,15 @@ impl Master {
         }
     }
 
+    #[cfg_attr(feature = "transient4-control", optimize(speed))]
     fn scan(&mut self, dt_ms: u32) {
+        if self.quiesced {
+            return;
+        }
         for i in 0..self.slots.len() {
-            let now = devices::uptime_ms();
             let restart = &self.slots[i].restart;
             if restart.waiting() {
+                let now = devices::uptime_ms();
                 if restart.due(now) {
                     self.restart_failed(i, now);
                 }
@@ -632,26 +911,18 @@ impl Master {
             println!("err busy");
             return;
         }
-        if len == 0 || (name == PROJECT_AREA && len > MAX_PROJECT) {
-            println!("err bad put");
-            return;
-        }
-        match self.storage.reserve(len) {
-            Ok(at) => {
+        let meta = Meta {
+            name,
+            len,
+            crc,
+            mode: ExecutionMode::Interpreter,
+            memory: memory.unwrap_or(0),
+            allow,
+        };
+        match Transfer::begin(&mut self.storage, meta) {
+            Ok(transfer) => {
                 self.upload = Some(Upload {
-                    meta: Meta {
-                        name,
-                        len,
-                        crc,
-                        mode: ExecutionMode::Interpreter,
-                        memory: memory.unwrap_or(0),
-                        allow,
-                    },
-                    at,
-                    erase_at: at,
-                    erase_end: at + Storage::<PartitionFlash>::area_size(len),
-                    received: 0,
-                    crc: 0,
+                    transfer,
                     last_rx: Instant::now(),
                 })
             }
@@ -665,22 +936,25 @@ impl Master {
         let Some(mut u) = self.upload.take() else {
             return;
         };
-        if u.erase_at < u.erase_end {
-            if self.storage.erase_sector(u.erase_at).is_err() {
-                println!("err flash");
-                return;
-            }
-            u.erase_at += SECTOR;
-            if u.erase_at == u.erase_end {
-                // The parser switches before `ready` goes out: the image may follow at once.
-                io::with_input(|i| i.expect_body(u.meta.len, CHUNK));
-                println!("ready {CHUNK}");
-                u.last_rx = Instant::now();
+        if !u.transfer.ready() {
+            match u.transfer.erase_step(&mut self.storage) {
+                Ok(true) => {
+                    // The parser switches before `ready` goes out.
+                    io::with_input(|i| i.expect_body(u.transfer.meta().len, CHUNK));
+                    println!("ready {CHUNK}");
+                    u.last_rx = Instant::now();
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    println!("err {e}");
+                    let _ = u.transfer.cancel(&mut self.storage);
+                    return;
+                }
             }
         } else if u.last_rx.elapsed() > UPLOAD_TIMEOUT {
-            // No header was written: the sectors stay free.
             println!("err timeout");
             io::with_input(|i| i.cancel_body());
+            let _ = u.transfer.cancel(&mut self.storage);
             return;
         }
         self.upload = Some(u);
@@ -690,81 +964,63 @@ impl Master {
         let Some(mut u) = self.upload.take() else {
             return;
         };
-        let project = u.meta.name == PROJECT_AREA;
-        if u.received == 0 && project {
-            // A zip of the project, or one sealed with its password (`protect::seal`).
-            if !(data.starts_with(b"PK") || data.starts_with(b"CRB1")) {
-                println!("err not a project");
-                io::with_input(|i| i.cancel_body());
-                return;
-            }
-        } else if u.received == 0 {
-            u.meta.mode = match data.get(..4) {
-                Some(b"\0asm") => ExecutionMode::Interpreter,
-                Some(b"\0aot") if !cfg!(chip = "esp32c6") => ExecutionMode::AotXip,
-                _ => {
-                    println!("err not a module");
-                    io::with_input(|i| i.cancel_body());
-                    return;
-                }
-            };
-        }
-        if self.storage.write(u.at, u.received, data).is_err() {
-            println!("err flash");
+        let aot = u.transfer.received() == 0 && supports_aot();
+        if let Err(e) = u.transfer.push(&mut self.storage, data, aot) {
+            println!("err {e}");
             io::with_input(|i| i.cancel_body());
+            let _ = u.transfer.cancel(&mut self.storage);
             return;
         }
-        u.crc = crc32_update(u.crc, data);
-        u.received += data.len();
         u.last_rx = Instant::now();
-        println!("ack {}", u.received);
-        if u.received < u.meta.len {
+        println!("ack {}", u.transfer.received());
+        if !u.transfer.complete() {
             self.upload = Some(u);
             return;
         }
-        if u.crc != u.meta.crc {
-            println!("err crc/len");
-            return;
-        }
-        let name = u.meta.name.clone();
-        if project {
-            // Data, not a module: never started. The new copy is published before the old one's
-            // sectors are freed, so a reader never holds freed flash.
-            let old = self.storage.project().map(|a| a.at);
-            if let Err(e) = self.storage.commit(u.at, u.meta) {
+        let name = u.transfer.meta().name.clone();
+        let project = name == PROJECT_AREA;
+        let old = if project {
+            self.storage.project().map(|(at, _)| at)
+        } else {
+            self.slot(&name).map(|i| self.slots[i].at)
+        };
+        let at = match u.transfer.finish(&mut self.storage) {
+            Ok(confirmed) => confirmed,
+            Err(e) => {
                 println!("err {e}");
                 return;
             }
-            // Never started, but must beat the old copy if power goes before it is removed.
-            self.storage.mark_ran(u.at);
+        };
+        if project {
+            // Data, not a module. Publish before freeing the old copy.
+            if !self.storage.mark_ran(at) {
+                self.storage.remove(at);
+                println!("err project commit");
+                return;
+            }
             self.publish_project();
-            if let Some(old) = old.filter(|&old| old != u.at) {
+            if let Some(old) = old.filter(|&old| old != at) {
                 self.storage.remove(old);
             }
             self.layout = self.layout.wrapping_add(1);
             println!("ok");
             return;
         }
-        let old_at = self.slot(&name).map(|i| self.slots[i].at);
-        if let Err(e) = self.storage.commit(u.at, u.meta) {
-            println!("err {e}");
-            return;
-        }
         self.layout = self.layout.wrapping_add(1);
         let begin = Instant::now();
-        let result = self.start(u.at, true);
+        let result = self.start(at, true);
         println!("swap_us={}", begin.elapsed().as_micros());
         match result {
             Ok(()) => {
                 // The old instance is gone, so its image may go too.
-                if let Some(old) = old_at.filter(|&old| old != u.at) {
+                if let Some(old) = old.filter(|&old| old != at) {
                     self.storage.remove(old);
                 }
                 println!("ok");
             }
             Err(e) => {
                 self.log(&name, &e);
-                self.storage.remove(u.at);
+                self.storage.remove(at);
                 let old_runs = self
                     .slot(&name)
                     .is_some_and(|i| self.slots[i].handle.is_some());
@@ -776,12 +1032,16 @@ impl Master {
 
     fn delete(&mut self, name: &str) {
         if name == PROJECT_AREA {
-            let Some(at) = self.storage.project().map(|a| a.at) else {
+            let Some(_) = self.storage.project() else {
                 println!("err");
                 return;
             };
             projcopy::publish(None);
-            self.storage.remove(at);
+            if !self.storage.remove_named(name) {
+                self.publish_project();
+                println!("err delete project");
+                return;
+            }
             self.layout = self.layout.wrapping_add(1);
             println!("ok");
             return;
@@ -796,27 +1056,177 @@ impl Master {
             pcf::release(handle.index());
             drop(self.kernel.unload(handle));
         }
-        self.storage.remove(slot.at);
+        if !self.storage.remove_named(name) {
+            // Keep a stopped slot for the surviving winner; a failed flash
+            // mutation is not a successful deletion.
+            if let Some((at, a)) = self.storage.winners().find(|(_, a)| a.meta.name == name) {
+                self.slots.push(Slot::new(a.meta.name.clone(), at, None, 0));
+            }
+            self.layout = self.layout.wrapping_add(1);
+            println!("err delete module");
+            return;
+        }
         self.layout = self.layout.wrapping_add(1);
         println!("ok");
     }
 
-    /// A module asked for a restart of the board (`crab.restart`): every module is unloaded, so its
-    /// outputs go to their safe state, then the chip restarts. The reason of the next start is
-    /// `software`, which does not count as a bad reset.
-    fn reboot(&mut self) -> ! {
-        self.log("restart", "перезапуск платы по запросу схемы");
-        for slot in &mut self.slots {
-            if let Some(handle) = slot.handle.take() {
-                drop(self.kernel.unload(handle));
+    /// A one-way barrier at the scan boundary. Do not grant a flash lease
+    /// based on this alone: a protected coordinator must also verify its
+    /// own journal/boot evidence and stop every other lease-region user.
+    /// If any stage fails, the runtime stays quiesced until reboot.
+    #[cfg_attr(feature = "transient4-control", optimize(size))]
+    fn quiesce(&mut self, timeout: Duration) -> Result<(), &'static str> {
+        if self.quiesced {
+            return Err("already quiesced");
+        }
+        self.quiesced = true;
+        watchdog::hold(watchdog::HOLD_MS);
+        let io_ok = io::freeze(timeout);
+        let upload_ok = self
+            .upload
+            .take()
+            .is_none_or(|u| u.transfer.cancel(&mut self.storage).is_ok());
+        // Snapshot before module owners are released or Wi-Fi/MQTT leases expire.
+        let config_ok = io_ok && recovery_config::save_snapshot().is_ok();
+
+        // Even on a failure we release every known local module, not merely
+        // the ones still represented in the editor slots.
+        projcopy::publish(None);
+        for s in &mut self.slots {
+            s.handle = None;
+        }
+        let mut unload_ok = true;
+        while let Some(&h) = self.kernel.handles().last() {
+            pcf::release(h.index());
+            match self.kernel.unload(h) {
+                Some(module) => drop(module),
+                None => {
+                    unload_ok = false;
+                    break;
+                }
             }
         }
-        // The saved values still queued (`retain`) are written first, but not for long.
-        let wait = Instant::now();
-        while !retain::is_flushed() && wait.elapsed() < Duration::from_millis(500) {
-            std::thread::sleep(Duration::from_millis(10));
+        self.layout = self.layout.wrapping_add(1);
+        // Let the last already-issued raw I2C write finish before requesting
+        // fresh PCF safe words (it might address the same chip).
+        watchdog::hold(watchdog::HOLD_MS);
+        let i2c_ok = i2c_send::drain(timeout);
+        let safe_since = pcf::request_safe_all();
+        let pcf_ok = pcf::await_safe_all(safe_since, timeout);
+        watchdog::hold(watchdog::HOLD_MS);
+        let retained_ok = retain::drain(timeout);
+        let map_ok = self.storage.no_views();
+        // This is an actual barrier check, not a wire or unsigned journal flag.
+        for (ok, what) in [
+            (io_ok, "command drain"),
+            (upload_ok, "upload cancel"),
+            (config_ok, "recovery config"),
+            (
+                unload_ok && self.kernel.handles().is_empty(),
+                "module unload",
+            ),
+            (i2c_ok, "I2C drain"),
+            (pcf_ok, "PCF safe write"),
+            (retained_ok, "retained values"),
+            (map_ok, "flash views"),
+        ] {
+            if !ok {
+                return Err(what);
+            }
         }
-        // Let the line reach the host.
+        Ok(())
+    }
+
+    /// The existing reboot remains best-effort. A future authenticated
+    /// update coordinator must require quiesce(2s) == Ok and may not ignore
+    /// failures or resume normal execution.
+    /// Separate authenticated OTA entry: hold the existing network while
+    /// all module/admission paths and background physical I/O quiesce.
+    /// No normal reboot or ordinary scan acquires this lease.
+    #[cfg(feature = "transient4-storage")]
+    #[cfg_attr(feature = "transient4-control", optimize(size))]
+    fn quiesce_for_ota(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<crab_master_rs::maintenance::ManagementGuard<'static>, &'static str> {
+        if self.quiesced {
+            return Err("already quiesced");
+        }
+        let link = net::hold_management().ok_or("no live management link")?;
+        web::begin_freeze();
+        modbus::begin_freeze();
+        let result = self.quiesce(timeout);
+        watchdog::hold(watchdog::HOLD_MS);
+        let web_ok = web::finish_freeze(timeout);
+        let modbus_ok = modbus::finish_freeze(timeout);
+        result?;
+        if !web_ok {
+            return Err("web persistent state drain");
+        }
+        if !modbus_ok {
+            return Err("Modbus physical port drain");
+        }
+        if !link.active(devices::uptime_ms() as u32) || !net::link_ready() {
+            return Err("management link expired");
+        }
+        Ok(link)
+    }
+
+    #[cfg(feature = "transient4-control")]
+    #[cfg_attr(feature = "transient4-control", optimize(size))]
+    fn admit_live_ota(&mut self) {
+        let Some(runtime) = self.ota.as_ref() else {
+            return;
+        };
+        let anchor = runtime.anchor;
+        let boot = runtime.boot_id;
+        let Some(request) = runtime.receiver.take() else {
+            return;
+        };
+        if request.expired() {
+            let _ = request
+                .response
+                .try_post(Err("stale or cancelled update admission"));
+            return;
+        }
+        let result = (|| {
+            if self.quiesced {
+                return Err("update already quiesced");
+            }
+            let (plan, transaction) = request
+                .permit
+                .consume(anchor, boot)
+                .map_err(|_| "stale authenticated update offer")?;
+            // Live network hold, all hardware/command/admission drains and
+            // exclusive storage revoke on the actual scan thread. No
+            // destructive operation has been authorized by this handoff.
+            let management = self.quiesce_for_ota(Duration::from_secs(2))?;
+            if !self.revoke_storage() {
+                return Err("leased storage still mapped");
+            }
+            Ok(ota_admission::QuiescedUpdate {
+                plan,
+                transaction,
+                old_anchor: anchor,
+                boot_id: boot,
+                management,
+            })
+        })();
+        // Never block the scan thread on a worker; on failure after quiesce
+        // remain stopped until authenticated recovery or explicit reset.
+        let _ = request.response.try_post(result);
+    }
+
+    #[cfg(feature = "transient4-storage")]
+    fn revoke_storage(&mut self) -> bool {
+        self.quiesced && self.storage.revoke()
+    }
+
+    fn reboot(&mut self) -> ! {
+        if let Err(why) = self.quiesce(Duration::from_millis(500)) {
+            self.log("restart", &format!("quiescence incomplete: {why}"));
+        }
+        self.log("restart", "board restart requested");
         std::thread::sleep(Duration::from_millis(50));
         reboot::now()
     }
@@ -873,7 +1283,8 @@ impl Master {
         let handle = slot.handle.ok_or("module is not running")?;
         let module = self.kernel.get_mut(handle).ok_or("module is not running")?;
         let ty = module.tune_type(args.slot)?;
-        let words = &mut module.host_mut().params;
+        let host = module.host_mut();
+        let words = &mut host.params;
         let presence = MAX_SLOTS + 2 * args.slot;
         let value = presence + 1;
         match args.action {
@@ -888,6 +1299,8 @@ impl Master {
             TuneAction::Reset => {
                 if let Some(pair) = words.get_mut(presence..=value) {
                     pair.fill(Word::default());
+                    let active = words[MAX_SLOTS..].iter().step_by(2).any(|w| w.0 != 0);
+                    host.tune_changed(active);
                 }
                 Ok((false, 0))
             }
@@ -903,6 +1316,7 @@ impl Master {
                 }
                 words[value] = Word(word);
                 words[presence] = Word(1);
+                host.tune_changed(true);
                 Ok((true, word))
             }
         }
@@ -1056,6 +1470,9 @@ impl Master {
     }
 
     fn command(&mut self, line: &str) {
+        if self.quiesced {
+            return;
+        }
         match parse_command(line) {
             Ok(Command::Put {
                 name,
@@ -1103,6 +1520,12 @@ impl Master {
                 bits,
             }) => snapshot::scope_mask(&name, numbers, bits),
             Ok(Command::ScopeRead) => snapshot::answer_scope_read(),
+            Ok(Command::WatchSelect {
+                name,
+                crc,
+                numbers,
+                texts,
+            }) => snapshot::watch_select(&name, crc, numbers, texts),
             Ok(Command::Force { name, index, word }) => self.force(&name, index, word),
             Ok(Command::Unforce { name, index }) => self.unforce(&name, index),
             Ok(Command::Reset { name }) => self.reset(&name),
@@ -1210,8 +1633,11 @@ impl Master {
             self.overruns_noted = over;
             return;
         }
+        if over == self.overruns_noted {
+            return;
+        }
         let now = devices::uptime_ms();
-        if over == self.overruns_noted || now < self.overruns_noted_at + OVERRUN_NOTE_MS {
+        if now < self.overruns_noted_at + OVERRUN_NOTE_MS {
             return;
         }
         let text = format!(
@@ -1228,6 +1654,9 @@ impl Master {
     /// Everything between two steps: the commands handed over by `crab-io`, the upload, notes of
     /// the network.
     fn between_steps(&mut self) {
+        if self.quiesced {
+            return;
+        }
         let events = io::take_for_scan();
         if !events.is_empty() || self.upload.is_some() {
             // Commands and image chunks may write flash: longer than a step may take.
@@ -1240,6 +1669,11 @@ impl Master {
             }
         }
         self.upload_step();
+        #[cfg(feature = "transient4-storage")]
+        if self.upload.is_none() && self.storage.needs_reclaim() {
+            watchdog::hold(watchdog::HOLD_MS);
+            let _ = self.storage.reclaim_one();
+        }
         for text in net::take_notes() {
             self.log("net", &text);
         }
@@ -1285,20 +1719,55 @@ impl Master {
             };
             if let Some(m) = module {
                 st.mem = m.memory_len();
+                // A just-changed subscription has no valid sample yet. Publish
+                // only after the next scan runs with the new mask.
+                let changed = m.supports_watch_mask()
+                    && m.host_mut()
+                        .select_watch(view.selection.0, view.selection.1);
+                let sampled =
+                    !changed && m.flags & 4 != 0 && st.steps != view.stats.steps && st.run;
+                let was_ready = view.watch.ready;
+                let active = !m.watch_step || view.watch.advance(capture_ms, sampled);
+                if !m.watch_step {
+                    view.watch.ready = true;
+                }
                 let host = m.host_mut();
-                host.event_mask = view.event_mask(capture_ms);
-                view.rises.clone_from(&host.rises);
-                view.sample_ms = capture_ms;
-                if view.capturing(capture_ms) {
-                    view.capture_changes(index, capture_ms, &host.outputs, capture);
+                host.observe(active);
+                if active {
+                    host.event_mask = view.event_mask(capture_ms);
                 }
-                view.outputs.clear();
-                view.outputs.extend(host.outputs.iter().map(|w| w.0));
-                if view.debug_text != host.debug_text {
-                    view.debug_text.clone_from(&host.debug_text);
+                if view.watch.ready {
+                    view.sample_ms = capture_ms;
+                    if view.capturing(capture_ms) {
+                        view.capture_changes(index, capture_ms, &host.outputs, capture);
+                    }
+                    if view.selection.0 == u128::MAX {
+                        view.rises.clone_from(&host.rises);
+                        view.outputs.clear();
+                        view.outputs.extend(host.outputs.iter().map(|w| w.0));
+                    } else {
+                        // Sparse sessions publish only the selected cells. The
+                        // wire format carries holes for all remaining slots.
+                        view.rises.resize(host.rises.len(), 0);
+                        view.outputs.resize(host.outputs.len(), 0);
+                        let mut bits = view.selection.0;
+                        while bits != 0 {
+                            let slot = bits.trailing_zeros() as usize;
+                            bits &= bits - 1;
+                            if let Some(word) = host.outputs.get(slot) {
+                                view.outputs[slot] = word.0;
+                                view.rises[slot] = host.rises[slot];
+                            }
+                        }
+                    }
+                    if view.debug_text != host.debug_text {
+                        view.debug_text.clone_from(&host.debug_text);
+                    }
+                    let lost = host.move_events(&mut view.events, snapshot::EVENTS);
+                    view.lost = view.lost.saturating_add(lost);
+                } else if was_ready {
+                    view.sleep(index, capture);
                 }
-                let lost = host.move_events(&mut view.events, snapshot::EVENTS);
-                view.lost = view.lost.saturating_add(lost);
             }
             st.qlost = s.handle.map_or(0, |h| self.kernel.bus().lost(h));
             view.stats = st;
@@ -1321,16 +1790,21 @@ impl Master {
                     (a.meta.len, a.meta.crc, a.meta.mode.as_str())
                 });
                 let mode = module.map_or(stored, |m| m.mode().as_str());
-                snapshot::ModuleView::new(s.name.clone(), module.is_some(), len, crc, mode)
+                let mut view =
+                    snapshot::ModuleView::new(s.name.clone(), module.is_some(), len, crc, mode);
+                view.mask_supported = module.is_some_and(|m| m.supports_watch_mask());
+                if let Some(old) = snap.modules.iter().find(|v| v.name == s.name) {
+                    view.inherit(old);
+                }
+                view
             })
             .collect();
         snap.areas = self
             .storage
             .areas()
-            .iter()
-            .map(|a| snapshot::AreaView {
+            .map(|(at, a)| snapshot::AreaView {
                 name: a.meta.name.clone(),
-                at: a.at,
+                at: self.storage.diagnostic_offset(at),
                 len: a.meta.len,
                 gen: a.gen,
                 mode: a.meta.mode.as_str(),
@@ -1347,6 +1821,8 @@ impl Master {
         snap.layout = self.layout;
     }
 
+    #[inline(never)]
+    #[cfg_attr(feature = "transient4-control", optimize(speed))]
     fn run(&mut self) -> ! {
         let (mut ticker, error) = tick::Ticker::new(self.cycle.period_ms());
         if let Some(e) = error {
@@ -1359,11 +1835,17 @@ impl Master {
         loop {
             ticker.wait();
             watchdog::feed();
-            let dt = self.cycle.begin(tick::now_us());
+            let start = tick::now_us();
+            let dt = self.cycle.begin(start);
             self.scan(dt);
-            let overran = self.cycle.end(tick::now_us());
+            let end = tick::now_us();
+            let overran = self.cycle.end(end);
+            #[cfg(feature = "scan-profile")]
+            let publishing = tick::now_us();
             self.publish();
-            if reboot::due() {
+            #[cfg(feature = "scan-profile")]
+            let publish_us = tick::now_us().saturating_sub(publishing) as u32;
+            if !self.quiesced && reboot::due() {
                 self.reboot();
             }
             if overran {
@@ -1372,9 +1854,33 @@ impl Master {
                 ticker.skip();
             }
             let busy = tick::now_us();
+            #[cfg(feature = "transient4-control")]
+            self.admit_live_ota();
             self.between_steps();
-            self.cycle
-                .between(tick::now_us().saturating_sub(busy).min(u32::MAX as u64) as u32);
+            let between_us = tick::now_us().saturating_sub(busy).min(u32::MAX as u64) as u32;
+            self.cycle.between(between_us);
+            #[cfg(feature = "scan-profile")]
+            if let Some(mut window) = io::PROFILE.try_lock() {
+                let mut data = [
+                    0,
+                    0,
+                    0,
+                    end.saturating_sub(start) as u32,
+                    publish_us,
+                    between_us,
+                ];
+                let mut step = None;
+                if let [s] = self.slots.as_slice() {
+                    if !s.paused && !s.restart.waiting() {
+                        if let Some(m) = s.handle.and_then(|h| self.kernel.get(h)) {
+                            step = Some(s.steps);
+                            data[0] = s.last_us;
+                            (data[1], data[2]) = m.step_profile();
+                        }
+                    }
+                }
+                window.record(start, self.layout, step, data);
+            }
             let want = self.wanted_period();
             if want != self.cycle.period_ms() {
                 self.cycle.set_period(want);
@@ -1419,6 +1925,146 @@ where
 }
 
 pub fn main() {
+    #[cfg(feature = "transient4-control")]
+    {
+        sys::link_patches();
+        if ota_boot::selected() {
+            ota_boot::run();
+            return;
+        }
+    }
+    run_runtime(Box::new(Master::new), true);
+}
+
+/// Retain the standard runtime code in isolated hardware test images
+/// without linking a second, unused provisioned boot implementation.
+#[cfg(feature = "transient4-runtime-test")]
+pub(crate) fn run_legacy_runtime() {
+    run_runtime(Box::new(Master::new), true);
+}
+
+/// The authenticated transient provider (after verifying the physical
+/// table, signed completion and boot floor) supplies its lease on the
+/// actual scan thread. This is the same normal runtime, network services,
+/// scheduler and module startup as legacy, not the finite hardware probe.
+/// No fallback to legacy mounting is allowed if authorization fails.
+///
+/// # Safety
+/// Provider must establish the same exclusive live authority as
+/// `BoardStorage::open_leased`, retain it until revoke, and never call this
+/// entry from an incomplete transaction or a probe-only image.
+#[cfg(feature = "transient4-storage")]
+#[allow(dead_code)] // called only by a real provisioned provider
+pub(crate) unsafe fn run_verified_runtime(
+    authorize: impl FnOnce() -> Result<
+            (
+                crab_master_rs::storage::extents::Stamp,
+                Box<dyn crab_master_rs::storage::extents::Authority>,
+            ),
+            String,
+        > + Send
+        + 'static,
+) {
+    run_runtime(
+        Box::new(move || {
+            let (stamp, authority) = authorize()?;
+            let storage = unsafe { BoardStorage::open_leased(stamp, authority)? };
+            Master::new_with_storage(Wamr::new()?, storage)
+        }),
+        true,
+    );
+}
+
+/// Production-capable entry for an explicitly configured authenticated
+/// management worker. Authorization and actual storage lease remain on
+/// the scan thread; the worker's bounded channel only accepts verified
+/// one-shot offers. This entry is never selected by default legacy main.
+/// # Safety
+/// Same physical/receipt/lock invariants as run_verified_runtime. The
+/// provider must return the actual durable anchor for the verified stamp.
+#[cfg(feature = "transient4-control")]
+#[allow(dead_code)]
+pub(crate) unsafe fn run_controlled_runtime(
+    authorize: impl FnOnce() -> Result<
+            (
+                crab_master_rs::storage::extents::Stamp,
+                crab_update::recovery_journal::Anchor,
+                Box<dyn crab_master_rs::storage::extents::Authority>,
+                Box<dyn FnOnce() + Send>,
+            ),
+            String,
+        > + Send
+        + 'static,
+    receiver: ota_admission::ReceiverGate,
+    network_services: bool,
+) {
+    run_runtime(
+        Box::new(move || {
+            let (stamp, anchor, authority, worker) = authorize()?;
+            if !matches!(anchor,crab_update::recovery_journal::Anchor::Committed{generation,revision,..} if generation==stamp.generation&&revision==stamp.revision)
+            {
+                return Err("verified lease/anchor mismatch".into());
+            }
+            let storage = unsafe { BoardStorage::open_leased(stamp, authority)? };
+            let mut master = Master::new_with_storage(Wamr::new()?, storage)?;
+            master.ota = Some(ota_admission::Runtime {
+                anchor,
+                boot_id: stamp.boot_id,
+                receiver,
+            });
+            use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
+            let saved = ThreadSpawnConfiguration::get();
+            ThreadSpawnConfiguration {
+                name: Some(b"crab-ota\0"),
+                priority: 4,
+                ..Default::default()
+            }
+            .set()
+            .map_err(|e| format!("OTA task: {e}"))?;
+            let spawned = std::thread::Builder::new()
+                .stack_size(48 * 1024)
+                .spawn(worker);
+            let _ = saved.unwrap_or_default().set();
+            if spawned.is_err() {
+                println!("err ota worker start");
+            }
+            Ok(master)
+        }),
+        network_services,
+    );
+}
+
+/// Explicit hardware test: standard scan, module startup and USB I/O,
+/// without network command/discovery startup (which reads the user's NVS).
+/// Synthetic modules have no network/physical permissions. Never enabled
+/// by the production provider.
+#[cfg(feature = "transient4-runtime-test")]
+#[allow(dead_code)]
+pub(crate) unsafe fn run_verified_usb_test(
+    authorize: impl FnOnce() -> Result<
+            (
+                crab_master_rs::storage::extents::Stamp,
+                Box<dyn crab_master_rs::storage::extents::Authority>,
+            ),
+            String,
+        > + Send
+        + 'static,
+) {
+    run_runtime(
+        Box::new(move || {
+            let (stamp, authority) = authorize()?;
+            let storage = unsafe { BoardStorage::open_leased(stamp, authority)? };
+            Master::new_with_storage(Wamr::new()?, storage)
+        }),
+        false,
+    );
+}
+
+#[cfg_attr(feature = "transient4-control", optimize(size))]
+fn run_runtime(
+    start: Box<dyn FnOnce() -> Result<Master, String> + Send + 'static>,
+    network_services: bool,
+) {
     sys::link_patches();
     // On the dual-core ESP32 the sheets run on the APP core, away from Wi-Fi, lwIP and the
     // Ethernet driver on core 0 (a bench showed a 3.6× longer step with Wi-Fi and MQTT on).
@@ -1438,10 +2084,10 @@ pub fn main() {
     }
     let runtime = std::thread::Builder::new()
         .stack_size(RUNTIME_STACK)
-        .spawn(|| {
+        .spawn(move || {
             let started = usb::init().and_then(|()| {
                 coredump::init();
-                Master::new()
+                start()
             });
             match started {
                 Ok(mut master) => {
@@ -1449,11 +2095,13 @@ pub fn main() {
                     if !io::start() {
                         println!("err io thread");
                     }
-                    if !netcmd::start() {
-                        println!("err netcmd thread");
-                    }
-                    if !netfind::start() {
-                        println!("err netfind thread");
+                    if network_services {
+                        if !netcmd::start() {
+                            println!("err netcmd thread");
+                        }
+                        if !netfind::start() {
+                            println!("err netfind thread");
+                        }
                     }
                     master.run()
                 }

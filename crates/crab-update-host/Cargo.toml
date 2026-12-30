@@ -1,0 +1,16 @@
+[package]
+name = "crab-update-host"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+crab-update = { path = "../crab-update" }
+serde_json.workspace = true
+serde.workspace = true
+sha2 = "0.10"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+getrandom = "0.2"
+rumqttc = { version = "0.24", default-features = false, features = ["use-rustls"] }
+rcgen = { version = "0.13.2", default-features = false, features = ["ring", "pem"] }
+semver = "1"

@@ -29,7 +29,47 @@ fn update_capture(run: &super::Running) {
             }
         }
     }
-    *run.capture.lock().unwrap_or_else(|e| e.into_inner()) = (precise, rate);
+    let observation = run.observation.lock().unwrap_or_else(|e| e.into_inner());
+    let selected = observation.as_ref().map(|keys| {
+        let mut o = super::Observation {
+            numbers: Vec::new(),
+            texts: Vec::new(),
+        };
+        for port in run.outputs.iter().filter(|p| keys.contains(&p.key)) {
+            if let Some(text) = port.text {
+                o.texts.push(text);
+            } else {
+                o.numbers.push(port.index);
+                if let Some(var) = port.var {
+                    o.numbers.push(var);
+                }
+                if port.ty == SignalType::Bool && !rate.contains(&port.index) {
+                    rate.push(port.index);
+                }
+            }
+        }
+        o.numbers.sort_unstable();
+        o.numbers.dedup();
+        o.texts.sort_unstable();
+        o.texts.dedup();
+        o
+    });
+    let mut plan = run.capture.lock().unwrap_or_else(|e| e.into_inner());
+    plan.precise = precise;
+    plan.rate = rate;
+    plan.observation = selected;
+}
+
+#[tauri::command]
+pub fn debug_observation(app: AppHandle, ports: Option<Vec<String>>) -> Result<(), String> {
+    with_running(&app, |run| {
+        if ports.is_some() && !run.session.read_live(|live| live.watch_mask) {
+            return Err("Для точечной отладки обновите ядро и залейте схему с отладкой".into());
+        }
+        *run.observation.lock().unwrap_or_else(|e| e.into_inner()) = ports;
+        update_capture(run);
+        Ok(())
+    })
 }
 
 #[tauri::command]

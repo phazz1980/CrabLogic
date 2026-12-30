@@ -121,6 +121,7 @@ pub const IMPORTS: &[Import] = &[
     imp("bus", &[I32, I32, I32, I32, I32], &[I32], Allow),
     imp("dac_write", &[I32, I32], &[], Allow),
     imp("restart", &[I32, I32, I32], &[I32], Allow),
+    imp("tune_mask32", &[I32], &[I32], Always),
 ];
 
 /// Import ids by name, for hosts that dispatch with `match`.
@@ -159,6 +160,7 @@ pub mod id {
     pub const BUS: usize = 31;
     pub const DAC_WRITE: usize = 32;
     pub const RESTART: usize = 33;
+    pub const TUNE_MASK: usize = 34;
 }
 
 /// Operations of `crab.restart(op, a, b) -> i32` (`specs/restart`): the module asks the master to
@@ -353,11 +355,12 @@ mod tests {
             (id::BUS, "bus"),
             (id::DAC_WRITE, "dac_write"),
             (id::RESTART, "restart"),
+            (id::TUNE_MASK, "tune_mask32"),
         ];
         for (i, name) in named {
             assert_eq!(IMPORTS[i].name, name);
         }
-        assert_eq!(IMPORTS.len(), id::RESTART + 1);
+        assert_eq!(IMPORTS.len(), id::TUNE_MASK + 1);
     }
 
     #[test]

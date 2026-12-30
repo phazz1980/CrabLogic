@@ -226,12 +226,85 @@ pub fn single_usb_port() -> Result<String, FlashError> {
     }
 }
 
+/// Exclusive C6 plaintext USB ROM session for an explicitly authorized OTA
+/// layout migration. Never identifies or writes a board through network data.
+#[cfg(windows)]
+pub struct C6EnrollmentUsb {
+    flasher: Flasher,
+    pub mac: [u8; 6],
+}
+#[cfg(windows)]
+impl C6EnrollmentUsb {
+    pub fn connect(port: &str) -> Result<Self, FlashError> {
+        use espflash::flasher::FlashSize;
+        let error = |e: espflash::Error| FlashError::Flash(e.to_string());
+        let usb = serialport::available_ports().ok().and_then(|ports| ports.into_iter().find(|p| p.port_name == port))
+            .and_then(|p| match p.port_type { SerialPortType::UsbPort(i) => Some(i), _ => None })
+            .ok_or_else(|| FlashError::Flash("Для подготовки OTA выберите физический USB-порт.".into()))?;
+        let serial = serialport::new(port,115_200).flow_control(FlowControl::None).open_native()
+            .map_err(|e| FlashError::Port {port:port.into(),message:e.to_string()})?;
+        let connection = Connection::new(serial,usb,ResetAfterOperation::NoResetNoStub,
+            ResetBeforeOperation::DefaultReset,115_200);
+        let mut flasher=Flasher::connect(connection,true,true,false,Some(Chip::Esp32c6),Some(460_800)).map_err(error)?;
+        let info=flasher.device_info().map_err(error)?;
+        let security=flasher.security_info().map_err(error)?;
+        if info.chip!=Chip::Esp32c6 || info.flash_size!=FlashSize::_4Mb
+            || flasher.secure_download_mode() || security.flags & 7 != 0
+            || security.flash_crypt_cnt.count_ones()%2 != 0 {
+            let _=flasher.connection().reset();
+            return Err(FlashError::Flash("Подготовка OTA поддерживает только C6 4 МБ без шифрования flash/secure boot.".into()));
+        }
+        let text=info.mac_address.ok_or_else(||FlashError::Flash("Нет аппаратного MAC.".into()))?;
+        let mac=text.split(':').map(|x|u8::from_str_radix(x,16)).collect::<Result<Vec<_>,_>>()
+            .ok().and_then(|v|v.try_into().ok()).ok_or_else(||FlashError::Flash("Некорректный MAC.".into()))?;
+        Ok(Self{flasher,mac})
+    }
+    /// espflash validates the device-supplied MD5 over the complete raw read.
+    /// Create a new exclusive file; fsync before any physical write.
+    pub fn read_full(&mut self, path:&Path)->Result<Vec<u8>,FlashError> {
+        let map=|e:std::io::Error| FlashError::Read{path:path.to_owned(),message:e.to_string()};
+        std::fs::OpenOptions::new().create_new(true).write(true).open(path).map_err(map)?;
+        self.flasher.read_flash(0,0x400000,4096,16,path.to_owned()).map_err(|e|FlashError::Flash(e.to_string()))?;
+        let f=std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(map)?;
+        f.sync_all().map_err(map)?;
+        let bytes=std::fs::read(path).map_err(map)?;
+        if bytes.len()!=0x400000{return Err(FlashError::Flash("Неполный бэкап flash.".into()))}
+        Ok(bytes)
+    }
+    /// Only known aligned ranges; the caller will verify the whole flash before reset.
+    pub fn write_range(&mut self, offset:u32, bytes:&[u8], on_line:&mut dyn FnMut(&str), on_percent:&mut dyn FnMut(u8))->Result<(),FlashError>{
+        if bytes.is_empty() || offset%4096!=0 || bytes.len()%4096!=0
+            || offset as usize+bytes.len()>0x400000 {
+            return Err(FlashError::Flash("Некорректный диапазон USB OTA.".into()));
+        }
+        let mut progress=Progress{on_line,addr:offset,total:1,shown:0,weights:vec![bytes.len()],
+            index:0,completed:0,total_bytes:bytes.len(),on_percent};
+        self.flasher.write_bin_to_flash(offset,bytes,&mut progress).map_err(|e|FlashError::Flash(e.to_string()))
+    }
+    pub fn reset(&mut self)->Result<(),FlashError>{
+        self.flasher.connection().reset().map_err(|e|FlashError::Flash(e.to_string()))
+    }
+}
+
 /// Progress of the writing, reported in whole tens of percent.
 struct Progress<'a> {
     on_line: &'a mut dyn FnMut(&str),
     addr: u32,
     total: usize,
     shown: usize,
+    weights: Vec<usize>,
+    index: usize,
+    completed: usize,
+    total_bytes: usize,
+    on_percent: &'a mut dyn FnMut(u8),
+}
+
+impl Progress<'_> {
+    fn report(&mut self, current: usize) {
+        let weight = self.weights.get(self.index).copied().unwrap_or(0);
+        let bytes = self.completed + weight * current.min(self.total) / self.total.max(1);
+        (self.on_percent)((bytes * 100 / self.total_bytes.max(1)).min(99) as u8);
+    }
 }
 
 impl ProgressCallbacks for Progress<'_> {
@@ -241,6 +314,7 @@ impl ProgressCallbacks for Progress<'_> {
         self.shown = 0;
     }
     fn update(&mut self, current: usize) {
+        self.report(current);
         let tenth = current * 10 / self.total;
         if tenth > self.shown {
             self.shown = tenth;
@@ -249,6 +323,9 @@ impl ProgressCallbacks for Progress<'_> {
     }
     fn verifying(&mut self) {}
     fn finish(&mut self, skipped: bool) {
+        self.completed += self.weights.get(self.index).copied().unwrap_or(0);
+        self.index += 1;
+        self.report(0);
         if skipped {
             (self.on_line)(&format!("0x{:06x}: без изменений, пропущено", self.addr));
         }
@@ -261,6 +338,16 @@ pub fn flash_master(
     image: &MasterImage,
     port: &str,
     on_line: &mut dyn FnMut(&str),
+) -> Result<(), FlashError> {
+    flash_master_with_progress(image, port, on_line, &mut |_| {})
+}
+
+/// Reports aggregate, byte-weighted completion across all image segments.
+pub fn flash_master_with_progress(
+    image: &MasterImage,
+    port: &str,
+    on_line: &mut dyn FnMut(&str),
+    on_percent: &mut dyn FnMut(u8),
 ) -> Result<(), FlashError> {
     let read = |path: &Path| {
         std::fs::read(path).map_err(|e| FlashError::Read {
@@ -304,12 +391,22 @@ pub fn flash_master(
         connection,
         true,
         true,
-        true,
+        false, // explicit flash must rewrite even if identical
         Some(image.chip.espflash()),
         Some(460_800),
     )
     .map_err(flash_err)?;
     let chip = flasher.chip();
+    // Protect the enrolled transient layout even if the application has
+    // crashed and cannot report its capability. This is a physical table
+    // recognition check, not an update authorization.
+    if chip == Chip::Esp32c6 {
+        let table = flasher.checksum_md5(0x8000, 3072).map_err(flash_err)?;
+        if table == 0x721daf4ae81917f3b7557e77b9445dffu128 {
+            let _ = flasher.connection().reset();
+            return Err(FlashError::Flash("Обнаружена OTA-разметка C6. Обычная прошивка запрещена: используйте защищённое обновление.".into()));
+        }
+    }
     let xtal = chip
         .xtal_frequency(flasher.connection())
         .map_err(flash_err)?;
@@ -339,7 +436,19 @@ pub fn flash_master(
             image.info.version.as_str()
         }
     ));
+    let weights: Vec<_> = format
+        .clone()
+        .flash_segments()
+        .map(|s| s.data.len())
+        .collect();
+    let total_bytes = weights.iter().sum();
+    on_percent(0);
     let mut progress = Progress {
+        weights,
+        total_bytes,
+        index: 0,
+        completed: 0,
+        on_percent,
         on_line,
         addr: 0,
         total: 1,
@@ -352,12 +461,43 @@ pub fn flash_master(
         .connection()
         .reset_after(true, chip)
         .map_err(flash_err)?;
+    (progress.on_percent)(100);
     (progress.on_line)("Мастер записан, плата перезапущена");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aggregate_progress_is_monotonic_with_skipped_segments() {
+        let mut events = Vec::new();
+        {
+            let mut on_line = |_: &str| {};
+            let mut on_percent = |n| events.push(n);
+            let mut p = Progress {
+                on_line: &mut on_line,
+                addr: 0,
+                total: 1,
+                shown: 0,
+                weights: vec![10, 20, 70],
+                index: 0,
+                completed: 0,
+                total_bytes: 100,
+                on_percent: &mut on_percent,
+            };
+            p.finish(true); // espflash can skip a segment without init
+            p.init(0x8000, 2);
+            p.update(1);
+            p.update(2);
+            p.finish(false);
+            p.init(0x10000, 7);
+            p.update(3);
+            p.update(7);
+            p.finish(false);
+        }
+        assert_eq!(events, [10, 20, 30, 30, 60, 99, 99]);
+    }
+
     use super::*;
 
     #[test]

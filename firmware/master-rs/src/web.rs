@@ -6,6 +6,7 @@
 //! what must survive a reset (layout, saved network form) in flash.
 
 use alloc::borrow::ToOwned;
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
@@ -323,11 +324,134 @@ struct EventSlot {
 #[derive(Default)]
 pub struct EventCache(Vec<u64>, Option<u64>);
 
+// Independent bounded streams. A client reads by cursor, never drains the shared ring.
+// Only explicitly subscribed chart/logger rows are recorded; leases expire after 3 seconds.
+const TREND_CAP: usize = 512;
+const LOG_CAP: usize = 64;
+const STREAM_LEASE_MS: u32 = 3000;
+
+struct StreamRing<T> {
+    data: VecDeque<T>,
+    next: u64,
+    cap: usize,
+}
+impl<T> StreamRing<T> {
+    fn new(cap: usize) -> Self {
+        Self {
+            data: VecDeque::new(),
+            next: 1,
+            cap,
+        }
+    }
+    fn push(&mut self, item: T) {
+        if self.data.len() == self.cap {
+            self.data.pop_front();
+        }
+        self.data.push_back(item);
+        self.next += 1;
+    }
+    fn reserve(&mut self) -> bool {
+        self.data.capacity() >= self.cap
+            || self
+                .data
+                .try_reserve_exact(self.cap - self.data.len())
+                .is_ok()
+    }
+    fn batch(&self, cursor: u64, limit: usize) -> (u64, u64, bool, usize, usize) {
+        let first = self.next - self.data.len() as u64;
+        let reset = cursor > self.next;
+        let start = if cursor == 0 || reset {
+            first
+        } else {
+            cursor.max(first)
+        };
+        let lost = if cursor == 0 || reset {
+            0
+        } else {
+            first.saturating_sub(cursor)
+        };
+        let offset = (start - first) as usize;
+        let count = limit.min(self.data.len() - offset);
+        (start + count as u64, lost, reset, offset, count)
+    }
+}
+struct TrendPoint {
+    row: u8,
+    ms: u32,
+    value: f32,
+}
+struct LogPoint {
+    row: u8,
+    ms: u32,
+    len: u8,
+    text: [u8; MAX_TEXT],
+}
+struct WebStream {
+    trends: StreamRing<TrendPoint>,
+    logs: StreamRing<LogPoint>,
+    trend_lease: [Option<u32>; MAX_WIDGETS],
+    log_lease: [Option<u32>; MAX_WIDGETS],
+    last_trend: [Option<(u32, u32)>; MAX_WIDGETS],
+    now: u32,
+}
+impl WebStream {
+    fn new() -> Self {
+        Self {
+            trends: StreamRing::new(TREND_CAP),
+            logs: StreamRing::new(LOG_CAP),
+            trend_lease: [None; MAX_WIDGETS],
+            log_lease: [None; MAX_WIDGETS],
+            last_trend: [None; MAX_WIDGETS],
+            now: 0,
+        }
+    }
+    fn active(lease: Option<u32>, now: u32) -> bool {
+        lease.is_some_and(|at| now.wrapping_sub(at) <= STREAM_LEASE_MS)
+    }
+    fn clear(&mut self) {
+        self.trends.data.clear();
+        self.logs.data.clear();
+        self.trend_lease.fill(None);
+        self.log_lease.fill(None);
+        self.last_trend.fill(None);
+    }
+    fn number(&mut self, row: usize, value: f32) {
+        if !Self::active(self.trend_lease[row], self.now) {
+            return;
+        }
+        if self.last_trend[row]
+            .is_some_and(|(ms, bits)| bits == value.to_bits() && self.now.wrapping_sub(ms) < 200)
+        {
+            return;
+        }
+        self.last_trend[row] = Some((self.now, value.to_bits()));
+        self.trends.push(TrendPoint {
+            row: row as u8,
+            ms: self.now,
+            value,
+        });
+    }
+    fn message(&mut self, row: usize, text: &[u8]) {
+        if !Self::active(self.log_lease[row], self.now) || text.is_empty() {
+            return;
+        }
+        let mut bytes = [0; MAX_TEXT];
+        bytes[..text.len()].copy_from_slice(text);
+        self.logs.push(LogPoint {
+            row: row as u8,
+            ms: self.now,
+            len: text.len() as u8,
+            text: bytes,
+        });
+    }
+}
+
 /// The whole state of the page.
 pub struct WebState {
     page: &'static [u8],
     page_gzip: bool,
     widgets: Vec<Widget>,
+    web_stream: WebStream,
     events: Vec<EventSlot>,
     layout: Arc<Vec<u8>>,
     layout_hash: u32,
@@ -373,6 +497,7 @@ impl WebState {
             page,
             page_gzip,
             widgets: Vec::new(),
+            web_stream: WebStream::new(),
             events: Vec::new(),
             layout: Arc::default(),
             layout_hash: 0,
@@ -473,6 +598,12 @@ impl WebState {
         })
     }
 
+    /// Requeue the latest settings after a failed flash commit. Do not
+    /// overwrite a newer form that arrived while an earlier write ran.
+    pub fn retry_net_save(&mut self) {
+        self.net_dirty = true;
+    }
+
     /// Values of the network form: ssid, password, dhcp, ip, gateway, subnet, ap ssid, ap
     /// password, mode, ap delay.
     pub fn net_fields(&self) -> &[String; NET_FIELDS] {
@@ -518,8 +649,9 @@ impl WebState {
         c: i32,
         d: i32,
         mem: &mut Mem,
-        _now_ms: u32,
+        now_ms: u32,
     ) -> i32 {
+        self.web_stream.now = now_ms;
         let count = self.widgets.len();
         let idx = usize::try_from(a).ok().filter(|&i| i < count);
         match op {
@@ -528,14 +660,22 @@ impl WebState {
             }
             19 => {
                 if let Some(i) = idx {
-                    self.widgets[i].value = f32::from_bits(b as u32);
+                    let value = f32::from_bits(b as u32);
+                    self.widgets[i].value = value;
+                    if self.complete && self.widgets[i].kind == KIND_CHART {
+                        self.web_stream.number(i, value);
+                    }
                 }
             }
             20 => {
                 if let Some(i) = idx.filter(|&i| self.widgets[i].has_text()) {
                     if c >= 0 {
                         if let Some(t) = mem.read(b, c, MAX_TEXT) {
-                            self.widgets[i].text = clip_text(&t);
+                            let text = clip_text(&t);
+                            if self.complete && self.widgets[i].text != text {
+                                self.web_stream.message(i, &text);
+                            }
+                            self.widgets[i].text = text;
                         }
                     }
                 }
@@ -573,6 +713,7 @@ impl WebState {
             1 if c > 0 && (c as usize) < MAX_LAYOUT => {
                 if let Some(t) = mem.read(b, c, MAX_LAYOUT).filter(|t| t.len() == c as usize) {
                     self.complete = false;
+                    self.web_stream.clear();
                     if self.layout.as_slice() != t {
                         self.widgets.clear();
                     }
@@ -585,6 +726,7 @@ impl WebState {
                 let want = c as usize * 16;
                 if let Some(t) = mem.read(b, want as i32, want).filter(|t| t.len() == want) {
                     self.complete = false;
+                    self.web_stream.clear();
                     self.table_hash = Some(fnv1a(&t));
                     self.load_table(&t);
                 }
@@ -811,6 +953,7 @@ fn ssid_ok(s: &str) -> bool {
 impl WebState {
     /// Charts store a point of the shown value once per period. Call it often (each loop).
     pub fn tick(&mut self, now_ms: u32) {
+        self.web_stream.now = now_ms;
         for w in &mut self.widgets {
             let n = w.hist.len();
             if n == 0 || (w.hfill > 0 && now_ms.wrapping_sub(w.hlast) < w.hperiod) {
@@ -856,7 +999,7 @@ impl WebState {
         let client_api = matches!(req.path.as_str(), "/config" | "/state" | "/set");
         let known = client_api
             || match req.path.as_str() {
-                "/ui/layout" | "/ui/state" | "/ui/set" | "/ui/hist" => true,
+                "/ui/layout" | "/ui/state" | "/ui/set" | "/ui/hist" | "/ui/stream" => true,
                 "/ui/info" => self.system,
                 "/ui/net" | "/ui/scan" => self.net_on,
                 _ => false,
@@ -896,6 +1039,7 @@ impl WebState {
                 Response::new(200, PLAIN, "ok")
             }
             "/ui/hist" => self.hist_json(req),
+            "/ui/stream" => self.stream_json(req),
             "/ui/net" => self.net_set(req),
             "/ui/scan" => {
                 self.scan_wanted = true;
@@ -1269,6 +1413,64 @@ impl WebState {
             }
         }
         Response::new(200, PLAIN, "ok")
+    }
+
+    fn stream_json(&mut self, req: &Request) -> Response {
+        if !self.complete {
+            return Response::new(503, PLAIN, "not ready");
+        }
+        let arg = |key| {
+            req.arg(key)
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let (tm, lm) = (arg("tm") as u32, arg("lm") as u32);
+        let stream = &mut self.web_stream;
+        if (tm != 0 && !stream.trends.reserve()) || (lm != 0 && !stream.logs.reserve()) {
+            return Response::new(503, PLAIN, "stream memory");
+        }
+        for (i, w) in self.widgets.iter().enumerate() {
+            if tm & (1u32 << i) != 0 && w.kind == KIND_CHART {
+                if !WebStream::active(stream.trend_lease[i], stream.now) {
+                    stream.last_trend[i] = None;
+                }
+                stream.trend_lease[i] = Some(stream.now);
+            }
+            if lm & (1u32 << i) != 0 && w.kind == KIND_TEXT {
+                stream.log_lease[i] = Some(stream.now);
+            }
+        }
+        let (tn, tl, tr, to, tc) = stream.trends.batch(arg("t"), 128);
+        let (ln, ll, lr, lo, lc) = stream.logs.batch(arg("l"), 24);
+        let mut out = format!(
+            r#"{{"now":{},"t":{},"tlost":{},"treset":{},"l":{},"llost":{},"lreset":{},"more":{},"trend":["#,
+            stream.now, tn, tl, tr, ln, ll, lr, tn < stream.trends.next || ln < stream.logs.next
+        ).into_bytes();
+        for (k, sample) in stream.trends.data.iter().skip(to).take(tc).enumerate() {
+            if k > 0 {
+                out.push(b',');
+            }
+            let value = if sample.value.is_finite() {
+                sample.value.to_string()
+            } else {
+                "null".to_owned()
+            };
+            out.extend_from_slice(format!("[{},{},{}]", sample.row, sample.ms, value).as_bytes());
+        }
+        out.extend_from_slice(br#"],"log":["#);
+        for (k, sample) in stream.logs.data.iter().skip(lo).take(lc).enumerate() {
+            if k > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(format!("[{},{},", sample.row, sample.ms).as_bytes());
+            json_string(
+                &String::from_utf8_lossy(&sample.text[..sample.len as usize]),
+                &mut out,
+            );
+            out.push(b']');
+        }
+        out.extend_from_slice(b"]}");
+        Response::new(200, JSON, out)
     }
 
     fn hist_json(&self, req: &Request) -> Response {
@@ -1668,6 +1870,68 @@ mod tests {
     }
 
     #[test]
+    fn stream_triangle_and_log_batches_keep_every_change() {
+        let mut w = board("", false);
+        let mut ram = *b"AB";
+        let mut mem = Mem::new(Some(&mut ram));
+        let q = [("tm", "16"), ("lm", "2"), ("t", "1"), ("l", "1")];
+        assert_eq!(get(&mut w, "/ui/stream", &q).status, 200);
+        for ms in 0..1000u32 {
+            let step = ms / 20;
+            let v = if step % 20 < 10 {
+                step % 10
+            } else {
+                10 - step % 10
+            };
+            w.net_op(19, 4, (v as f32).to_bits() as i32, 0, 0, &mut mem, ms);
+        }
+        w.net_op(20, 1, 0, 1, 0, &mut mem, 1000);
+        w.net_op(20, 1, 1, 1, 0, &mut mem, 1001);
+        w.net_op(20, 1, 1, 1, 0, &mut mem, 1002);
+        w.net_op(20, 1, 0, 0, 0, &mut mem, 1003);
+        w.net_op(20, 1, 1, 1, 0, &mut mem, 1004);
+        assert_eq!(w.web_stream.trends.data.len(), 50);
+        assert_eq!(w.web_stream.logs.data.len(), 3);
+        let reply = get(&mut w, "/ui/stream", &q).text();
+        assert!(reply.contains(r#"[4,20,1],[4,40,2]"#));
+        assert!(reply.contains(r#"[1,1000,"A"],[1,1001,"B"],[1,1004,"B"]"#));
+        assert_eq!(reply, get(&mut w, "/ui/stream", &q).text());
+        let next = get(
+            &mut w,
+            "/ui/stream",
+            &[("tm", "16"), ("lm", "2"), ("t", "51"), ("l", "4")],
+        )
+        .text();
+        assert!(next.contains(r#""trend":[],"log":[]"#));
+    }
+
+    #[test]
+    fn stream_ring_reports_overflow_and_batches_without_draining() {
+        let mut ring = StreamRing::new(4);
+        assert!(ring.reserve());
+        for n in 0..7 {
+            ring.push(n);
+        }
+        assert_eq!(ring.batch(1, 2), (6, 3, false, 0, 2));
+        assert_eq!(ring.batch(6, 2), (8, 0, false, 2, 2));
+        assert_eq!(ring.batch(100, 2), (6, 0, true, 0, 2));
+    }
+
+    #[test]
+    fn stream_captures_only_leased_widgets() {
+        let mut w = board("", false);
+        let mut ram = [0u8; 1];
+        let mut mem = Mem::new(Some(&mut ram));
+        w.net_op(19, 4, 1f32.to_bits() as i32, 0, 0, &mut mem, 0);
+        assert!(w.web_stream.trends.data.is_empty());
+        get(&mut w, "/ui/stream", &[("tm", "16")]);
+        w.net_op(19, 4, 2f32.to_bits() as i32, 0, 0, &mut mem, 1);
+        w.net_op(19, 4, 3f32.to_bits() as i32, 0, 0, &mut mem, 3001);
+        assert_eq!(w.web_stream.trends.data.len(), 1);
+        assert_eq!(w.web_stream.logs.data.capacity(), 0);
+    }
+
+    #[test]
     fn chart_sampling_and_history() {
         let mut w = board("tw", false);
         let mut ram = vec![0u8; 8];
@@ -1781,6 +2045,13 @@ mod tests {
         assert_eq!(w.net_op(23, 10, 0, 0, 0, &mut mem, 0), 0);
         // persistence: same defaults keep the saved values, other defaults drop them
         let saved = w.take_net_save().unwrap();
+        assert!(w.take_net_save().is_none());
+        // A failed persistence attempt requeues the newest form, not the
+        // previous snapshot that may have raced with an accepted edit.
+        assert_eq!(get(&mut w, "/ui/net", &[("s", "newest")]).status, 200);
+        w.retry_net_save();
+        let newest = w.take_net_save().unwrap();
+        assert_eq!(newest.fields[0], "newest");
         assert!(w.take_net_save().is_none());
         let mut again = board("tw", false);
         let n = 25;

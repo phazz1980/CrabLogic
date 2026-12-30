@@ -18,6 +18,10 @@ async function systemCard(search = '', expected = 20) {
   });
   class Panel {
     constructor() { panel = this; this.page = 0; this.deck = el('div'); }
+    setEventStreams(trends, logs) {
+      assert.deepEqual(Object.keys(trends), []);
+      assert.deepEqual(Object.keys(logs), []);
+    }
     onWrite() {}
     _renderSystem() { throw Error('unexpected designer summary'); }
     render() { this.deck.children = []; if (this.page === -1) this._renderSystem(); }
@@ -72,14 +76,21 @@ async function systemCard(search = '', expected = 20) {
 async function scenario(latency, shouldFail = false, streaming = false, writeDelay = 0) {
   let now = 0, serial = 0, live = 0, peak = 0, write;
   let docs = { hidden: false, getElementById: () => ({}), addEventListener: (_, cb) => { docs.visibility = cb; } };
-  const calls = [], updates = [], pending = new Map();
+  const calls = [], updates = [], pending = new Map(), batches = [];
   const schedule = (fn, delay = 0) => { const id = ++serial; pending.set(id, { fn, at: now + delay }); return id; };
   const model = { version: 1, system: false, tags: [{name:'x', type:'bool'}], widgets: [
     { id:'w1', i:0, type:'switch', bind:{value:'x'} },
-    { id:'w2', i:1, type:'trend', bind:{value:'y'} }
+    { id:'w2', i:1, type:'trend', bind:{value:'y'} },
+    { id:'w3', i:2, type:'logger', bind:{value:'log'} }
   ] };
   class Panel {
     constructor(root, model, options) { assert.equal(options.writeHoldMs, 0); }
+    setEventStreams(trends, logs) {
+      assert.deepEqual(Object.keys(trends), ['y']);
+      assert.deepEqual(Object.keys(logs), ['log']);
+    }
+    appendTrendSamples(tag, points, gap) { batches.push({tag, points, gap}); }
+    appendLogEvents(tag, points) { batches.push({tag, points}); }
     onWrite(fn) { write = fn; }
     update(values) { updates.push({ now, values }); }
   }
@@ -90,6 +101,15 @@ async function scenario(latency, shouldFail = false, streaming = false, writeDel
       return new Promise(resolve => schedule(() => resolve({ok:true}), writeDelay));
     }
     if (endpoint === '/ui/layout') return Promise.resolve({ ok: true, json: async () => model });
+    if (endpoint === '/ui/stream') {
+      const q = new URL(url, 'http://board').searchParams;
+      const first = q.get('t') === '0';
+      return Promise.resolve({ok: true, headers: {get: () => null}, json: async () => ({
+        now: 1000 + now, t: 3, l: 3,
+        trend: first ? [[1,950,1],[1,970,3]] : [],
+        log: first ? [[2,960,'A'],[2,980,'B']] : []
+      })});
+    }
     if (endpoint === '/ui/events') {
       if (!streaming) throw Error('SSE should not be opened by a legacy browser');
       const frames = [[10, ': connected\n\n'], [20, 'data: {"0":'], [10, '0}\n\n'], [570, null]];
@@ -126,7 +146,7 @@ async function scenario(latency, shouldFail = false, streaming = false, writeDel
     now = end;
   }
   return { advance, docs, write: (value = true) => write({widget:'w1',tag:'x',value}),
-    get peak() { return peak; }, calls, updates, state: () => calls.filter(x => x.endpoint === '/ui/state').map(x => x.now) };
+    get peak() { return peak; }, calls, updates, batches, state: () => calls.filter(x => x.endpoint === '/ui/state').map(x => x.now) };
 }
 
 (async () => {
@@ -134,6 +154,11 @@ async function scenario(latency, shouldFail = false, streaming = false, writeDel
   await systemCard('?wsMs=35', 35);
   const fast = await scenario(40);
   await fast.advance(430);
+  const streams = fast.calls.filter(c => c.endpoint === '/ui/stream');
+  assert.match(streams[0].url, /tm=2&lm=4&t=0&l=0/);
+  assert.match(streams[1].url, /tm=2&lm=4&t=3&l=3/);
+  assert.deepEqual(fast.batches.map(b => [b.tag, ...b.points.map(p => p[1])]), [['y',1,3],['log','A','B']]);
+  assert.equal(fast.batches[0].points[1][0] - fast.batches[0].points[0][0], 20);
   assert.deepEqual(fast.state(), [0,200,400]);
   fast.write();
   await fast.advance(500);

@@ -176,7 +176,7 @@ if ($BuildMaster) {
         $previousMcu = $env:MCU
         try {
             $env:MCU = 'esp32c6'
-            & cargo +esp build --release --target-dir $masterTarget --target riscv32imac-esp-espidf
+            & cargo +esp build --release --target-dir $masterTarget --target riscv32imac-esp-espidf --features zigbee-rs
             if ($LASTEXITCODE -ne 0) { Fail 'ESP32-C6 master build failed' }
         } finally {
             $env:MCU = $previousMcu
@@ -203,11 +203,12 @@ foreach ($m in $masters) {
     $partitionName = if ($m.chip -eq 'esp32c6') { 'partitions.esp32c6.csv' } else { 'partitions.csv' }
     Copy-Item (Join-Path $masterDir $partitionName) (Join-Path $out 'partitions.csv') -Force
     $caps = [regex]::Match($boardSrc, 'const MODCAPS: &str = "([^"]*' + [regex]::Escape($m.arch) + ')"').Groups[1].Value
-    "version = `"$version`"`nmodcaps = `"$caps`"`n" | Set-Content -Encoding utf8 (Join-Path $out 'info.toml')
     if ($BuildMaster) {
         & node (Join-Path $PSScriptRoot 'check-master.cjs') (Join-Path $out 'crab-master-rs.elf') $m.chip $version $caps
         if ($LASTEXITCODE -ne 0) { Fail "ELF не соответствует исходникам для $($m.chip)" }
     }
+    if ($m.chip -eq 'esp32c6' -and $BuildMaster) { $caps += ',aot' }
+    "version = `"$version`"`nmodcaps = `"$caps`"`n" | Set-Content -Encoding utf8 (Join-Path $out 'info.toml')
     Write-Host "Мастер $($m.chip): $([math]::Round((Get-Item $elf).Length / 1MB, 1)) МБ (ELF)"
 }
 

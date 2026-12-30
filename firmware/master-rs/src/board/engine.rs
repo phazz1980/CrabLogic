@@ -13,6 +13,8 @@
 use core::ffi::{c_char, c_void, CStr};
 use std::ffi::CString;
 
+use super::flash::FlashView;
+
 use crab_kernel::abi::{self, id, Ty, ABI_VERSION, IMPORTS};
 use crab_kernel::engine::{Engine, Instance, Limits, Run};
 use crab_kernel::host::{Host, Mem, Val};
@@ -89,8 +91,9 @@ const TOO_LONG: &CStr = c"crab: too long";
 pub enum Image {
     /// Bytecode for the interpreter; WAMR patches it in place, so it lives in RAM.
     Wasm(Vec<u8>),
-    /// An XIP AOT image mapped from flash (DROM) for as long as the firmware runs.
-    AotXip(&'static [u8]),
+    /// An XIP AOT image owns the flash mapping until the WAMR module
+    /// has been unloaded, including the failed-instantiation paths.
+    AotXip(FlashView),
 }
 
 /// The WAMR runtime. Create it once, on the thread that will run the modules.
@@ -111,6 +114,7 @@ fn signature(import: &abi::Import) -> CString {
 }
 
 impl Wamr {
+    #[cfg_attr(feature = "transient4-control", optimize(size))]
     pub fn new() -> Result<Self, String> {
         // The table and its strings live as long as the runtime, that is, forever.
         let natives: Vec<NativeSymbol> = IMPORTS
@@ -149,19 +153,18 @@ impl Wamr {
                 limits.max_memory
             ));
         }
-        let (mut ram, ptr, len) = match image {
-            Image::Wasm(mut bytes) => {
-                let (ptr, len) = (bytes.as_mut_ptr(), bytes.len());
-                (Some(bytes), ptr, len)
-            }
-            // WAMR only reads an XIP image.
-            Image::AotXip(bytes) => (None, bytes.as_ptr() as *mut u8, bytes.len()),
+        let mut image = image;
+        let (ptr, len) = match &mut image {
+            Image::Wasm(bytes) => (bytes.as_mut_ptr(), bytes.len()),
+            // WAMR only reads an XIP image. Retain its view until unload.
+            Image::AotXip(view) => (view.as_slice().as_ptr() as *mut u8, view.len()),
         };
         let mut ctx = Vec::new();
         ctx.try_reserve_exact(1)
             .map_err(|_| "нет памяти для контекста WAMR".to_owned())?;
         let mut err = [0 as c_char; 128];
-        // SAFETY: the buffer outlives the module (`ram` moves into the instance; flash is static).
+        // SAFETY: image owns RAM or the FlashView; it moves into the instance
+        // without moving its actual bytes. Drop unloads WAMR before dropping image.
         let module =
             unsafe { crab_wamr_load(ptr, len as u32, memory, err.as_mut_ptr(), err.len() as u32) };
         if module.is_null() {
@@ -182,6 +185,8 @@ impl Wamr {
             yields_per_call: (limits.fuel_per_call / limits.yield_budget.max(1) as u64)
                 .min(u32::MAX as u64) as u32,
             yields_left: 0,
+            #[cfg(feature = "scan-profile")]
+            profile: (0, 0),
         });
         let mut m = WamrInstance {
             ctx: ctx.into_boxed_slice(),
@@ -189,10 +194,15 @@ impl Wamr {
             inst: core::ptr::null_mut(),
             env: core::ptr::null_mut(),
             step: core::ptr::null_mut(),
+            watch_step: false,
+            flags: 0,
+            mask_fn: core::ptr::null_mut(),
+            pending_masks: None,
+            masks: [u32::MAX; 5],
             faults_fn: core::ptr::null_mut(),
             mode,
             period_ms: abi::DEFAULT_PERIOD_MS as u8,
-            _image: ram.take(),
+            _image: image,
         };
 
         let imports = m.imports();
@@ -283,6 +293,39 @@ impl Wamr {
         m.step = m
             .lookup(c"step")
             .ok_or_else(|| "в модуле нет функции step(dt_ms: i32)".to_owned())?;
+        // Select the entry point once. No extra WAMR transition in the scan.
+        if let Some(f) = m.lookup(c"watch_step") {
+            // SAFETY: f belongs to inst. Check arity before filling the two type bytes.
+            let valid = unsafe {
+                let mut args = [u8::MAX; 2];
+                wasm_func_get_param_count(f, m.inst) == 2
+                    && wasm_func_get_result_count(f, m.inst) == 0
+                    && {
+                        wasm_func_get_param_types(f, m.inst, args.as_mut_ptr());
+                        args == [0, 0]
+                    }
+            };
+            if !valid {
+                return Err("bad watch_step signature".to_owned());
+            }
+            m.step = f;
+            m.watch_step = true;
+        }
+        if let Some(f) = m.lookup(c"watch_mask32") {
+            let valid = unsafe {
+                let mut args = [u8::MAX; 2];
+                wasm_func_get_param_count(f, m.inst) == 2
+                    && wasm_func_get_result_count(f, m.inst) == 0
+                    && {
+                        wasm_func_get_param_types(f, m.inst, args.as_mut_ptr());
+                        args == [0, 0]
+                    }
+            };
+            if !valid || !m.watch_step {
+                return Err("bad watch_mask32 signature".to_owned());
+            }
+            m.mask_fn = f;
+        }
         if let Some(period) = m.lookup(c"period_ms") {
             m.call(period, 0, &mut argv)
                 .map_err(|e| format!("period_ms не выполнена: {e}"))?;
@@ -331,7 +374,7 @@ impl Engine for Wamr {
 /// of [`Ctx`], so the pointer is the same for every host type.
 #[repr(C)]
 struct Head {
-    dispatch: unsafe fn(*mut Head, usize, Inst, *mut u64),
+    dispatch: unsafe fn(*mut Head, usize, Env, *mut u64),
 }
 
 #[repr(C)]
@@ -343,6 +386,8 @@ struct Ctx<H> {
     /// How many times `crab.yield` may be called in one call of the module.
     yields_per_call: u32,
     yields_left: u32,
+    #[cfg(feature = "scan-profile")]
+    profile: (u32, u32),
 }
 
 /// Every import of the ABI enters here (a raw native: arguments and the result are 64-bit slots).
@@ -354,21 +399,42 @@ unsafe extern "C" fn native(env: Env, args: *mut u64) {
     let id = wasm_runtime_get_function_attachment(env) as usize;
     let head = wasm_runtime_get_user_data(env) as *mut Head;
     if !head.is_null() {
-        ((*head).dispatch)(head, id, wasm_runtime_get_module_inst(env), args);
+        ((*head).dispatch)(head, id, env, args);
     }
 }
 
 #[link_section = ".iram1.crab_dispatch"]
-unsafe fn dispatch<H: Host>(head: *mut Head, import_id: usize, inst: Inst, args: *mut u64) {
+unsafe fn dispatch<H: Host>(head: *mut Head, import_id: usize, env: Env, args: *mut u64) {
     let ctx = &mut *(head as *mut Ctx<H>);
+    #[cfg(feature = "scan-profile")]
+    {
+        ctx.profile.1 = ctx.profile.1.saturating_add(1);
+    }
     let Some(import) = IMPORTS.get(import_id) else {
         return;
     };
     // The low half of slot 0 takes the result.
     let result = args as *mut u32;
+    if matches!(
+        import_id,
+        id::PARAM_I | id::PARAM_F | id::INPUT_I | id::INPUT_F | id::TUNE_MASK
+    ) {
+        // The generated debugger checks parameter presence on every scan.
+        // Read the live host value every time, including after tune/reset.
+        *result = ctx.host.read_word(import_id, *args as i32);
+        return;
+    }
+    if matches!(import_id, id::OUTPUT_I | id::OUTPUT_F) {
+        // WAMR checked the registered signatures (ii)i and (if)f. Both
+        // arguments are values, so neither needs a linear memory lookup.
+        let slot = *args as i32;
+        let bits = *args.add(1) as u32;
+        *result = ctx.host.watch_word(import_id, slot, bits);
+        return;
+    }
     if import_id == id::YIELD {
         if ctx.yields_left == 0 {
-            wasm_runtime_set_exception(inst, TOO_LONG.as_ptr());
+            wasm_runtime_set_exception(wasm_runtime_get_module_inst(env), TOO_LONG.as_ptr());
         } else {
             ctx.yields_left -= 1;
             *result = ctx.budget as u32;
@@ -385,7 +451,7 @@ unsafe fn dispatch<H: Host>(head: *mut Head, import_id: usize, inst: Inst, args:
         };
     }
     let mut len = 0u32;
-    let base = crab_wamr_memory(inst, &mut len);
+    let base = crab_wamr_memory(wasm_runtime_get_module_inst(env), &mut len);
     let mem = if base.is_null() || len == 0 {
         Mem::new(None)
     } else {
@@ -429,16 +495,31 @@ pub struct WamrInstance<H> {
     inst: Inst,
     env: Env,
     step: Func,
+    pub watch_step: bool,
+    pub flags: u32,
+    mask_fn: Func,
+    pub pending_masks: Option<[u32; 5]>,
+    masks: [u32; 5],
     /// The optional `faults()` export (null without it).
     faults_fn: Func,
     mode: ExecutionMode,
     /// What `period_ms()` asked for (see [`abi::period_of`]), at most 10.
     period_ms: u8,
-    /// The bytecode the interpreter runs.
-    _image: Option<Vec<u8>>,
+    /// RAM bytecode or the owning XIP view. Rust drops this after
+    /// Drop::drop unloads the WAMR module.
+    _image: Image,
 }
 
 impl<H> WamrInstance<H> {
+    #[cfg(feature = "scan-profile")]
+    pub fn step_profile(&self) -> (u32, u32) {
+        self.ctx[0].profile
+    }
+
+    pub fn supports_watch_mask(&self) -> bool {
+        !self.mask_fn.is_null()
+    }
+
     pub fn mode(&self) -> ExecutionMode {
         self.mode
     }
@@ -588,8 +669,27 @@ impl<H> Instance<H> for WamrInstance<H> {
 
     #[link_section = ".iram1.crab_call_step"]
     fn call_step(&mut self, dt_ms: u32) -> Result<Run, String> {
-        let mut argv = [dt_ms, 0, 0, 0];
-        self.call(self.step, 1, &mut argv)?;
+        if let Some(masks) = self.pending_masks.take() {
+            if !self.mask_fn.is_null() {
+                for (i, mask) in masks.into_iter().enumerate() {
+                    if mask != self.masks[i] {
+                        self.call(self.mask_fn, 2, &mut [i as u32, mask, 0, 0])?;
+                        self.masks[i] = mask;
+                    }
+                }
+            }
+        }
+        let mut argv = [dt_ms, self.flags, 0, 0];
+        #[cfg(feature = "scan-profile")]
+        let start = {
+            self.ctx[0].profile = (0, 0);
+            super::tick::now_us()
+        };
+        self.call(self.step, 1 + u32::from(self.watch_step), &mut argv)?;
+        #[cfg(feature = "scan-profile")]
+        {
+            self.ctx[0].profile.0 = super::tick::now_us().saturating_sub(start) as u32;
+        }
         Ok(Run::Done)
     }
 

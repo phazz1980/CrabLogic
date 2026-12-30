@@ -80,6 +80,12 @@ describe("matchAppShortcut", () => {
     expect(matchAppShortcut(keyEvent({ key: "F9", code: "F9", shiftKey: true, altKey: true }))).toBeNull();
   });
 
+  it("uses Ctrl+F5 for explicit forced kernel update, not normal F5", () => {
+    expect(matchAppShortcut(keyEvent({ key: "F5", code: "F5" }))).toBe("forceMaster");
+    expect(matchAppShortcut(keyEvent({ key: "F5", code: "F5", ctrlKey: false }))).toBe("upload");
+    expect(matchAppShortcut(keyEvent({ key: "F5", code: "F5", altKey: true }))).toBeNull();
+  });
+
   it("ignores AltGr combinations", () => {
     expect(matchAppShortcut(keyEvent({ key: "z", code: "KeyZ", altKey: true }))).toBeNull();
   });

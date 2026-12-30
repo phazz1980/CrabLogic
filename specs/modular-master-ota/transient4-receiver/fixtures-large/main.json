@@ -1,0 +1,23 @@
+{
+  "sch\u0065ma": 1,
+  "release": "test-\u0072elease",
+  "sequence": 2,
+  "security_epoch": 2,
+  "chip": "esp32c6",
+  "cpu": "rv32imc",
+  "layout": "transient4-v1",
+  "flash_min_bytes": 4194304,
+  "profile_id": "full",
+  "runtime": "idf53",
+  "core": {
+    "version": "1.0.0-rc.10+01",
+    "build_id": "release",
+    "abi": 1,
+    "service_abi": 1,
+    "size": 6144,
+    "sha256": "b7806fa749a8944b54898488d9cf0bcbd8d8010eaa4955b9aaa809a4100953bd",
+    "file": "image.bin"
+  },
+  "components": [],
+  "signing_key_id": "release"
+}

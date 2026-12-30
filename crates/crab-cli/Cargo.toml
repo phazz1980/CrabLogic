@@ -13,6 +13,7 @@ path = "src/main.rs"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive", "env"] }
 crab-build = { path = "../crab-build" }
+crab-update-host = { path = "../crab-update-host" }
 crab-codegen = { path = "../crab-codegen" }
 crab-core = { path = "../crab-core" }
 crab-layout = { path = "../crab-layout" }

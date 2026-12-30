@@ -18,6 +18,9 @@ impl Emitter<'_, '_> {
             inst.block.kind.as_str(),
             "sparkplug_node" | "sparkplug_metric"
         ) {
+            if self.program.project.config.run.mqtt_enabled == Some(false) {
+                return Ok(true);
+            }
             self.extras.insert("sparkplug");
         }
         match inst.block.kind.as_str() {

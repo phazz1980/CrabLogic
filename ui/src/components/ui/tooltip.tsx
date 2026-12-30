@@ -20,7 +20,7 @@ export function Tooltip({ content, children, className, align = "center" }: Tool
   return (
     <span className={cn("group/tip relative inline-flex", className)}>
       {children}
-      <span
+      {content && <span
         role="tooltip"
         className={cn(
           "pointer-events-none absolute top-full z-50 mt-1.5 hidden whitespace-nowrap rounded-md bg-inverse-surface px-2 py-1 text-xs text-inverse-on-surface shadow-md group-hover/tip:block group-focus-within/tip:block",
@@ -28,7 +28,7 @@ export function Tooltip({ content, children, className, align = "center" }: Tool
         )}
       >
         {content}
-      </span>
+      </span>}
     </span>
   );
 }

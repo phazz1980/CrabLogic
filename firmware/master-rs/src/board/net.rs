@@ -150,6 +150,9 @@ static SNAP: Spin<Snapshot> = Spin::new(Snapshot {
     ip: 0,
 });
 static STARTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "transient4-production-runtime-test")]
+static PRODUCTION_LAB_LINK: AtomicBool = AtomicBool::new(false);
+
 /// The radio request of the modules (`Wanted::mode`): written every step, so an atomic, not the
 /// lock (a lock costs about 5 µs on the ESP32, an atomic well under 1 µs).
 static WANTED_MODE: AtomicI32 = AtomicI32::new(0);
@@ -159,6 +162,33 @@ static SNAP_FLAGS: AtomicU32 = AtomicU32::new(0);
 static SNAP_IP: AtomicU32 = AtomicU32::new(0);
 /// Board uptime (ms) of the last radio request.
 static MODE_AT_MS: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "transient4-storage")]
+static MANAGEMENT: crab_master_rs::maintenance::ManagementLease =
+    crab_master_rs::maintenance::ManagementLease::new();
+
+/// OTA coordinator alone can hold the already configured, live Wi-Fi
+/// link. No new credentials, no mode switch, no indefinite renewal.
+#[cfg(feature = "transient4-storage")]
+pub(super) fn hold_management() -> Option<crab_master_rs::maintenance::ManagementGuard<'static>> {
+    let now = uptime_ms() as u32;
+    let mode = WANTED_MODE.load(Ordering::Acquire);
+    let valid = mode != 0
+        && WANTED.lock_ceiling().wifi_set
+        && link_ready()
+        && now.wrapping_sub(MODE_AT_MS.load(Ordering::Acquire)) <= LEASE_MS;
+    MANAGEMENT.acquire(now, valid)
+}
+fn radio_idle(now: u32) -> bool {
+    #[cfg(feature = "transient4-storage")]
+    // Lease expiry stops authorized OTA operations via ManagementGuard::active,
+    // but must not detach the Wi-Fi driver under outstanding TCP connections.
+    // The guard remains held until the worker has closed them or reboots.
+    if MANAGEMENT.held() {
+        return false;
+    }
+    now.wrapping_sub(MODE_AT_MS.load(Ordering::Acquire)) > LEASE_MS
+}
+
 /// Board uptime in seconds of the last NTP synchronisation plus one; 0 while there was none.
 static SYNCED_AT_S: AtomicU32 = AtomicU32::new(0);
 /// Reason of the last disconnect of the client; 0 after a connect.
@@ -189,6 +219,10 @@ pub fn take_notes() -> Vec<String> {
 
 /// `net(op, a, b, c, d)` for the operations that concern Wi-Fi and NTP (0..=5).
 pub fn call(op: i32, a: i32, b: i32, c: i32, mem: &mut Mem<'_>) -> i32 {
+    #[cfg(feature = "transient4-storage")]
+    if op <= 2 && MANAGEMENT.held() {
+        return 0;
+    }
     match op {
         0 => set_number(a, b),
         1 => set_text(a, b, c, mem),
@@ -428,6 +462,33 @@ fn parse_fixed(w: &Wanted) -> Option<(Ipv4Addr, Ipv4Addr, u8)> {
     Some((ip, gw, bits.leading_ones() as u8))
 }
 
+/// Capture the completed settings, as the worker interprets them. Called only
+/// at a quiescent maintenance/reboot boundary, not on the scan path.
+pub(super) fn recovery_snapshot(c: &mut crab_master_rs::recovery_config::Config) {
+    let w = WANTED.lock_ceiling().clone();
+    if !w.wifi_set {
+        return;
+    }
+    c.wifi_complete = true;
+    c.wifi_mode = WANTED_MODE.load(Ordering::Acquire) as u8;
+    if radio_idle(uptime_ms() as u32) {
+        c.wifi_mode = 0;
+    }
+    c.ssid = cut(&w.ssid, 32).to_owned();
+    c.password = cut(&w.password, 64).to_owned();
+    c.ap_ssid = cut(&w.ap_ssid, 32).to_owned();
+    c.ap_password = cut(&w.ap_password, 64).to_owned();
+    if let Some((ip, gateway, prefix)) = parse_fixed(&w) {
+        c.prefix = prefix;
+        c.ip = ip.octets();
+        c.gateway = gateway.octets();
+    } else {
+        c.prefix = 255;
+        c.ip = [0; 4];
+        c.gateway = [0; 4];
+    }
+}
+
 fn radio_of(w: &Wanted) -> Radio {
     let client = w.mode & 1 != 0;
     let ap = w.mode & 2 != 0;
@@ -447,7 +508,7 @@ fn radio_of(w: &Wanted) -> Radio {
     }
 }
 
-fn sta_netif(fixed: Option<(Ipv4Addr, Ipv4Addr, u8)>) -> Result<EspNetif, EspError> {
+pub(super) fn sta_netif(fixed: Option<(Ipv4Addr, Ipv4Addr, u8)>) -> Result<EspNetif, EspError> {
     let Some((ip, gateway, prefix)) = fixed else {
         return EspNetif::new(NetifStack::Sta);
     };
@@ -614,11 +675,7 @@ impl Worker {
                         note!("cannot disable wifi power saving: {err}");
                     }
                 }
-                note!(
-                    "wifi started (client {:?}, access point {})",
-                    r.ssid,
-                    r.ap.is_some()
-                );
+                note!("wifi started");
                 self.link = Link::new();
                 self.applied = Some(r);
             }
@@ -732,6 +789,12 @@ impl Worker {
 
     /// Runs SNTP while the client (or Ethernet, if NTP is allowed on it) has an address and NTP was set up.
     fn watch_ntp(&mut self, w: &Wanted, client_ready: bool) {
+        #[cfg(feature = "transient4-control")]
+        if super::ota_boot::trusted_clock::managed() {
+            // SNTP must not change the clock used by certificate validation.
+            self.ntp = None;
+            return;
+        }
         let client_ready = client_ready || (w.ntp_eth && super::eth::ready());
         if !w.ntp_set || !client_ready {
             if !w.ntp_set {
@@ -784,9 +847,32 @@ fn init() -> Result<Worker, String> {
     // The driver keeps the modem for the life of the program.
     let modem: &'static mut Modem = Box::leak(Box::new(peripherals.modem));
     let sysloop = sysloop().map_err(|e| format!("event loop: {e}"))?;
-    let nvs = EspDefaultNvsPartition::take().ok();
+    #[cfg(not(feature = "transient4-production-runtime-test"))]
+    let nvs = {
+        #[cfg(feature = "transient4-control")]
+        if super::ota_boot::trusted_clock::managed() {
+            None
+        } else {
+            EspDefaultNvsPartition::take_with(false).ok()
+        }
+        #[cfg(not(feature = "transient4-control"))]
+        EspDefaultNvsPartition::take_with(false).ok()
+    };
+    #[cfg(feature = "transient4-production-runtime-test")]
+    let nvs: Option<EspDefaultNvsPartition> = None;
     let wifi =
         EspWifi::new(modem, sysloop.clone(), nvs).map_err(|e| format!("wifi driver: {e}"))?;
+    #[cfg(feature = "transient4-production-runtime-test")]
+    if unsafe { sys::esp_wifi_set_storage(sys::wifi_storage_t_WIFI_STORAGE_RAM) } != sys::ESP_OK {
+        return Err("lab Wi-Fi RAM only".into());
+    }
+    #[cfg(all(feature = "transient4-control", not(feature = "transient4-production-runtime-test")))]
+    if super::ota_boot::trusted_clock::managed()
+        && unsafe { sys::esp_wifi_set_storage(sys::wifi_storage_t_WIFI_STORAGE_RAM) } != sys::ESP_OK
+    {
+        return Err("OTA Wi-Fi RAM only".into());
+    }
+
     let subscription = sysloop
         .subscribe::<WifiEvent, _>(|event| match event {
             WifiEvent::StaDisconnected(d) => {
@@ -828,7 +914,12 @@ fn worker() {
         // The copy reuses the thread's strings; the lock is held for the copy only.
         wanted.copy_from(&WANTED.lock_ceiling());
         wanted.mode = WANTED_MODE.load(Ordering::Acquire);
-        let idle = (uptime_ms() as u32).wrapping_sub(MODE_AT_MS.load(Ordering::Acquire)) > LEASE_MS;
+        #[cfg(feature = "transient4-production-runtime-test")]
+        if PRODUCTION_LAB_LINK.load(Ordering::Acquire) && !MANAGEMENT.held() {
+            MODE_AT_MS.store(uptime_ms() as u32, Ordering::Release);
+        }
+
+        let idle = radio_idle(uptime_ms() as u32);
         if wanted.mode == 0 || !wanted.wifi_set || idle {
             w.stop();
             set_snapshot(|s| *s = Snapshot::default());
@@ -850,4 +941,54 @@ fn worker() {
         }
         std::thread::sleep(TICK);
     }
+}
+
+/// Test-only requester for real normal Wi-Fi: existing saved STA bytes only,
+/// no external NTP, no AP, no network credentials in build/log. The clock
+/// is supplied only by the explicit signed synthetic fixture at build time.
+#[cfg(feature = "transient4-production-runtime-test")]
+#[optimize(size)]
+pub(super) fn start_production_lab(clock: u64) -> Result<(), &'static str> {
+    let (mut cfg, _) =
+        super::recovery_config::load_saved_config().map_err(|_| "saved config missing")?;
+    if !cfg.wifi_complete
+        || cfg.wifi_mode != 1
+        || cfg.ssid.is_empty()
+        || cfg.prefix > 32 && cfg.prefix != 255
+        || !(1_577_836_800..4_102_444_800).contains(&clock)
+    {
+        return Err("lab requires saved STA config and fixture clock");
+    }
+    let tv = sys::timeval {
+        tv_sec: clock as _,
+        tv_usec: 0,
+    };
+    if unsafe { sys::settimeofday(&tv, core::ptr::null()) } != 0 {
+        return Err("fixture clock rejected");
+    }
+    SYNCED_AT_S.store((uptime_ms() / 1000) as u32 + 1, Ordering::Release);
+    unsafe { sys::esp_log_level_set(c"wifi".as_ptr(), sys::esp_log_level_t_ESP_LOG_NONE) };
+    {
+        let mut w = WANTED.lock_ceiling();
+        w.wifi_set = true;
+        w.ssid = core::mem::take(&mut cfg.ssid);
+        w.password = core::mem::take(&mut cfg.password);
+        w.ap_ssid = core::mem::take(&mut cfg.ap_ssid);
+        w.ap_password = core::mem::take(&mut cfg.ap_password);
+        w.dhcp = cfg.prefix == 255;
+        if !w.dhcp {
+            w.ip = Ipv4Addr::from(cfg.ip).to_string();
+            w.gateway = Ipv4Addr::from(cfg.gateway).to_string();
+            w.subnet = Ipv4Addr::from(if cfg.prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - cfg.prefix)
+            })
+            .to_string();
+        }
+    }
+    unsafe { cfg.mqtt_password.as_mut_vec().fill(0) };
+    PRODUCTION_LAB_LINK.store(true, Ordering::Release);
+    set_mode(1);
+    Ok(())
 }

@@ -1,7 +1,7 @@
 [package]
-name = "crab-master-rs"
 license = "MIT"
-version = "2.5.10"
+name = "crab-master-rs"
+version = "2.5.12"
 edition = "2021"
 publish = false
 build = "build.rs"
@@ -11,9 +11,24 @@ build = "build.rs"
 [workspace]
 
 [features]
+default = ["c6-aot"]
 # Test commands of the master (`selftest panic`, `selftest hang`, `pulsetest`, `pulsebench`): only in test builds
 # (`cargo build --release --features selftest`), never in a released firmware (specs/safety-audit).
 selftest = []
+# USB-only, fixed-window diagnostics for an isolated single-sheet bench.
+scan-profile = []
+# Experimental verified leased storage; no production provider is enabled.
+transient4-storage = []
+# Explicit protected OTA control; release/default remains unchanged.
+transient4-control = ["transient4-storage", "dep:crab-update", "dep:sha2", "dep:crc32fast"]
+# Explicit compatible main+Recovery release pair; project setting still defaults off.
+mqtt-ota = ["transient4-control"]
+# Explicit synthetic-only hardware runtime, never used in release builds.
+transient4-runtime-test = ["transient4-storage"]
+# Explicit synthetic production-provider flow, never a released firmware.
+transient4-production-runtime-test = ["transient4-control", "transient4-runtime-test"]
+# C6 AOT is the normal build; --no-default-features keeps the WASM-only comparison mode.
+c6-aot = []
 zigbee-rs = [
     "dep:zigbee",
     "dep:zigbee-types",
@@ -26,6 +41,9 @@ zigbee-rs = [
 
 [dependencies]
 crab-kernel = { path = "../../crates/crab-kernel", default-features = false }
+crab-update = { path = "../../crates/crab-update", optional = true }
+sha2 = { version = "0.10", optional = true }
+crc32fast = { version = "1", optional = true }
 
 [target.'cfg(target_os = "espidf")'.dependencies]
 esp-idf-svc = { version = "0.51", features = ["binstart", "native"] }
@@ -49,7 +67,7 @@ wat = "1"
 esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
 
 [[package.metadata.esp-idf-sys.extra_components]]
-component_dirs = ["components/crab_wamr"]
+component_dirs = ["components/crab_wamr", "components/crmt_proxy"]
 
 [profile.release]
 opt-level = 3

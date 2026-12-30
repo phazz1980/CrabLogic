@@ -102,6 +102,28 @@ pub fn connect(host: &str, password: &str) -> Result<TcpStream, NetLinkError> {
     debug_net::connect(host, password, READ_TIMEOUT).map_err(from_login)
 }
 
+/// Authenticate the existing HMAC protocol inside an already authenticated
+/// transport. Open-network responses are never accepted on this path.
+pub fn login_protected<P: Read + Write>(port: &mut P, password: &str) -> Result<(), NetLinkError> {
+    if password.is_empty() {
+        return Err(NetLinkError::NoPassword);
+    }
+    let line = read_line(port)?;
+    let nonce = line
+        .strip_prefix("auth ")
+        .and_then(debug_net::from_hex)
+        .filter(|nonce| nonce.len() == 16)
+        .ok_or_else(|| NetLinkError::Protocol("нет HMAC-запроса платы".into()))?;
+    let answer = auth_answer(&net_key(password), &nonce);
+    port.write_all(format!("auth {}\n", to_hex(&answer)).as_bytes())?;
+    port.flush()?;
+    match read_line(port)?.as_str() {
+        "ok" => Ok(()),
+        "err auth" => Err(NetLinkError::BadPassword),
+        line => Err(NetLinkError::Protocol(line.to_owned())),
+    }
+}
+
 /// Writes the network key of `password` to the board over USB (`netkey <hex>`), or removes it
 /// (`None`: `netkey -`).
 pub fn set_net_key<P: Read + Write>(
@@ -177,11 +199,52 @@ pub fn ensure_net_key<P: Read + Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
     use crate::mcu_module::upload_module;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
     const NONCE: [u8; 16] = *b"0123456789abcdef";
+
+    #[test]
+    fn protected_login_requires_hmac_challenge() {
+        struct Fake {
+            input: std::io::Cursor<Vec<u8>>,
+            output: Vec<u8>,
+        }
+        impl Read for Fake {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+                self.input.read(b)
+            }
+        }
+        impl Write for Fake {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.output.write(b)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut open = Fake {
+            input: std::io::Cursor::new(b"ok\n".to_vec()),
+            output: vec![],
+        };
+        assert!(login_protected(&mut open, "secret").is_err());
+        assert!(open.output.is_empty());
+        let mut keyed = Fake {
+            input: std::io::Cursor::new(format!("auth {}\nok\n", to_hex(&NONCE)).into_bytes()),
+            output: vec![],
+        };
+        login_protected(&mut keyed, "secret").unwrap();
+        assert_eq!(
+            keyed.output,
+            format!(
+                "auth {}\n",
+                to_hex(&auth_answer(&net_key("secret"), &NONCE))
+            )
+            .as_bytes()
+        );
+    }
 
     /// A fake master: sends the challenge, checks the answer against `password`, then runs `after`.
     fn fake_master(

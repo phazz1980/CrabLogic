@@ -1,0 +1,1 @@
+{"schema":1,"release":"test-release","sequence":2,"security_epoch":2,"chip":"esp32c6","cpu":"rv32imc","layout":"transient4-v1","flash_min_bytes":4194304,"profile_id":"full","runtime":"idf53","core":null,"components":[],"signing_key_id":"release"}

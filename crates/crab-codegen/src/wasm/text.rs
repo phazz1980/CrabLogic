@@ -322,6 +322,8 @@ impl Emitter<'_, '_> {
         }
         let slot = self.watched_texts.len() as i32;
         self.watched_texts.push(label);
+        self.watch_if(4, super::BlockType::Empty);
+        self.watch_mask_if(slot as usize, true, super::BlockType::Empty);
         let key =
             !((self.module.sheet as i32).wrapping_mul(super::MAX_WATCHED_TEXTS as i32) | slot);
         self.c_i(2);
@@ -330,6 +332,8 @@ impl Emitter<'_, '_> {
         self.op(I::GlobalGet(buf.len));
         self.hw_call(HW_TAG_TEXT);
         self.op(I::Drop);
+        self.op(I::End);
+        self.op(I::End);
     }
 
     /// Report local and owned string variables after the scan's outputs have settled.

@@ -8,11 +8,13 @@ export interface LogEntry {
   id: number;
   level: "info" | "ok" | "warning" | "error";
   text: string;
+  block?: string;
 }
 
 export interface BottomPanelProps {
   log: LogEntry[];
   onClearLog: () => void;
+  onFocusBlock?: (id: string) => void;
   selectedPort: string | null;
   busy: boolean;
   /** The debug link is on: it owns the port, the monitor shows its console. */
@@ -57,7 +59,7 @@ function logColor(level: LogEntry["level"]): string {
 }
 
 /** Bottom collapsible panel matching egui: «Сообщения» + «Монитор порта». */
-export function BottomPanel({ log, onClearLog, selectedPort, busy, debugOn }: BottomPanelProps) {
+export function BottomPanel({ log, onClearLog, onFocusBlock, selectedPort, busy, debugOn }: BottomPanelProps) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"log" | "monitor">("log");
   const [height, setHeight] = useState(180);
@@ -367,7 +369,9 @@ export function BottomPanel({ log, onClearLog, selectedPort, busy, debugOn }: Bo
                 <div className="text-muted-foreground">Сообщений нет</div>
               ) : (
                 log.map((entry) => (
-                  <div key={entry.id} className={cn("whitespace-pre-wrap break-words leading-5", logColor(entry.level))}>
+                  entry.block && onFocusBlock ? (
+                    <button key={entry.id} type="button" title="Найти блок на схеме" onClick={() => onFocusBlock(entry.block!)} className={cn("block w-full text-left whitespace-pre-wrap break-words leading-5 hover:underline", logColor(entry.level))}>{entry.text}</button>
+                  ) : <div key={entry.id} className={cn("whitespace-pre-wrap break-words leading-5", logColor(entry.level))}>
                     {entry.text}
                   </div>
                 ))

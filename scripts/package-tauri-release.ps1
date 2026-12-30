@@ -2,6 +2,7 @@ param(
   [Parameter(Mandatory)][string]$BinRoot,
   [Parameter(Mandatory)][string]$MasterRoot,
   [Parameter(Mandatory)][string]$ToolsRoot,
+  [Parameter(Mandatory)][string]$ManagedRoot,
   [Parameter(Mandatory)][string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
@@ -31,7 +32,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'run-console.cmd') -Destination 
 @(
   "CrabLogic $version (Windows x64)",
   'Start crablogic-tauri.exe. Unzip the complete archive before starting.',
-  "Bundled controller master: $master. Existing boards are not automatically flashed."
+  "Bundled controller master: $master. Project upload checks the master and updates it over USB when required. Launching the editor never flashes a board."
 ) | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding utf8
 & (Join-Path $PSScriptRoot 'copy-skills.ps1') -Dest $stage
 foreach($tool in 'wamrc-2.4.5','wamrc-esp-2.4.5') {
@@ -54,6 +55,8 @@ foreach($chip in 'esp32','esp32s3','esp32c3','esp32c6'){
   $elf = Join-Path $images "$chip/crab-master-rs.elf"
   & node (Join-Path $PSScriptRoot 'check-master.cjs') $elf $chip $master $caps
   if($LASTEXITCODE) { throw "Invalid $chip ELF" }
+  # C6 appends this capability at runtime after checking the linked WAMR component.
+  if($chip -eq 'esp32c6') { $caps += ',aot' }
   $target = Join-Path $stage "firmware/$chip"
   New-Item -ItemType Directory -Path $target -Force | Out-Null
   Copy-Item -LiteralPath $elf -Destination $target
@@ -62,6 +65,26 @@ foreach($chip in 'esp32','esp32s3','esp32c3','esp32c6'){
   $info = @("version = ""$master""","modcaps = ""$caps""") -join "`n"
   [IO.File]::WriteAllText((Join-Path $target 'info.toml'), $info + [Environment]::NewLine)
 }
+# C6 4MiB transient OTA assets are separate from the ordinary USB ELF.
+# Copy only curated public binaries: no private enrollment data or TLS keys.
+$managed=(Resolve-Path -LiteralPath $ManagedRoot).Path
+$target=Join-Path $stage 'firmware/esp32c6-ota'
+New-Item -ItemType Directory -Path $target | Out-Null
+if((Get-Content -LiteralPath (Join-Path $managed 'version.txt') -Raw).Trim() -ne $master) { throw 'Managed C6 version mismatch' }
+$limits=@{'main.bin'=0x260000;'recovery.bin'=0xc0000;'bootloader.bin'=22368;'partition-table.bin'=3072}
+foreach($entry in $limits.GetEnumerator()) {
+    $path=Join-Path $managed $entry.Key
+    $bytes=[IO.File]::ReadAllBytes($path)
+    if($bytes.Length -eq 0 -or $bytes.Length -gt $entry.Value) { throw "Managed asset does not fit: $($entry.Key)" }
+    if($entry.Key -in 'main.bin','recovery.bin' -and ($bytes[0] -ne 0xe9 -or $bytes.Length % 16)) { throw "Invalid ESP app: $($entry.Key)" }
+    Copy-Item -LiteralPath $path -Destination $target
+}
+if((Get-FileHash (Join-Path $target 'bootloader.bin')).Hash -ne '2666F6445DA681C5FF8161E155FA6513157E1F17062EEB90BD29ED82848700D0' -or
+   (Get-FileHash (Join-Path $target 'partition-table.bin')).Hash -ne '4E8B0392660DE795ECBD6ADD2BDCB8A071319D60B19D308E7D7B50FEF229BF7C') {
+    throw 'Managed C6 pinned bootloader/table mismatch'
+}
+Copy-Item -LiteralPath (Join-Path $managed 'version.txt') -Destination $target
+Add-Content -LiteralPath (Join-Path $stage 'README.txt') -Value 'ESP32-C6 4 MiB: explicitly confirm initial USB OTA preparation; the editor backs up flash and migrates modules before network core updates. The local OTA profile does not travel with a project.'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $tmp = "$archive." + [guid]::NewGuid().ToString('N') + ".new"
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $tmp, [System.IO.Compression.CompressionLevel]::Optimal, $false)

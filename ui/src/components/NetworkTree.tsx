@@ -71,7 +71,7 @@ export function NetworkTree({
       items.push({
         label: "Блок целиком удалить",
         danger: true,
-        onSelect: () => toggle(s.kind, false),
+        onSelect: () => s.kind === "mqtt" ? remove(s.id!) : toggle(s.kind, false),
       });
     }
     onMenu(x, y, items);
@@ -181,7 +181,7 @@ export function NetworkTree({
           />
         </div>
         {s.kind === "web_ui" && s.on && webControls && <div className={CHILD_MENU_CLASS}>{webControls}</div>}
-        {id !== null && s.kind === "mqtt" && (
+        {s.on && id !== null && s.kind === "mqtt" && (
           <div className={CHILD_MENU_CLASS}>
             {topicGroup("mqtt_publish", "Публикации", "+ публикация")}
             {topicGroup("mqtt_subscribe", "Подписки", "+ подписка")}

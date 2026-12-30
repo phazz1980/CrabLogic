@@ -7,6 +7,7 @@ pub const DASH_CORE_CSS: &str = include_str!("dashbord/src/core.css");
 pub const DASH_EDITOR_CSS: &str = include_str!("dashbord/src/editor.css");
 pub const DASH_CORE_JS: &str = include_str!("dashbord/src/core.js");
 pub const DASH_WIDGETS_JS: &str = include_str!("dashbord/src/widgets.js");
+pub const DASH_WIDGET_HELP_JS: &str = include_str!("dashbord/src/widget-help.js");
 pub const DASH_ADAPTERS_JS: &str = include_str!("dashbord/src/adapters.js");
 pub const DASH_DEMO_JS: &str = include_str!("dashbord/src/demo.js");
 pub const DASH_EDITOR_JS: &str = include_str!("dashboard_overlay/editor.js");
@@ -33,6 +34,7 @@ pub fn asset(path: &str) -> Option<(&'static str, Vec<u8>)> {
         "/src/editor.css" => (css, DASH_EDITOR_CSS.as_bytes().to_vec()),
         "/src/core.js" => (js, DASH_CORE_JS.as_bytes().to_vec()),
         "/src/widgets.js" => (js, DASH_WIDGETS_JS.as_bytes().to_vec()),
+        "/src/widget-help.js" => (js, DASH_WIDGET_HELP_JS.as_bytes().to_vec()),
         "/src/adapters.js" => (js, DASH_ADAPTERS_JS.as_bytes().to_vec()),
         "/src/demo.js" => (js, DASH_DEMO_JS.as_bytes().to_vec()),
         "/src/editor.js" => (js, DASH_EDITOR_JS.as_bytes().to_vec()),
@@ -62,6 +64,7 @@ mod tests {
             ("/src/editor.css", "text/css"),
             ("/src/core.js", "application/javascript"),
             ("/src/widgets.js", "application/javascript"),
+            ("/src/widget-help.js", "application/javascript"),
             ("/src/adapters.js", "application/javascript"),
             ("/src/demo.js", "application/javascript"),
             ("/src/editor.js", "application/javascript"),

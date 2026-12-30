@@ -20,6 +20,20 @@ pub(super) fn check_cycle(project: &Project, report: &mut Report) {
         );
         return;
     }
+    if period > 4 {
+        for block in project
+            .logic
+            .blocks
+            .iter()
+            .filter(|b| b.kind == "nst1001" && b.tag.is_none())
+        {
+            report.block_error(
+                DiagKind::CyclePeriod,
+                &block.id,
+                format!("блок «{}»: NST1001 требует период цикла 1 или 2 мс; при {period} мс нельзя надёжно отделить кадры", block.id),
+            );
+        }
+    }
     let costs = costs_for(Chip::of_board(&project.config.board));
     let mut sheets: std::collections::BTreeMap<u32, Vec<&str>> = Default::default();
     for b in &project.logic.blocks {
@@ -109,6 +123,23 @@ mod tests {
             kinds_of(&project("esp32:esp32:esp32c3", 1, &kinds)).len(),
             1
         );
+    }
+
+    #[test]
+    fn nst1001_rejects_slow_configured_cycle() {
+        for period in [1, 2] {
+            let d = kinds_of(&project("esp32:esp32:esp32", period, &["nst1001"]));
+            assert!(!d.iter().any(|d| d.1 == Severity::Error), "{d:?}");
+        }
+        for period in [5, 10] {
+            let d = kinds_of(&project("esp32:esp32:esp32", period, &["nst1001"]));
+            assert!(
+                d.iter().any(|d| d.0 == DiagKind::CyclePeriod
+                    && d.1 == Severity::Error
+                    && d.2.contains("NST1001")),
+                "{d:?}"
+            );
+        }
     }
 
     #[test]

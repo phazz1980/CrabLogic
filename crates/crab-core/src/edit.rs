@@ -530,7 +530,15 @@ impl Project {
         self.remove_one(index, id)?;
         for child in owned {
             if self.logic.block(&child).is_some() {
-                self.remove_block(&child)?;
+                if self
+                    .logic
+                    .block(&child)
+                    .is_some_and(|b| b.kind == "web_chart")
+                {
+                    self.remove_tag(&child)?;
+                } else {
+                    self.remove_block(&child)?;
+                }
             }
         }
         Ok(())
@@ -544,6 +552,7 @@ impl Project {
         let (param, owns): (&str, fn(&str) -> bool) = match block.kind.as_str() {
             "oled" | "lcd" => ("display", |k| k == "menu" || k.starts_with("disp_")),
             "menu" => ("menu", |k| k == "menu_item"),
+            "web_chart" => ("series_owner", |k| k == "web_chart"),
             _ => return Vec::new(),
         };
         self.logic
@@ -598,6 +607,7 @@ impl Project {
                 "lora_point" | "lora_centre" => &["modem"],
                 "modbus_tag" => &["device"],
                 "modbus_device" => &["master"],
+                "web_chart" => &["series_owner"],
                 _ => &[],
             };
             for name in refs {
@@ -1088,6 +1098,87 @@ impl Project {
                 }
                 for (i, from) in migrate {
                     self.logic.links[i].from = from;
+                }
+            }
+        }
+        if matches!(name, "integer" | "signal") && block.kind == "web_chart" {
+            let port = |signal: Option<&ParamValue>, integer: Option<&ParamValue>| match signal {
+                Some(ParamValue::Int(1)) => ("in", SignalType::Float),
+                Some(ParamValue::Int(2)) => ("in_i", SignalType::Int),
+                Some(ParamValue::Int(3)) => ("in_b", SignalType::Bool),
+                _ if matches!(integer, Some(ParamValue::Bool(true))) => ("in_i", SignalType::Int),
+                _ => ("in", SignalType::Float),
+            };
+            let (old, _) = port(block.params.get("signal"), block.params.get("integer"));
+            let (new, ty) = if name == "signal" {
+                port(value.as_ref(), block.params.get("integer"))
+            } else {
+                port(block.params.get("signal"), value.as_ref())
+            };
+            if old != new {
+                let tag = block.id.clone();
+                let members: Vec<String> = self
+                    .logic
+                    .blocks
+                    .iter()
+                    .filter(|b| self.logic.tag_of(&b.id) == tag)
+                    .map(|b| b.id.clone())
+                    .collect();
+                // Validate every attached source before touching any port, route or parameter.
+                let mut migrate = Vec::new();
+                let report = crate::check::check(&self.logic, lib, None);
+                let (_, output_types) = crate::check::port_types(&self.logic, lib, &report.order);
+                for (i, link) in self.logic.links.iter().enumerate() {
+                    if link.to.port != old || !members.contains(&link.to.block) {
+                        continue;
+                    }
+                    let to = PortRef::new(&link.to.block, new);
+                    let source_def = self.block_def(lib, &link.from.block)?;
+                    let source_index = self.block_index(&link.from.block)?;
+                    let declared = source_def.output(&link.from.port).map(|p| p.ty);
+                    let source_type = output_types
+                        .get(&(source_index, link.from.port.clone()))
+                        .copied()
+                        .or(declared);
+                    if !source_type.is_some_and(|source| source.can_feed(ty)) {
+                        return Err(EditError::TypeMismatch {
+                            from: link.from.clone(),
+                            to,
+                        });
+                    }
+                    let old_key = Layout::wire_key(&link.to);
+                    migrate.push((i, old_key, to));
+                }
+                for member in &members {
+                    let image = self.logic.block(member).expect("chart tag member");
+                    if image.consts.get(old).is_some_and(|v| !ty.accepts(v))
+                        || image.bound.get(old).is_some_and(|v| {
+                            self.logic
+                                .var(v)
+                                .is_none_or(|v| !v.ty.signal().can_feed(ty))
+                        })
+                    {
+                        return Err(EditError::BadValue(format!("{member}.{new}")));
+                    }
+                }
+                for (i, old_key, to) in migrate {
+                    if let Some(route) = self.layout.wires.remove(&old_key) {
+                        self.layout.wires.insert(Layout::wire_key(&to), route);
+                    }
+                    self.logic.links[i].to = to;
+                }
+                for image in self
+                    .logic
+                    .blocks
+                    .iter_mut()
+                    .filter(|b| members.contains(&b.id))
+                {
+                    if let Some(v) = image.consts.remove(old) {
+                        image.consts.insert(new.to_owned(), v);
+                    }
+                    if let Some(v) = image.bound.remove(old) {
+                        image.bound.insert(new.to_owned(), v);
+                    }
                 }
             }
         }
@@ -1754,6 +1845,166 @@ group = \"Тест\"
             p.logic.block(&widget).unwrap().params["integer"],
             ParamValue::Bool(true)
         );
+    }
+
+    #[test]
+    fn integer_chart_changes_the_inputs_of_all_copies_without_losing_compatible_wires() {
+        let (lib, _) = Library::load("../../library").unwrap();
+        let mut p = project();
+        let chart = p.add_block(&lib, "web_chart", POS).unwrap();
+        let copy = p.add_tag_copy(&chart, POS).unwrap();
+        p.add_var(Var {
+            name: "chart_number".into(),
+            ty: crate::VarType::Int,
+            init: None,
+            description: String::new(),
+            retain: false,
+            service: false,
+            settle_s: None,
+            period_s: None,
+        })
+        .unwrap();
+        let source = p.add_var_block("chart_number", false, POS).unwrap();
+        let from = PortRef::new(&source, "out");
+        let to = PortRef::new(&copy, "in");
+        p.connect(&lib, from, to.clone()).unwrap();
+        p.set_wire_bend(&to, Some(42.0));
+        p.set_input_const(&lib, &PortRef::new(&chart, "in"), Some(ParamValue::Int(17)))
+            .unwrap();
+        p.set_param(&lib, &chart, "integer", Some(ParamValue::Bool(true)))
+            .unwrap();
+        let int_to = PortRef::new(&copy, "in_i");
+        assert_eq!(p.logic.links[0].to, int_to);
+        assert_eq!(p.layout.wires[&Layout::wire_key(&int_to)].bend, Some(42.0));
+        assert_eq!(
+            p.logic.block(&chart).unwrap().consts.get("in_i"),
+            Some(&ParamValue::Int(17))
+        );
+        for id in [&chart, &copy] {
+            let block = p.logic.block(id).unwrap();
+            let input = lib
+                .resolve(&p.logic, block)
+                .unwrap()
+                .def
+                .active_inputs(&block.params)
+                .next()
+                .unwrap();
+            assert_eq!(input.ty, SignalType::Int);
+        }
+        p.set_param(&lib, &copy, "integer", None).unwrap();
+        assert_eq!(p.logic.links[0].to, to);
+        assert_eq!(p.layout.wires[&Layout::wire_key(&to)].bend, Some(42.0));
+        assert_eq!(
+            p.logic.block(&chart).unwrap().consts.get("in"),
+            Some(&ParamValue::Int(17))
+        );
+        p.add_var(Var {
+            name: "chart_float".into(),
+            ty: crate::VarType::Float,
+            init: None,
+            description: String::new(),
+            retain: false,
+            service: false,
+            settle_s: None,
+            period_s: None,
+        })
+        .unwrap();
+        let float_source = p.add_var_block("chart_float", false, POS).unwrap();
+        p.connect(&lib, PortRef::new(&float_source, "out"), to.clone())
+            .unwrap();
+        assert!(matches!(
+            p.set_param(&lib, &chart, "integer", Some(ParamValue::Bool(true))),
+            Err(EditError::TypeMismatch { .. })
+        ));
+        assert_eq!(p.logic.links[0].to, to);
+    }
+
+    #[test]
+    fn chart_series_tracks_independent_bool_type_and_owner_lifecycle() {
+        let (lib, _) = Library::load("../../library").unwrap();
+        let mut p = project();
+        let main = p.add_block(&lib, "web_chart", POS).unwrap();
+        let child = p.add_block(&lib, "web_chart", POS).unwrap();
+        let another = p.add_block(&lib, "web_chart", POS).unwrap();
+        p.set_param(
+            &lib,
+            &child,
+            "series_owner",
+            Some(ParamValue::Text(main.clone())),
+        )
+        .unwrap();
+        p.set_param(&lib, &child, "series_index", Some(ParamValue::Int(2)))
+            .unwrap();
+        p.set_param(&lib, &child, "signal", Some(ParamValue::Int(3)))
+            .unwrap();
+        let copy = p.add_tag_copy(&child, POS).unwrap();
+        p.set_input_const(
+            &lib,
+            &PortRef::new(&copy, "in_b"),
+            Some(ParamValue::Bool(true)),
+        )
+        .unwrap();
+        for id in [&child, &copy] {
+            let block = p.logic.block(id).unwrap();
+            let port = lib
+                .resolve(&p.logic, block)
+                .unwrap()
+                .def
+                .active_inputs(&block.params)
+                .next()
+                .unwrap();
+            assert_eq!(port.name, "in_b");
+            assert_eq!(port.ty, SignalType::Bool);
+        }
+        assert_eq!(p.logic.block(&main).unwrap().params.get("signal"), None);
+        // A boolean constant cannot be silently reinterpreted as a number.
+        assert!(p
+            .set_param(&lib, &child, "signal", Some(ParamValue::Int(2)))
+            .is_err());
+        p.rename_block(&main, "renamed_chart").unwrap();
+        assert_eq!(
+            p.logic.block(&child).unwrap().params["series_owner"],
+            ParamValue::Text("renamed_chart".into())
+        );
+        p.rename_block(&child, "renamed_series").unwrap();
+        assert_eq!(
+            p.logic.block(&copy).unwrap().tag.as_deref(),
+            Some("renamed_series")
+        );
+        p.remove_tag("renamed_chart").unwrap();
+        assert!(p.logic.block("renamed_series").is_none());
+        assert!(p.logic.block(&copy).is_none());
+        assert!(p.logic.block(&another).is_some());
+    }
+
+    #[test]
+    fn one_connected_web_chart_copy_has_no_ambiguous_writer() {
+        let (lib, _) = Library::load("../../library").unwrap();
+        let mut p = project();
+        let owner = p.add_block(&lib, "web_chart", POS).unwrap();
+        let copy = p.add_tag_copy(&owner, POS).unwrap();
+        let second = p.add_tag_copy(&owner, POS).unwrap();
+        p.set_input_const(
+            &lib,
+            &PortRef::new(&copy, "in"),
+            Some(ParamValue::Float(17.0)),
+        )
+        .unwrap();
+        let ambiguous = |p: &Project| {
+            crate::check::check(&p.logic, &lib, None)
+                .diagnostics
+                .into_iter()
+                .filter(|d| d.kind == crate::check::DiagKind::OrderAmbiguous)
+                .count()
+        };
+        assert_eq!(ambiguous(&p), 0, "only one real writer");
+        p.set_input_const(
+            &lib,
+            &PortRef::new(&second, "in"),
+            Some(ParamValue::Float(52.0)),
+        )
+        .unwrap();
+        assert_eq!(ambiguous(&p), 1, "two real writers still warn");
     }
 
     #[test]

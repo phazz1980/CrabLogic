@@ -1,3 +1,5 @@
+import { Eye } from "lucide-react";
+import { ObservedBlocksContext } from "@/logic/debugObservation";
 import { useContext, useState, type CSSProperties } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import type { SimPort, ViewBlock, ViewPort } from "@crab/shared/api";
@@ -397,6 +399,7 @@ function SimOutputLabel({
 /** Custom node of the logic sheet: a block of the library at its layout position and size. */
 export function BlockNode({ data, selected }: NodeProps<BlockFlowNode>) {
   const block = data.block;
+  const observed = useContext(ObservedBlocksContext).has(block.id);
   const isBox = block.shape === "box";
   const count = (ports: ViewPort[]) => ports.length;
 
@@ -413,6 +416,7 @@ export function BlockNode({ data, selected }: NodeProps<BlockFlowNode>) {
       </div>
 
       {isBox ? <BoxBody block={block} selected={selected} /> : <TagBody block={block} selected={selected} />}
+      {observed && <span title="Блок в точечной отладке" className="pointer-events-none absolute -right-1 -top-3 z-10 rounded-[4px] bg-(--md-surface) p-0.5 text-(--md-primary)"><Eye size={12} /></span>}
 
       {block.inputs.map((p, i) => (
         <PortHandle

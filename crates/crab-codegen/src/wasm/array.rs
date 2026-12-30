@@ -229,13 +229,18 @@ impl Emitter<'_, '_> {
         let mut arrays: Vec<(String, ArrayMem)> =
             self.arrays.iter().map(|(n, m)| (n.clone(), *m)).collect();
         arrays.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, mem) in arrays {
+        if arrays.is_empty() {
+            return;
+        }
+        self.watch_if(1, super::BlockType::Empty);
+        'arrays: for (name, mem) in arrays {
             for i in 0..mem.len.min(crab_debug::ARRAY_WATCH) {
                 if self.watched.len() >= MAX_WATCHED {
-                    return;
+                    break 'arrays;
                 }
                 self.watched.push(crab_debug::array_label(&name, i));
                 let slot = self.watched.len() - 1;
+                self.watch_mask_if(slot, false, super::BlockType::Empty);
                 let at = (i * mem.size()) as i32;
                 // Store address, then slot and value for the host call, then the answer.
                 self.c_i(at);
@@ -248,8 +253,10 @@ impl Emitter<'_, '_> {
                     OUTPUT_I
                 }));
                 self.array_store(mem);
+                self.op(I::End);
             }
         }
+        self.op(I::End);
     }
 
     /// Counts one fault of the module (an index outside its array): the counter is a global that the

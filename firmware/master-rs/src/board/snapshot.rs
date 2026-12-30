@@ -13,17 +13,17 @@ use crab_master_rs::journal_lease::active;
 use crab_master_rs::protocol::{
     format_debug_text, format_events, format_outputs, format_rates, format_scope_line,
 };
+use crab_master_rs::watch::{Watch, LEASE_MS};
 use esp_idf_svc::sys;
 
 use super::spin::{Guard, Spin};
-use super::{devices, free_heap, retain, MODCAPS};
+use super::{aot_caps_suffix, devices, free_heap, retain, MODCAPS};
 
 /// Lines the journal keeps.
 pub const JOURNAL_LINES: usize = 16;
 /// Output events kept per module until an `ev` takes them.
 pub const EVENTS: usize = 64;
 const SCOPE_LIMIT: usize = 256;
-const LEASE_MS: u32 = 2000;
 static LAST_SCOPE: AtomicU32 = AtomicU32::new(0);
 static LOST: AtomicU32 = AtomicU32::new(0);
 
@@ -65,11 +65,48 @@ fn configure(name: &str, update: impl FnOnce(&mut ModuleView)) {
             if m.numbers != 0 && capture.capacity() < SCOPE_LIMIT {
                 capture.reserve_exact(SCOPE_LIMIT - capture.len());
             }
-            m.scope_at = Some(devices::millis() as u32);
+            let now = devices::millis() as u32;
+            m.scope_at = Some(now);
+            m.watch.renew(now);
             LAST_SCOPE.store(m.scope_at.unwrap().max(1), Ordering::Relaxed);
             "ok"
         } else {
             "err no such module"
+        }
+    };
+    println!("{result}");
+}
+
+pub fn watch_select(name: &str, crc: u32, numbers: u128, texts: u32) {
+    let result = {
+        let mut s = snap();
+        let Snapshot {
+            modules, capture, ..
+        } = &mut *s;
+        if let Some((index, m)) = modules
+            .iter_mut()
+            .enumerate()
+            .find(|(_, m)| m.name == name && m.live)
+        {
+            if m.crc != crc {
+                "err watch image mismatch"
+            } else if !m.mask_supported {
+                "err watch mask not supported"
+            } else {
+                if m.selection != (numbers, texts) {
+                    m.selection = (numbers, texts);
+                    m.watch.ready = false;
+                    m.initial |= m.numbers & numbers;
+                    m.events.clear();
+                    capture.retain(|e| e.module as usize != index);
+                }
+                if numbers != 0 || texts != 0 {
+                    m.watch.renew(devices::millis() as u32);
+                }
+                "ok"
+            }
+        } else {
+            "err watch no such module"
         }
     };
     println!("{result}");
@@ -135,6 +172,7 @@ pub fn answer_scope_read() {
             .iter_mut()
             .map(|m| {
                 if m.numbers != 0 {
+                    m.watch.renew(now);
                     m.scope_at = Some(now);
                 }
                 m.name.clone()
@@ -177,6 +215,9 @@ pub struct Stats {
 
 /// A module as the debugger sees it.
 pub struct ModuleView {
+    pub watch: Watch,
+    pub selection: (u128, u32),
+    pub mask_supported: bool,
     numbers: u128,
     initial: u128,
     bits: Option<u128>,
@@ -199,12 +240,36 @@ pub struct ModuleView {
 }
 
 impl ModuleView {
+    // A layout rebuild (including a restart of the same image) invalidates
+    // samples, not subscriptions. Never reuse slot numbers across a CRC change.
+    pub fn inherit(&mut self, previous: &Self) {
+        if self.crc == previous.crc && self.live && previous.live {
+            self.numbers = previous.numbers;
+            self.initial = self.numbers;
+            self.bits = previous.bits;
+            self.events_at = previous.events_at;
+            self.scope_at = previous.scope_at;
+            self.watch = previous.watch;
+            self.selection = previous.selection;
+            self.watch.ready = false;
+        }
+    }
+
+    pub fn sleep(&mut self, index: usize, capture: &mut VecDeque<Change>) {
+        capture.retain(|e| e.module as usize != index);
+        self.initial = self.numbers;
+        self.outputs.clear();
+        self.events.clear();
+        self.events_at = None;
+        self.lost = 0;
+    }
+
     pub fn event_mask(&mut self, now: u32) -> u128 {
         if self
             .events_at
             .is_some_and(|t| now.wrapping_sub(t) < LEASE_MS)
         {
-            self.bits.unwrap_or(u128::MAX)
+            self.bits.unwrap_or(u128::MAX) & self.selection.0
         } else {
             self.events_at = None;
             0
@@ -229,7 +294,7 @@ impl ModuleView {
         words: &[crab_kernel::host::Word],
         queue: &mut VecDeque<Change>,
     ) {
-        let mut mask = self.numbers;
+        let mut mask = self.numbers & self.selection.0;
         while mask != 0 {
             let slot = mask.trailing_zeros() as usize;
             mask &= mask - 1;
@@ -256,6 +321,9 @@ impl ModuleView {
     pub fn new(name: String, live: bool, len: usize, crc: u32, mode: &'static str) -> Self {
         Self {
             name,
+            watch: Watch::default(),
+            selection: (u128::MAX, u32::MAX),
+            mask_supported: false,
             numbers: 0,
             initial: 0,
             bits: None,
@@ -442,10 +510,18 @@ pub fn answer_list() {
     // output events (`ev`); `aot` is its own: it takes XIP AOT images, built for the CPU named
     // next to it (the editor does not compile for a CPU it does not see here).
     #[cfg(chip = "esp32")]
-    println!("caps=us,bus,text,scope_stream,scope_mask,rate,baud460800");
+    println!("caps=us,bus,text,scope_stream,scope_mask,watch_mask,rate,baud460800");
     #[cfg(not(chip = "esp32"))]
-    println!("caps=us,bus,text,scope_stream,scope_mask,rate");
-    println!("modcaps={MODCAPS}");
+    println!("caps=us,bus,text,scope_stream,scope_mask,watch_mask,rate");
+    #[cfg(feature = "transient4-control")]
+    let managed = if super::ota_boot::trusted_clock::managed() {
+        if cfg!(feature="mqtt-ota"){",transient4_managed,mqtt_ota1"}else{",transient4_managed"}
+    } else {
+        ""
+    };
+    #[cfg(not(feature = "transient4-control"))]
+    let managed = "";
+    println!("modcaps={MODCAPS}{}{managed}", aot_caps_suffix());
     // The Rust master is not built per project: the editor reads this prefix as "current".
     println!("id=rs-{}", env!("CARGO_PKG_VERSION"));
     // The address of the Wi-Fi client, once it has one: the editor shows it on the Wi-Fi block.
@@ -549,13 +625,37 @@ pub fn answer_info() {
     println!("end");
 }
 
+// Called only by the I/O task. Drop SNAP before waiting, so the scan can
+// publish the first complete sample. Reject a swap or a stalled/paused scan.
+pub fn wake(name: &str) -> bool {
+    let mut layout = None;
+    for _ in 0..32 {
+        {
+            let mut s = snap();
+            if layout.is_some_and(|l| l != s.layout) {
+                return false;
+            }
+            layout = Some(s.layout);
+            let Some(m) = s.modules.iter_mut().find(|m| m.name == name && m.live) else {
+                return true; // use the command's normal unknown-module response
+            };
+            m.watch.renew(devices::millis() as u32);
+            if m.watch.ready {
+                return true;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    false
+}
+
 /// `out <name> <count>`.
 pub fn answer_outputs(name: &str, count: usize) {
     let report = {
         let mut s = snap();
         s.modules
             .iter_mut()
-            .find(|m| m.name == name && m.live)
+            .find(|m| m.name == name && m.live && m.watch.ready)
             .map(|m| {
                 // Renew capture from normal polling even when the oscilloscope is closed.
                 if m.bits.is_some() || m.numbers != 0 {
@@ -566,18 +666,36 @@ pub fn answer_outputs(name: &str, count: usize) {
                 (
                     m.outputs.clone(),
                     m.rises.clone(),
-                    m.bits.unwrap_or(0),
+                    m.bits.unwrap_or(0) & m.selection.0,
                     m.sample_ms,
                     m.stats.steps,
+                    m.selection.0,
                 )
             })
     };
     match report {
-        Some((words, rises, mask, ms, steps)) => {
+        Some((words, rises, mask, ms, steps, selected)) => {
             if mask != 0 {
                 println!("{}", format_rates(name, ms, steps, mask, &rises));
             }
-            println!("{}", format_outputs(&words, count));
+            if selected == u128::MAX {
+                println!("{}", format_outputs(&words, count));
+            } else {
+                use std::fmt::Write as _;
+                let mut line = String::from("out");
+                for slot in 0..count.min(128) {
+                    if selected & (1u128 << slot) != 0 {
+                        let _ = write!(
+                            line,
+                            " {:08x}",
+                            words.get(slot).copied().unwrap_or_default()
+                        );
+                    } else {
+                        line.push_str(" -");
+                    }
+                }
+                println!("{line}");
+            }
             println!("ok");
         }
         None => println!("err no such module"),
@@ -590,7 +708,13 @@ pub fn answer_debug_text(name: &str, slot: usize) {
         let s = snap();
         s.modules
             .iter()
-            .find(|m| m.name == name && m.live)
+            .find(|m| {
+                m.name == name
+                    && m.live
+                    && m.watch.ready
+                    && slot < 32
+                    && m.selection.1 & (1u32 << slot) != 0
+            })
             .and_then(|m| m.debug_text.get(slot))
             .cloned()
             .flatten()
@@ -607,7 +731,9 @@ pub fn answer_events(name: &str) {
             .iter_mut()
             .find(|m| m.name == name && m.live)
             .map(|m| {
-                m.events_at = Some(devices::millis() as u32);
+                let now = devices::millis() as u32;
+                m.watch.renew(now);
+                m.events_at = Some(now);
                 let events: Vec<(u8, u8, u32)> = m
                     .events
                     .drain(..)

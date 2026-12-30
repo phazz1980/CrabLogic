@@ -2,6 +2,7 @@
 //! partition mapped into the address space so that AOT images run in place.
 
 use core::ffi::c_void;
+use std::sync::Arc;
 
 use crab_master_rs::storage::Flash;
 use esp_idf_svc::sys;
@@ -9,11 +10,48 @@ use esp_idf_svc::sys;
 /// The custom partition type of `partitions.csv`.
 const PARTITION_TYPE: sys::esp_partition_type_t = 0x40;
 
+/// A unique SDK mapping handle. Views keep it alive, including the image
+/// that WAMR executes in place and a project copy read on the I/O thread.
+struct Mapping {
+    base: *const u8,
+    len: usize,
+    handle: sys::esp_partition_mmap_handle_t,
+}
+// SAFETY: ESP-IDF mappings are chip-global read-only address mappings.
+// FlashView creation is unsafe: the caller prevents any erase/write to
+// its range until every view is retired. Reference counting guarantees
+// only the final owner unmaps; it does not confer flash/lease authority.
+unsafe impl Send for Mapping {}
+unsafe impl Sync for Mapping {}
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        unsafe { sys::esp_partition_munmap(self.handle) };
+    }
+}
+
+/// A range keeps its mapping alive and cannot yield a static slice.
+/// It is deliberately not Clone: the WAMR instance/project reader owns
+/// its exact view until execution/reading has stopped.
+pub(super) struct FlashView {
+    mapping: Arc<Mapping>,
+    at: usize,
+    len: usize,
+}
+impl FlashView {
+    pub(super) fn as_slice(&self) -> &[u8] {
+        // SAFETY: constructor checked bounds; owner keeps mapping live.
+        unsafe { core::slice::from_raw_parts(self.mapping.base.add(self.at), self.len) }
+    }
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+}
+
 pub struct PartitionFlash {
     part: *const sys::esp_partition_t,
-    /// Where the partition is mapped (data bus).
-    base: *const u8,
+    mapping: Arc<Mapping>,
     size: usize,
+    map_start: usize,
 }
 
 impl PartitionFlash {
@@ -32,44 +70,129 @@ impl PartitionFlash {
                     .to_owned(),
             );
         }
+        // A stock/legacy runtime must not mount only the permanent portion
+        // of a transient layout. That could run an incomplete project or
+        // mutate an in-progress restore. No provider means fail closed.
+        let managed = unsafe {
+            !sys::esp_partition_find_first(
+                sys::esp_partition_type_t_ESP_PARTITION_TYPE_DATA,
+                sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_ANY,
+                c"ota_anchor".as_ptr(),
+            )
+            .is_null()
+                || !sys::esp_partition_find_first(
+                    0x42,
+                    sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_ANY,
+                    c"ota_jrn_a".as_ptr(),
+                )
+                .is_null()
+                || !sys::esp_partition_find_first(
+                    0x42,
+                    sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_ANY,
+                    c"ota_jrn_b".as_ptr(),
+                )
+                .is_null()
+        };
+        let desc = unsafe { &*part };
+        if crab_master_rs::storage::extents::requires_leased_mount(
+            desc.address,
+            desc.size as usize,
+            managed,
+        ) {
+            return Err(
+                "transient OTA layout requires authenticated leased storage; legacy mount refused"
+                    .into(),
+            );
+        }
+        Self::map(part, 0)
+    }
+
+    /// Map an independently validated descriptor. No implicit search or
+    /// fallback. Bounds checks and the mapping start exclude the OTA guard.
+    #[cfg(feature = "transient4-storage")]
+    pub(super) fn open_exact(
+        ty: sys::esp_partition_type_t,
+        subtype: sys::esp_partition_subtype_t,
+        label: &core::ffi::CStr,
+        address: u32,
+        size: usize,
+        min: usize,
+    ) -> Result<Self, String> {
+        let part = unsafe { sys::esp_partition_find_first(ty, subtype, label.as_ptr()) };
+        if part.is_null() {
+            return Err("missing leased partition".into());
+        }
+        let p = unsafe { &*part };
+        if p.address != address
+            || p.size as usize != size
+            || p.encrypted
+            || p.readonly
+            || p.erase_size != 4096
+            || p.flash_chip != unsafe { sys::esp_flash_default_chip }
+        {
+            return Err("unexpected leased partition descriptor".into());
+        }
+        Self::map(part, min)
+    }
+
+    fn map(part: *const sys::esp_partition_t, map_start: usize) -> Result<Self, String> {
         let size = unsafe { (*part).size } as usize;
-        let mut base: *const c_void = core::ptr::null();
+        let mapped_size = size
+            .checked_sub(map_start)
+            .filter(|n| *n > 0)
+            .ok_or_else(|| "invalid flash mapping range".to_owned())?;
+        let mut base: *const c_void = core::ptr::null_mut();
         let mut handle: sys::esp_partition_mmap_handle_t = 0;
-        // SAFETY: `part` is valid; the mapping is never released.
         let err = unsafe {
             sys::esp_partition_mmap(
                 part,
-                0,
-                size,
+                map_start,
+                mapped_size,
                 sys::esp_partition_mmap_memory_t_ESP_PARTITION_MMAP_DATA,
                 &mut base,
                 &mut handle,
             )
         };
         if err != sys::ESP_OK || base.is_null() {
-            return Err(format!(
-                "раздел crabmod не отображён в память (ошибка {err})"
-            ));
+            if err == sys::ESP_OK {
+                unsafe { sys::esp_partition_munmap(handle) };
+            }
+            return Err(format!("flash mapping failed ({err})"));
         }
         Ok(Self {
             part,
-            base: base.cast(),
+            mapping: Arc::new(Mapping {
+                base: base.cast(),
+                len: mapped_size,
+                handle,
+            }),
             size,
+            map_start,
         })
     }
 
     /// The bytes of the partition as the CPU sees them.
     ///
     /// # Safety
-    /// The slice is only valid until the range is erased or written: whoever holds it (a
-    /// running AOT module) must be gone before its area is reused.
-    pub unsafe fn mapped(&self, at: usize, len: usize) -> Option<&'static [u8]> {
-        (at.checked_add(len)? <= self.size)
-            .then(|| core::slice::from_raw_parts(self.base.add(at), len))
+    /// No erase or write of the range until the view has been dropped.
+    /// In particular the running AOT instance and any project reader
+    /// must be retired before the area is reused.
+    pub(super) unsafe fn mapped(&self, at: usize, len: usize) -> Option<FlashView> {
+        let at = at.checked_sub(self.map_start)?;
+        (len != 0 && at.checked_add(len)? <= self.mapping.len).then(|| FlashView {
+            mapping: Arc::clone(&self.mapping),
+            at,
+            len,
+        })
+    }
+
+    /// No external/WAMR/project view may still hold the shared map.
+    pub(super) fn no_views(&self) -> bool {
+        Arc::strong_count(&self.mapping) == 1
     }
 
     fn inside(&self, at: usize, len: usize) -> bool {
-        at.checked_add(len).is_some_and(|end| end <= self.size)
+        at >= self.map_start && at.checked_add(len).is_some_and(|end| end <= self.size)
     }
 }
 

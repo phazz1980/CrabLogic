@@ -6,13 +6,15 @@
 
 use std::sync::Mutex;
 
+use super::flash::FlashView;
+
 use crab_master_rs::protocol::{format_proj_info, proj_chunk_line};
 
 /// The stored copy as mapped into memory, and its CRC32.
-static COPY: Mutex<Option<(&'static [u8], u32)>> = Mutex::new(None);
+static COPY: Mutex<Option<(FlashView, u32)>> = Mutex::new(None);
 
 /// Sets (or, with `None`, forgets) the copy the editor can read. Called by the scan only.
-pub fn publish(copy: Option<(&'static [u8], u32)>) {
+pub fn publish(copy: Option<(FlashView, u32)>) {
     *COPY.lock().unwrap_or_else(|e| e.into_inner()) = copy;
 }
 
@@ -21,7 +23,8 @@ pub fn answer_info() {
     let info = COPY
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .map(|(bytes, crc)| (bytes.len(), crc));
+        .as_ref()
+        .map(|(view, crc)| (view.len(), *crc));
     println!("{}", format_proj_info(info));
     println!("ok");
 }
@@ -30,7 +33,7 @@ pub fn answer_info() {
 pub fn answer_read(offset: usize) {
     let line = {
         let guard = COPY.lock().unwrap_or_else(|e| e.into_inner());
-        let bytes = guard.map(|(bytes, _)| bytes);
+        let bytes = guard.as_ref().map(|(view, _)| view.as_slice());
         proj_chunk_line(bytes.map(<[u8]>::len), offset, |at, buf| {
             // `proj_chunk_line` only asks for bytes inside the copy.
             bytes.is_some_and(|b| {
@@ -46,4 +49,14 @@ pub fn answer_read(offset: usize) {
         }
         Err(e) => println!("{e}"),
     }
+}
+
+#[cfg(feature = "transient4-runtime-test")]
+pub(super) fn lab_matches(expected: &[u8]) -> bool {
+    COPY.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|(view, crc)| {
+            view.as_slice() == expected && *crc == crab_master_rs::storage::crc32(expected)
+        })
 }

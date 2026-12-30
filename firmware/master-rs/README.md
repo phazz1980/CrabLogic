@@ -175,7 +175,7 @@ crablogic flash-master --chip esp32s3 -p COM3
 - модулям доступны выводы 0, 2, 4, 5, 12–19, 21–23, 25–27, 32, 33 (запись и чтение) и 34–39 (только чтение);
   1 и 3 — консоль, 6–11 — флеш;
 - **AOT**: `modcaps` с `aot,xtensa-esp32`. Официальный `wamrc` собран без Xtensa, нужный собирает
-  `tools\build-wamrc.cmd` (LLVM Espressif — несколько часов и ~20 ГБ в `D:\CrabLogic\.llvm`; нужны VS 2022 Build
+  `tools\build-wamrc.cmd` (LLVM Espressif — несколько часов и ~20 ГБ в `X:\workspace\.llvm`; нужны VS 2022 Build
   Tools) в `.deps\wamrc-esp`; `tools\pack-wamrc.ps1` пакует его с библиотеками VC++ в
   архив для выпуска `wamrc-esp-<версия>` на GitHub, откуда редактор сам скачивает его в `tools\wamrc-esp-<версия>\`
   (свой можно положить туда же или задать `CRAB_WAMRC_ESP`). После загрузки модуля его код отображается на шину команд отдельным `spi_flash_mmap` (у ESP32
@@ -208,3 +208,8 @@ crablogic flash-master --chip esp32s3 -p COM3
 - Рантайм и модули живут в одном потоке со стеком 32 КБ: WAMR сверяет стек с границей этого потока.
 
 Интерпретатор WAMR на ESP32 исполняется из IRAM (`components/crab_wamr/linker.lf`, `noflash_text`): из флеша через кеш его скорость плавала на ±5–15 % от размещения кода. Правка `linker.lf` не пересобирает `esp-idf-sys` сама: удалите отпечаток (см. выше). На C3 фрагмент не действует: там IRAM и ОЗУ — один пул.
+## Экспериментальный AOT на ESP32-C6
+
+По умолчанию C6 поддерживает AOT и WASM; AOT проверен на реальной схеме, совместная длительная работа с активным Zigbee ещё не проверена. Для сравнения WASM-only использовать --no-default-features. Для проверки XIP собрать `cargo +esp build --locked --release --target riscv32imac-esp-espidf --features zigbee-rs` в отдельную папку сборки. Режим объявляется `esp32c6,aot` только при наличии обновлённого WAMR-компонента. C6 имеет общие IROM/DROM, поэтому `shim.c` проверяет диапазон исполняемого текста, не смещая указатели. Компилятор использует тот же RV32IMC/ILP32 subset, что C3. `CRAB_C6_INTERP_ONLY=1` несовместим с feature `c6-aot`.
+
+Сравнение без GPIO: `cargo run --locked -p crab-build --example c6_aot_probe -- --confirm <PORT> <aot_probe.wasm> <aot_probe.aot>`. Файлы генерируются в OUT_DIR мастера. Нужна свободная плата с отключённой нагрузкой: тест временно добавляет модуль, сверяет результаты и время шага, удаляет только его при совпадении CRC и проверяет исходную схему. Это не полный `crablogic bench`, который для C6 не проверен и может менять GPIO. Не прошивать автоматически. Подробности замера в `bench/history.md`.

@@ -41,6 +41,18 @@ static HAS_KEY: AtomicBool = AtomicBool::new(false);
 static OPEN: AtomicBool = AtomicBool::new(false);
 /// A client is logged in.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+// Shared by the legacy listener and the authenticated OTA logic bridge.
+static OWNER: AtomicBool = AtomicBool::new(false);
+struct SessionOwner;
+impl SessionOwner {
+    fn acquire() -> Option<Self> {
+        OWNER.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok().map(|_| Self)
+    }
+}
+impl Drop for SessionOwner {
+    fn drop(&mut self) { OWNER.store(false, Ordering::Release); }
+}
 /// Copy of the answers for the client (`crab-io` puts, `crab-netcmd` takes).
 static OUT: Spin<Vec<u8>> = Spin::new(Vec::new());
 /// The copy did not fit: the client is dropped.
@@ -128,6 +140,14 @@ pub fn mirror(bytes: &[u8]) {
 
 pub(super) fn nvs() -> Option<sys::nvs_handle_t> {
     let mut h: sys::nvs_handle_t = 0;
+    #[cfg(feature = "transient4-control")]
+    if super::ota_boot::trusted_clock::managed() {
+        return unsafe {
+            if sys::nvs_flash_init_partition(c"ota_anchor".as_ptr()) != 0 { return None; }
+            (sys::nvs_open_from_partition(c"ota_anchor".as_ptr(), c"crab_net".as_ptr(),
+                sys::nvs_open_mode_t_NVS_READWRITE, &mut h) == 0).then_some(h)
+        };
+    }
     // SAFETY: NVS is set up at start (a second init is harmless); a fixed namespace.
     let ok = unsafe {
         sys::nvs_flash_init();
@@ -141,7 +161,18 @@ pub(super) fn nvs() -> Option<sys::nvs_handle_t> {
 }
 
 fn load_key() {
-    let Some(h) = nvs() else { return };
+    #[cfg(feature = "transient4-control")]
+    let handle = if super::ota_boot::trusted_clock::managed() {
+        let mut h = 0;
+        unsafe {
+            if sys::nvs_flash_init_partition(c"ota_anchor".as_ptr()) != 0 { return; }
+            (sys::nvs_open_from_partition(c"ota_anchor".as_ptr(), c"crab_net".as_ptr(),
+                sys::nvs_open_mode_t_NVS_READONLY, &mut h) == 0).then_some(h)
+        }
+    } else { nvs() };
+    #[cfg(not(feature = "transient4-control"))]
+    let handle = nvs();
+    let Some(h) = handle else { return };
     let mut key = [0u8; 32];
     let mut len = key.len();
     // SAFETY: the buffer and its length live through the call; the handle is closed after.
@@ -172,6 +203,8 @@ fn load_open() {
 
 /// `netopen 1|0` over USB: stores or clears the open mode; false if NVS refused.
 pub fn set_open(on: bool) -> bool {
+    #[cfg(feature = "transient4-control")]
+    if super::ota_boot::trusted_clock::managed() { return false; }
     let Some(h) = nvs() else { return false };
     // SAFETY: a valid handle and key name; closed after. Off erases the flag (missing = off).
     let ok = unsafe {
@@ -221,6 +254,8 @@ pub fn set_key(key: Option<[u8; 32]>) -> bool {
     if ok {
         *KEY.lock_wait() = key;
         HAS_KEY.store(key.is_some(), Ordering::Release);
+        #[cfg(feature = "transient4-control")]
+        if super::ota_boot::trusted_clock::managed() { return ok; }
         if key.is_some() && !spawn() {
             println!("err netcmd thread");
         }
@@ -233,6 +268,11 @@ pub fn set_key(key: Option<[u8; 32]>) -> bool {
 /// Loads the key and starts the thread if there is one (after `crab-io`); false if it could not.
 pub fn start() -> bool {
     load_key();
+    #[cfg(feature = "transient4-control")]
+    if super::ota_boot::trusted_clock::managed() {
+        // Only the outbound mTLS bridge may use this key.
+        return true;
+    }
     load_open();
     !listening() || spawn()
 }
@@ -315,7 +355,7 @@ fn hmac(key: &[u8; 32], data: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// One line from the client within `wait`; `None` on a timeout or a closed connection.
-fn read_line(stream: &mut TcpStream, wait: Duration) -> Option<String> {
+fn read_line(stream: &mut impl Read, wait: Duration) -> Option<String> {
     let started = Instant::now();
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
@@ -324,16 +364,19 @@ fn read_line(stream: &mut TcpStream, wait: Duration) -> Option<String> {
             Ok(0) => return None,
             Ok(_) if byte[0] == b'\n' => return String::from_utf8(line).ok(),
             Ok(_) => line.push(byte[0]),
-            Err(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return None,
         }
     }
     None
 }
 
-fn login(stream: &mut TcpStream) -> bool {
+fn login(stream: &mut (impl Read + Write), require_key: bool) -> bool {
     let Some(key) = *KEY.lock_wait() else {
         // No key: only the open mode lets the client in, without a challenge.
-        return OPEN.load(Ordering::Acquire);
+        return !require_key && OPEN.load(Ordering::Acquire);
     };
     let mut nonce = [0u8; 16];
     // SAFETY: the buffer is writable for its length.
@@ -359,7 +402,11 @@ fn serve(mut stream: TcpStream, listener: &TcpListener, limiter: &mut Limiter) {
         let _ = stream.write_all(b"err busy usb\n");
         return;
     }
-    if !login(&mut stream) {
+    let Some(_owner) = SessionOwner::acquire() else {
+        let _ = stream.write_all(b"err busy\n");
+        return;
+    };
+    if !login(&mut stream, false) {
         limiter.failed(uptime_ms());
         let _ = stream.write_all(b"err auth\n");
         std::thread::sleep(Duration::from_millis(FAIL_PAUSE_MS));
@@ -426,4 +473,42 @@ fn serve(mut stream: TcpStream, listener: &TcpListener, limiter: &mut Limiter) {
     ACTIVE.store(false, Ordering::Release);
     OUT.lock_wait().clear();
     super::notes::push("netcmd", "клиент по сети отключён".to_owned());
+}
+
+/// Reuse the normal command parser and HMAC login on an already authenticated
+/// mTLS stream. Open mode never authorizes this path. USB retains priority.
+#[cfg(feature = "transient4-control")]
+#[optimize(size)]
+pub(super) fn secure_serve(stream: &mut super::ota_tls::SdkTls) {
+    let Some(_owner) = SessionOwner::acquire() else { return };
+    if usb_busy() || !has_key() || !login(stream, true) || usb_busy() || stream.nonblocking().is_err() {
+        return;
+    }
+    if stream.write_all(b"ok\n").is_err() { return; }
+    OUT.lock_wait().clear();
+    OVERFLOW.store(false, Ordering::Release);
+    super::io::with_input(|i| i.clear());
+    ACTIVE.store(true, Ordering::Release);
+    let mut buf = [0; 512];
+    let mut out = Vec::new();
+    let mut heard = Instant::now();
+    while active() && has_key() && super::net::link_ready() && !OVERFLOW.load(Ordering::Acquire)
+        && heard.elapsed() < IDLE
+    {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => { heard = Instant::now(); super::io::feed(&buf[..n], true); }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => break,
+        }
+        core::mem::swap(&mut *OUT.lock_wait(), &mut out);
+        if !out.is_empty() {
+            if stream.write_all(&out).is_err() { break; }
+            out.clear();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    super::io::with_input(|i| { if active() { i.clear(); } });
+    ACTIVE.store(false, Ordering::Release);
+    OUT.lock_wait().clear();
 }

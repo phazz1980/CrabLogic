@@ -541,6 +541,24 @@ export function SettingsDialog({
                     )}
                   </div>
 
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <span title="Разрешить защищённое удалённое обновление ядра через MQTT">
+                        Обновление ядра через MQTT
+                      </span>
+                      <Switch
+                        label="Обновление ядра через MQTT"
+                        checked={projectForm.mqtt_ota_enabled}
+                        onChange={(on) => setProjectForm({ ...projectForm, mqtt_ota_enabled: on })}
+                      />
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Используются настройки MQTT контроллера. {projectForm.mqtt_service_enabled
+                        ? "Требуется ядро с поддержкой защищённого MQTT OTA."
+                        : "MQTT контроллера выключен — обновление неактивно."}
+                    </p>
+                  </div>
+
                   {/* Ключ по USB */}
                   <div className="flex flex-col gap-1.5">
                     <Button

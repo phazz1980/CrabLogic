@@ -560,8 +560,10 @@ export function ProjectPanel({
     <TreeRow
       key={w.id}
       name={w.title}
-      ty=""
-      detail=""
+      variable
+      ty={w.ty ?? ""}
+      detail={w.ty ?? ""}
+      title="Щелчок — найти на листе, двойной щелчок — свойства, перетащите на лист"
       missing={!w.placed}
       missingTitle={NOT_ON_SHEET}
       onDragStart={(e) => {

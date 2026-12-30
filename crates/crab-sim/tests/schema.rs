@@ -468,6 +468,17 @@ fn bench_network_outage_reaches_the_outputs() {
     assert_eq!(s.output_text("wifi", "address"), Some(""));
 }
 
+#[test]
+fn mqtt_off_has_zero_connection_status_in_simulation() {
+    let (lib, _) = Library::load(repo("library")).unwrap();
+    let mut p = Project::load(repo("examples/mqtt")).unwrap();
+    p.config.run.mqtt_enabled = Some(false);
+    let mut sim = Simulation::for_project(&p, &lib).unwrap();
+    sim.step(10).unwrap();
+    assert_eq!(sim.output("wifi", "ready"), Some(1.0));
+    assert_eq!(sim.output("broker", "connected"), Some(0.0));
+}
+
 /// A simulation of the schema `logic` on a board with two UARTs (as the block checks set them).
 fn sim_logic(logic: &str) -> Simulation {
     sim_logic_modbus(logic, true)

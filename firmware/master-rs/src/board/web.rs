@@ -34,6 +34,50 @@ struct State {
 /// (`specs/safety-audit`), so the step waits at most for that short section.
 static STATE: Spin<Option<State>> = Spin::new(None);
 
+#[cfg(feature = "transient4-storage")]
+static MAINTENANCE: crab_master_rs::maintenance::Gate = crab_master_rs::maintenance::Gate::new();
+#[cfg(feature = "transient4-storage")]
+pub(super) fn begin_freeze() {
+    MAINTENANCE.close();
+}
+#[cfg(feature = "transient4-storage")]
+pub(super) fn finish_freeze(timeout: Duration) -> bool {
+    let start = Instant::now();
+    while !MAINTENANCE.drained() {
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // No HTTP/WS/MQTT state mutation or background save can enter now.
+    // Finish the newest pending writes rather than abandoning them.
+    let (layout, net) = {
+        let mut state = lock();
+        let Some(s) = state.as_mut() else {
+            return true;
+        };
+        (s.web.pending_layout(), s.web.take_net_save())
+    };
+    let layout_ok = layout.is_none_or(|(bytes, hash)| {
+        let saved = save_layout(&bytes, hash)
+            && load_layout().is_some_and(|(b, h)| b == *bytes && h == hash);
+        if let Some(s) = lock().as_mut() {
+            s.web.mark_saved(saved.then_some(hash));
+        }
+        saved
+    });
+    let net_ok = net.is_none_or(|saved| {
+        let ok = save_net(&saved) && load_net().as_ref() == Some(&saved);
+        if !ok {
+            if let Some(s) = lock().as_mut() {
+                s.web.retry_net_save();
+            }
+        }
+        ok
+    });
+    layout_ok && net_ok
+}
+
 /// Taken by the step.
 fn lock_scan() -> Guard<'static, Option<State>> {
     STATE.lock_scan()
@@ -56,6 +100,10 @@ fn uptime_ms() -> u64 {
 
 /// `net` ops 17–24 of modules.
 pub fn call(op: i32, a: i32, b: i32, c: i32, d: i32, mem: &mut Mem<'_>) -> i32 {
+    #[cfg(feature = "transient4-storage")]
+    if MAINTENANCE.closed() {
+        return 0;
+    }
     if lock_scan().is_none() {
         // The first call of a module: the saved layout is read from NVS outside the lock.
         let mut web = WebState::new_gzip(PAGE_GZ);
@@ -90,6 +138,10 @@ fn start_task() {
 }
 
 fn tick() {
+    #[cfg(feature = "transient4-storage")]
+    let Some(_admission) = MAINTENANCE.enter() else {
+        return;
+    };
     // Only memory work under the lock; NVS writes and the server start come after it.
     let (layout, net, start) = {
         let mut guard = lock();
@@ -100,7 +152,11 @@ fn tick() {
         } else {
             None
         };
-        let net = s.web.take_net_save();
+        let net = if s.save_retry.is_none_or(|t| t.elapsed() >= RETRY) {
+            s.web.take_net_save()
+        } else {
+            None
+        };
         // Wi-Fi scan is not in the Rust master yet: the page shows an empty list.
         let _ = s.web.scan_wanted();
         let start = !s.server
@@ -120,7 +176,12 @@ fn tick() {
         }
     }
     if let Some(saved) = net {
-        save_net(&saved);
+        if !save_net(&saved) {
+            if let Some(s) = lock().as_mut() {
+                s.save_retry = Some(Instant::now());
+                s.web.retry_net_save();
+            }
+        }
     }
     if start {
         if let Some(server) = start_server() {
@@ -184,6 +245,14 @@ fn start_server() -> Option<EspHttpServer<'static>> {
             request.own_page = req.header("X-Crab") == Some("1");
             request.host = req.header("Host").unwrap_or_default().to_owned();
             let info = request_info(&request.path);
+            #[cfg(feature = "transient4-storage")]
+            let admission = match MAINTENANCE.enter() {
+                Some(a) => a,
+                None => {
+                    req.into_response(503, Some("Maintenance"), &[])?;
+                    return Ok(());
+                }
+            };
             let (response, model) = {
                 let mut guard = lock();
                 match guard.as_mut() {
@@ -191,6 +260,8 @@ fn start_server() -> Option<EspHttpServer<'static>> {
                     None => return Ok::<(), esp_idf_svc::io::EspIOError>(()),
                 }
             };
+            #[cfg(feature = "transient4-storage")]
+            drop(admission);
             // The gzip trailer is the CRC32 and length of the uncompressed page.
             // Only the static, credential-free HTML may be revalidated.
             let etag = if method == Method::Get && response.content_encoding == Some("gzip") {
@@ -421,7 +492,7 @@ unsafe extern "C" fn ws_send_now(
 unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
     let hd = (*raw).handle as usize;
     let fd = sys::httpd_req_to_sockfd(raw);
-    if (*raw).method == sys::http_method_HTTP_GET as _ {
+    if (*raw).method == sys::http_method_HTTP_GET as i32 {
         if !WS_READY.load(Ordering::Acquire) {
             return sys::ESP_FAIL;
         }
@@ -500,9 +571,15 @@ unsafe extern "C" fn ws_request(raw: *mut sys::httpd_req_t) -> sys::esp_err_t {
             .next()
             .unwrap_or(""),
     );
+    #[cfg(feature = "transient4-storage")]
+    let Some(admission) = MAINTENANCE.enter() else {
+        return sys::ESP_FAIL;
+    };
     let reply = lock()
         .as_mut()
         .map(|s| s.web.ws_message(&session.request, text, &info));
+    #[cfg(feature = "transient4-storage")]
+    drop(admission);
     match reply {
         Some(r) if !ws_send(hd, fd, sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, &r) => sys::ESP_FAIL,
         _ => sys::ESP_OK,
@@ -611,6 +688,10 @@ pub(super) fn mqtt_base() -> Option<String> {
 /// Processes an incoming `<base>/sync` or `<base>/set` MQTT message and returns
 /// `(topic, payload, retain)` responses to enqueue.
 pub(super) fn mqtt_on_message(topic: &str, payload: &[u8]) -> Vec<(String, Vec<u8>, bool)> {
+    #[cfg(feature = "transient4-storage")]
+    let Some(_admission) = MAINTENANCE.enter() else {
+        return Vec::new();
+    };
     let now = now_ms();
     match lock().as_mut() {
         Some(s) => s.web.mqtt_on_message(topic, payload, now),
@@ -623,6 +704,10 @@ pub(super) fn mqtt_wait_ms() -> Option<u32> {
 }
 
 pub(super) fn mqtt_resync() {
+    #[cfg(feature = "transient4-storage")]
+    let Some(_admission) = MAINTENANCE.enter() else {
+        return;
+    };
     if let Some(s) = lock().as_mut() {
         s.web.mqtt_resync();
     }
@@ -630,6 +715,8 @@ pub(super) fn mqtt_resync() {
 
 /// Changed values for an active FlprogWebUI MQTT client.
 pub(super) fn mqtt_poll() -> Option<(String, Vec<u8>)> {
+    #[cfg(feature = "transient4-storage")]
+    let _admission = MAINTENANCE.enter()?;
     let now = now_ms();
     lock().as_mut().and_then(|s| s.web.mqtt_poll(now))
 }
@@ -750,6 +837,15 @@ fn get_blob(key: &str) -> Option<Vec<u8>> {
         if sys::nvs_get_blob(h, key.as_ptr(), core::ptr::null_mut(), &mut len) != 0 {
             return None;
         }
+        let max = match key.as_c_str().to_bytes() {
+            b"lhash" => 4,
+            b"layout" => crab_master_rs::web::MAX_LAYOUT,
+            b"net" => 4 + NET_FIELDS * 256,
+            _ => return None,
+        };
+        if len == 0 || len > max {
+            return None;
+        }
         let mut buf = vec![0u8; len];
         if sys::nvs_get_blob(h, key.as_ptr(), buf.as_mut_ptr().cast(), &mut len) != 0 {
             return None;
@@ -794,12 +890,12 @@ fn load_net() -> Option<NetSaved> {
     Some(NetSaved { sig, fields })
 }
 
-fn save_net(saved: &NetSaved) {
+fn save_net(saved: &NetSaved) -> bool {
     let mut bytes = saved.sig.to_le_bytes().to_vec();
     for field in &saved.fields {
         let f = &field.as_bytes()[..field.len().min(255)];
         bytes.push(f.len() as u8);
         bytes.extend_from_slice(f);
     }
-    set_blob("net", &bytes);
+    set_blob("net", &bytes)
 }

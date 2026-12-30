@@ -52,7 +52,7 @@ pub struct ZigbeeTree {
 pub struct ServiceItem {
     pub kind: String,
     pub title: String,
-    /// Id of the service block; `None` while the service is off (no block).
+    /// Id of the configured service block; settings may be present even while off.
     pub id: Option<String>,
     /// Switched on: the block is there (for the web interface: and its `enabled` is not false).
     pub on: bool,
@@ -162,6 +162,7 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
                 Some(b) if kind == WEB_UI => {
                     !matches!(b.params.get("enabled"), Some(ParamValue::Bool(false)))
                 }
+                Some(_) if kind == MQTT => p.mqtt_enabled(),
                 other => other.is_some(),
             };
             ServiceItem {
@@ -175,7 +176,7 @@ pub fn tree(p: &Project, lib: &Library) -> NetworkTree {
             }
         })
         .collect();
-    let has_mqtt = logic.blocks.iter().any(|b| b.kind == MQTT);
+    let has_mqtt = p.mqtt_enabled();
     let topics = logic
         .blocks
         .iter()
@@ -435,6 +436,13 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &ServiceEdit) -> Result<(), S
                 .filter(|b| b.kind == *kind)
                 .map(|b| b.id.clone())
                 .collect();
+            if kind == MQTT {
+                if *on && existing.is_empty() {
+                    hidden(p, kind)?;
+                }
+                p.config.run.mqtt_enabled = Some(*on);
+                return Ok(());
+            }
             // The web page is switched by a parameter: its settings and widgets stay.
             if kind == WEB_UI {
                 if let Some(id) = existing.first() {
@@ -456,7 +464,7 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &ServiceEdit) -> Result<(), S
             if !SPARKPLUG_KINDS.contains(&kind.as_str()) {
                 return Err(format!("«{kind}» — не блок Sparkplug B"));
             }
-            if !p.logic.blocks.iter().any(|b| b.kind == MQTT) {
+            if !p.mqtt_enabled() {
                 return Err("Сначала включите MQTT".into());
             }
             if kind == SPARKPLUG_NODE && p.logic.blocks.iter().any(|b| b.kind == SPARKPLUG_NODE) {
@@ -465,6 +473,9 @@ pub fn apply(p: &mut Project, lib: &Library, edit: &ServiceEdit) -> Result<(), S
             hidden(p, kind)
         }
         ServiceEdit::AddTopic { kind } => {
+            if !p.mqtt_enabled() {
+                return Err("Сначала включите MQTT".into());
+            }
             if !TOPIC_KINDS.contains(&kind.as_str()) {
                 return Err(format!("«{kind}» — не публикация и не подписка MQTT"));
             }

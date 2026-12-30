@@ -20,7 +20,7 @@ describe("Sparkplug under MQTT", () => {
   const render = (on: boolean) => renderToStaticMarkup(<NetworkTree
     network={{
       services: [{ kind: "wifi", title: "Wi-Fi", id: "wifi", on: true, placed: false, pullable: true },
-        { kind: "mqtt", title: "MQTT", id: on ? "mqtt" : null, on, placed: false, pullable: false }],
+        { kind: "mqtt", title: "MQTT", id: "mqtt", on, placed: false, pullable: false }],
       topics: [],
       sparkplug: [
         { kind: "sparkplug_node", id: "node", caption: "Plant", placed: true },

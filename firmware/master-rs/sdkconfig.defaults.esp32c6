@@ -6,3 +6,4 @@ CONFIG_MBEDTLS_CMAC_C=y
 CONFIG_MBEDTLS_SSL_PROTO_DTLS=y
 CONFIG_MBEDTLS_KEY_EXCHANGE_ECJPAKE=y
 CONFIG_MBEDTLS_ECJPAKE_C=y
+# C6 XIP is normally enabled with the default c6-aot Rust feature; shared I/D flash mapping in shim.c.

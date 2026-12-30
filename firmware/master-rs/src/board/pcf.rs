@@ -50,6 +50,7 @@ struct Chip {
     ok: bool,
     period_ms: u64,
     last: Option<Instant>,
+    last_successful_write: Option<Instant>,
     last_read: Option<Instant>,
     ready: bool,
 }
@@ -101,6 +102,7 @@ fn with_chip<R>(
                 ok: false,
                 period_ms: period,
                 last: None,
+                last_successful_write: None,
                 last_read: None,
                 ready: false,
             });
@@ -150,6 +152,39 @@ pub fn release(module: usize) {
     }
 }
 
+/// Called only after module execution is stopped. Includes writers that
+/// have lost an owner; an earlier ACK/read is insufficient. Require a
+/// successful SAFE_WORD write initiated at/after this boundary.
+pub(super) fn request_safe_all() -> Instant {
+    let mut table = TABLE.lock_scan();
+    let since = Instant::now();
+    CURRENT.store(NO_OWNER, Ordering::Relaxed);
+    for c in table.iter_mut().filter(|c| c.writer) {
+        c.want = SAFE_WORD;
+        c.owner = NO_OWNER;
+        c.sent = None;
+    }
+    since
+}
+
+pub(super) fn await_safe_all(since: Instant, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if TABLE.lock_scan().iter().filter(|c| c.writer).all(|c| {
+            c.want == SAFE_WORD
+                && c.sent == Some(SAFE_WORD)
+                && c.last_successful_write
+                    .is_some_and(|written| written >= since)
+        }) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn pin(v: i32, default: i32) -> i32 {
     if v == 0xFF {
         default
@@ -187,6 +222,7 @@ fn poll_all() {
             c.value = polled.value;
             c.ok = polled.ok;
             c.last = polled.last;
+            c.last_successful_write = polled.last_successful_write;
             c.last_read = polled.last_read;
             c.ready = polled.ready;
         }
@@ -215,6 +251,7 @@ fn poll(mut c: Chip, now: Instant) -> Chip {
         c.ok = send(&c, first);
         if c.writer && c.ok {
             c.sent = Some(first);
+            c.last_successful_write = Some(now);
         }
         c.last = Some(now);
         c.last_read = Some(now);
@@ -234,6 +271,7 @@ fn poll(mut c: Chip, now: Instant) -> Chip {
             c.last = Some(now);
             if c.ok {
                 c.sent = Some(c.want);
+                c.last_successful_write = Some(now);
             }
         }
     }

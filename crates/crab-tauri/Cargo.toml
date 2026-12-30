@@ -37,6 +37,7 @@ crab-app = { path = "../crab-app" }
 crab-core = { path = "../crab-core" }
 crab-ai = { path = "../crab-ai" }
 crab-build = { path = "../crab-build" }
+crab-update-host = { path = "../crab-update-host" }
 crab-debug = { path = "../crab-debug", features = ["serial", "net"] }
 crab-codegen = { path = "../crab-codegen" }
 crab-web = { path = "../crab-web" }

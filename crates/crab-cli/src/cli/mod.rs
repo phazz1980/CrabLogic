@@ -4,8 +4,11 @@ pub(crate) mod common;
 pub(crate) mod inspect;
 pub(crate) mod link;
 pub(crate) mod net;
+pub(crate) mod ota;
 pub(crate) mod project;
 pub(crate) mod pull;
+#[cfg(windows)]
+mod ota_enrollment;
 pub(crate) mod wasm;
 
 use std::path::PathBuf;
@@ -37,6 +40,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Обновить только ядро C6 по защищённому OTA. Логика остаётся прежней.
+    OtaCore {
+        /// Абсолютный путь к явно подготовленной конфигурации OTA
+        #[arg(long)]
+        config: PathBuf,
+        /// Продолжить уже начатую транзакцию
+        #[arg(long)]
+        resume: bool,
+    },
     /// Проверить схему проекта
     Check {
         /// Файл проекта .crab (или папка с ним)
@@ -91,6 +103,15 @@ enum Command {
         /// Залить модули на плату с мастер-прошивкой (если мастер умеет AOT, модули компилируются в .aot)
         #[arg(long)]
         upload: bool,
+        /// Обновить ядро по USB при необходимости; события прогресса для редактора
+        #[arg(long, requires = "upload", conflicts_with = "sheet")]
+        update_master: bool,
+        /// Обновить ядро независимо от совместимости схемы (только новый подписанный пакет).
+        #[arg(long, requires = "update_master")]
+        force_master: bool,
+        /// Подготовить C6 4 МБ к OTA, с полным проверенным USB-бэкапом и миграцией.
+        #[arg(long, requires_all = ["update_master", "port"], conflicts_with = "host")]
+        prepare_ota: bool,
         /// Порт платы, например COM3 (по умолчанию единственный найденный)
         #[arg(long, short, conflicts_with = "host")]
         port: Option<String>,
@@ -312,6 +333,7 @@ enum BoardAction {
 pub(crate) fn run() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Command::OtaCore { config, resume } => ota::run(&config, resume),
         Command::Check { project } => project::run_check(&project, cli.library.as_deref()),
         Command::Report {
             port,
@@ -392,6 +414,9 @@ pub(crate) fn run() -> ExitCode {
             sheet,
             watch,
             upload,
+            update_master,
+            force_master,
+            prepare_ota,
             port,
             host,
             require_aot,
@@ -410,6 +435,9 @@ pub(crate) fn run() -> ExitCode {
             UploadFlags {
                 require_aot,
                 allow_stop,
+                update_master,
+                force_master,
+                prepare_ota,
             },
         ),
         Command::Bench {
@@ -495,6 +523,16 @@ mod tests {
             needed: 8192,
             free: 4096,
         }
+    }
+
+    #[test]
+    fn force_master_is_explicit_and_needs_upload_and_update_master() {
+        let cli = Cli::try_parse_from(["crablogic", "gen-wasm", "p.crab", "--upload", "--update-master", "--force-master"]).unwrap();
+        assert!(matches!(cli.command, Command::GenWasm { force_master: true, update_master: true, .. }));
+        assert!(Cli::try_parse_from(["crablogic", "gen-wasm", "p.crab", "--force-master"]).is_err());
+        assert!(Cli::try_parse_from(["crablogic", "gen-wasm", "p.crab", "--upload", "--force-master"]).is_err());
+        let cli = Cli::try_parse_from(["crablogic", "gen-wasm", "p.crab", "--upload", "--update-master"]).unwrap();
+        assert!(matches!(cli.command, Command::GenWasm { force_master: false, .. }));
     }
 
     #[test]

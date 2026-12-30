@@ -44,6 +44,7 @@ mod types;
 mod uart;
 mod user_block;
 pub use user_block::MAX_BLOCK_CONFIG;
+mod watch;
 mod web;
 use block_emit::BlockEmit;
 pub(crate) use driver::OLD_F64;
@@ -103,9 +104,10 @@ const HW_DAC_WRITE: u32 = HW_BASE + 18;
 /// `crab.restart(op, a, b) -> i32`: asks the master to restart the board (`specs/restart`).
 const HW_RESTART: u32 = HW_BASE + 19;
 const HW_PARAM_I: u32 = HW_BASE + 20;
+const HW_TUNE_MASK: u32 = HW_BASE + 21;
 /// Placeholder of the module's own text append function (see `Emitter::append`), defined last.
 const APPEND_FN: u32 = HW_BASE - 1;
-const HW_NAMES: [&str; 21] = [
+const HW_NAMES: [&str; 22] = [
     "gpio_read",
     "gpio_write",
     "adc_read",
@@ -127,6 +129,7 @@ const HW_NAMES: [&str; 21] = [
     "dac_write",
     "restart",
     "param_i",
+    "tune_mask32",
 ];
 /// Bit of the pin number passed to `gpio_read` that asks for the pull-up.
 const PIN_PULLUP: i32 = 0x100;
@@ -142,11 +145,14 @@ const FAULT_VALUE: i32 = 3;
 const PIN_FAULT_VALUE_SHIFT: i32 = 16;
 /// `f32` scratch locals are numbered from here until `finish` knows how many `i32` ones there are.
 const F_LOCAL_BASE: u32 = 1000;
+// Placeholder for the numeric guard, passed to split pieces in parameter 1.
+const WATCH_NUMERIC: u32 = u32::MAX;
 
 /// Features the master firmware reports in `modcaps=` of its `stats` answer. The first version of the
 /// master had none of them; a module that uses one is listed in `WasmModule::needs`. A master that
 /// does not report a needed one has to be flashed again.
-pub const MASTER_CAPS: [&str; 15] = [
+pub const MASTER_CAPS: [&str; 17] = [
+    "tune_mask32",
     "math",
     "retain",
     "tag_text",
@@ -168,6 +174,8 @@ pub const MASTER_CAPS: [&str; 15] = [
     "restart",
     // `uart_read` on USB: the console input typed in the editor (`tin`).
     "uart_input",
+    // Multi-series graph layout/tag mapping is understood by the embedded renderer.
+    "web_chart_series",
 ];
 
 /// A finished module: the `.wasm` bytes and the text of `module.toml`.
@@ -227,6 +235,12 @@ impl Program<'_> {
         let module = self.sheet_module(sheet)?;
         let mut em = Emitter::new(self, &module);
         em.watch = watch;
+        if watch {
+            em.watch_flags = em.state_i();
+            for i in 0..5 {
+                em.watch_masks[i] = em.global(Ty::I, &ParamValue::Int(-1));
+            }
+        }
         // The configs of the displays come from the project; explicit ones win.
         em.configs = self.display_configs();
         em.configs.extend(self.lora_configs());
@@ -351,9 +365,13 @@ struct Emitter<'a, 'p> {
     peak_i: u32,
     peak_f: u32,
     watch: bool,
+    watch_flags: u32,
+    watch_masks: [u32; 5],
+    watch_groups: Vec<(u32, i32, u32, u32)>,
     watched: Vec<String>,
     watched_texts: Vec<String>,
     tune_params: Vec<TuneParam>,
+    tune_masks: Vec<u32>,
     /// Hardware imports the code calls (placeholders, see `HW_BASE`).
     hw: std::collections::BTreeSet<u32>,
     /// The code calls the module's own append function (`APPEND_FN`).
@@ -492,9 +510,13 @@ impl<'a, 'p> Emitter<'a, 'p> {
             peak_i: 0,
             peak_f: 0,
             watch: false,
+            watch_flags: 0,
+            watch_masks: [0; 5],
+            watch_groups: Vec::new(),
             watched: Vec::new(),
             watched_texts: Vec::new(),
             tune_params: Vec::new(),
+            tune_masks: Vec::new(),
             hw: Default::default(),
             uses_append: false,
             fault_counter: None,
@@ -681,6 +703,33 @@ impl<'a, 'p> Emitter<'a, 'p> {
         self.op(I::Call(if ty == Ty::F { TAG_SET_F } else { TAG_SET_I }));
     }
 
+    // watch_step(dt_ms, flags): numeric watches/force, live tuning, text watches.
+    // One immutable sample for the entire scan, including split pieces.
+    fn watch_if(&mut self, bit: i32, result: BlockType) {
+        if bit == 1 {
+            self.op(I::LocalGet(WATCH_NUMERIC));
+        } else {
+            self.op(I::GlobalGet(self.watch_flags));
+            self.c_i(bit);
+            self.op(I::I32And);
+        }
+        self.op(I::If(result));
+    }
+
+    // The mask is updated outside the module scan. No host call is needed
+    // for slots omitted by observation; forced slots are included separately.
+    fn watch_mask_if(&mut self, slot: usize, text: bool, result: BlockType) {
+        let group = if text { 4 } else { slot / 32 };
+        self.op(I::GlobalGet(self.watch_masks[group]));
+        self.c_i((1u32 << (slot % 32)) as i32);
+        self.op(I::I32And);
+        if !text {
+            self.op(I::LocalGet(WATCH_NUMERIC));
+            self.op(I::I32And);
+        }
+        self.op(I::If(result));
+    }
+
     fn watch_var(&mut self, name: &str, ty: Ty) {
         if !self.watch {
             return;
@@ -695,10 +744,14 @@ impl<'a, 'p> Emitter<'a, 'p> {
         if let Some(k) = slot {
             let t = self.tmp(ty);
             self.op(I::LocalSet(t));
+            self.watch_mask_if(k, false, BlockType::Result(ty.val()));
             self.c_i(k as i32);
             self.op(I::LocalGet(t));
             // The host answers with the value to use (a forced one while forcing).
             self.op(I::Call(if ty == Ty::F { OUTPUT_F } else { OUTPUT_I }));
+            self.op(I::Else);
+            self.op(I::LocalGet(t));
+            self.op(I::End);
         }
     }
 
@@ -942,11 +995,13 @@ impl<'a, 'p> Emitter<'a, 'p> {
             })
         });
         if let (true, Some(k)) = (self.watch, slot) {
+            self.watch_mask_if(k, false, BlockType::Empty);
             self.c_i(k as i32);
             self.op(I::GlobalGet(g));
             // The host answers with the value to use (a forced one while forcing).
             self.op(I::Call(if ty == Ty::F { OUTPUT_F } else { OUTPUT_I }));
             self.op(I::GlobalSet(g));
+            self.op(I::End);
         }
         if let Some((n, tag_ty)) = self.tag_of(&TagKind::Signal(label)) {
             self.c_i(n as i32);
@@ -1001,6 +1056,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
 
     fn step_body(&mut self) -> Result<(), WasmError> {
         self.fuel_check();
+        let after_fuel = self.code.len();
         self.op(I::GlobalGet(GLOBAL_NOW));
         self.op(I::LocalGet(0));
         self.op(I::I32Add);
@@ -1059,21 +1115,29 @@ impl<'a, 'p> Emitter<'a, 'p> {
         self.scratch_f = 0;
         self.sparkplug_command_setup()?;
         let blocks = self.module.blocks.clone();
+        let mut watch_run = watch::Run::default();
         for (k, bi) in blocks.into_iter().enumerate() {
             if k > 0 && k % BLOCKS_PER_CHUNK == 0 {
+                watch_run.finish(self);
                 self.cuts.push(self.code.len());
             }
             // A block's temporaries never outlive it: state lives in globals.
             self.scratch_i = 0;
             self.scratch_f = 0;
             let program = self.program;
+            let start = self.code.len();
             self.block(&program.blocks[bi])?;
             self.publish_outputs(&program.blocks[bi]);
+            if self.watch {
+                watch_run.block(self, start);
+            }
         }
+        watch_run.finish(self);
         self.array_watch();
         self.watch_text_vars();
         self.expander_flush();
         self.retain_save();
+        self.insert_tune_snapshot(after_fuel);
         Ok(())
     }
 
@@ -1210,7 +1274,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         for &h in &used {
             let name = HW_NAMES[(h - HW_BASE) as usize];
             let ty = match h {
-                HW_GPIO_READ | HW_ADC_READ | HW_PARAM_I => 0,
+                HW_GPIO_READ | HW_ADC_READ | HW_PARAM_I | HW_TUNE_MASK => 0,
                 HW_SENSOR_READ => 9,
                 HW_PCF_READ => 10,
                 HW_PCF_WRITE => 7,
@@ -1224,7 +1288,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             };
             imports.import("crab", name, EntityType::Function(ty));
             import_types.push(ty);
-            if h != HW_PARAM_I {
+            if !matches!(h, HW_PARAM_I | HW_TUNE_MASK) {
                 allow.push(format!("\"{name}\""));
             }
         }
@@ -1242,7 +1306,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
         let outputs_fn = period_fn + 1;
         let faults_fn = outputs_fn + 1;
         let tune_fn = period_fn + 2 + u32::from(self.fault_counter.is_some());
-        let wrap_base = tune_fn + u32::from(!self.tune_params.is_empty());
+        let step_fn = tune_fn + u32::from(!self.tune_params.is_empty());
+        let mask_fn = step_fn + u32::from(self.watch);
+        let wrap_base = mask_fn + u32::from(self.watch);
         // Blocks with their own `block.wasm` come last: per use, its shims, then its functions.
         let mut cursor = wrap_base + if aot { import_types.len() as u32 } else { 0 };
         let mut type_cursor = FIXED_TYPES;
@@ -1297,11 +1363,8 @@ impl<'a, 'p> Emitter<'a, 'p> {
         funcs.function(4);
         funcs.function(5);
         funcs.function(6);
-        for _ in &self.cuts {
-            funcs.function(5);
-        }
-        for _ in 0..groups {
-            funcs.function(5);
+        for _ in 0..self.cuts.len() + groups {
+            funcs.function(if self.watch { 2 } else { 5 });
         }
         if self.uses_append {
             funcs.function(11);
@@ -1313,6 +1376,10 @@ impl<'a, 'p> Emitter<'a, 'p> {
         }
         if !self.tune_params.is_empty() {
             funcs.function(0); // tune_type
+        }
+        if self.watch {
+            funcs.function(2); // step with watch flags
+            funcs.function(2); // watch_mask32(group, mask)
         }
         if aot {
             for &ty in &import_types {
@@ -1396,6 +1463,10 @@ impl<'a, 'p> Emitter<'a, 'p> {
         if !self.tune_params.is_empty() {
             exports.export("tune_type", ExportKind::Func, tune_fn);
         }
+        if self.watch {
+            exports.export("watch_step", ExportKind::Func, step_fn);
+            exports.export("watch_mask32", ExportKind::Func, mask_fn);
+        }
 
         let mut abi = Function::new([]);
         abi.instruction(&I::I32Const(ABI_VERSION))
@@ -1410,6 +1481,23 @@ impl<'a, 'p> Emitter<'a, 'p> {
         let mut pieces: Vec<Function> = Vec::new();
         for w in bounds.windows(2) {
             let mut f = Function::new_with_locals_types(locals.clone());
+            if self.watch && pieces.is_empty() {
+                // Keep the full sample for tuning/text. Decode the common numeric
+                // guard just once, so each output takes only local.get + if.
+                f.instruction(&I::LocalGet(1))
+                    .instruction(&I::GlobalSet(self.watch_flags))
+                    .instruction(&I::LocalGet(1))
+                    .instruction(&I::I32Const(1))
+                    .instruction(&I::I32And)
+                    .instruction(&I::I32Const(-1))
+                    .instruction(&I::I32Mul)
+                    .instruction(&I::LocalSet(1));
+            }
+            let local = |n| match n {
+                WATCH_NUMERIC => 1,
+                0 => 0,
+                _ => local(n) + u32::from(self.watch),
+            };
             for i in &self.code[w[0]..w[1]] {
                 match i {
                     I::Call(n) => f.instruction(&I::Call(target(*n))),
@@ -1426,23 +1514,27 @@ impl<'a, 'p> Emitter<'a, 'p> {
         // C stack on the board. Many pieces are therefore called through groups of `PIECES_PER_GROUP`.
         let rest = pieces.len() as u32;
         let mut group_fns: Vec<Function> = Vec::new();
+        let call_piece = |f: &mut Function, index| {
+            f.instruction(&I::LocalGet(0));
+            if self.watch {
+                f.instruction(&I::LocalGet(1));
+            }
+            f.instruction(&I::Call(first + 3 + index));
+        };
         if groups == 0 {
             for k in 0..rest {
-                step.instruction(&I::LocalGet(0));
-                step.instruction(&I::Call(first + 3 + k));
+                call_piece(&mut step, k);
             }
         } else {
             for g in 0..groups as u32 {
                 let mut f = Function::new([]);
                 let from = g * PIECES_PER_GROUP;
                 for k in from..rest.min(from + PIECES_PER_GROUP) {
-                    f.instruction(&I::LocalGet(0));
-                    f.instruction(&I::Call(first + 3 + k));
+                    call_piece(&mut f, k);
                 }
                 f.instruction(&I::End);
                 group_fns.push(f);
-                step.instruction(&I::LocalGet(0));
-                step.instruction(&I::Call(first + 3 + rest + g));
+                call_piece(&mut step, rest + g);
             }
         }
         step.instruction(&I::End);
@@ -1574,7 +1666,18 @@ impl<'a, 'p> Emitter<'a, 'p> {
 
         let mut code = CodeSection::new();
         code.function(&abi);
-        code.function(&step);
+        if self.watch {
+            // Standalone engines use the standard ABI and always observe everything.
+            let mut entry = Function::new([]);
+            entry
+                .instruction(&I::LocalGet(0))
+                .instruction(&I::I32Const(7))
+                .instruction(&I::Call(step_fn))
+                .instruction(&I::End);
+            code.function(&entry);
+        } else {
+            code.function(&step);
+        }
         code.function(&init);
         for p in &pieces {
             code.function(p);
@@ -1606,6 +1709,34 @@ impl<'a, 'p> Emitter<'a, 'p> {
         }
         if !self.tune_params.is_empty() {
             code.function(&self.tune_type_function());
+        }
+        if self.watch {
+            code.function(&step);
+            let mut mask = Function::new([]);
+            for (group, global) in self.watch_masks.iter().enumerate() {
+                mask.instruction(&I::LocalGet(0))
+                    .instruction(&I::I32Const(group as i32))
+                    .instruction(&I::I32Eq)
+                    .instruction(&I::If(BlockType::Empty))
+                    .instruction(&I::LocalGet(1))
+                    .instruction(&I::GlobalSet(*global));
+                // Selection changes are rare. Compute group checks here,
+                // rather than paying for mask comparisons on every scan.
+                for &(word, bits, all, any) in self.watch_groups.iter().filter(|g| g.0 == *global) {
+                    debug_assert_eq!(word, *global);
+                    mask.instruction(&I::LocalGet(1))
+                        .instruction(&I::I32Const(bits))
+                        .instruction(&I::I32And)
+                        .instruction(&I::GlobalSet(any))
+                        .instruction(&I::GlobalGet(any))
+                        .instruction(&I::I32Const(bits))
+                        .instruction(&I::I32Eq)
+                        .instruction(&I::GlobalSet(all));
+                }
+                mask.instruction(&I::Return).instruction(&I::End);
+            }
+            mask.instruction(&I::End);
+            code.function(&mask);
         }
         if aot {
             for (k, &ty) in import_types.iter().enumerate() {

@@ -36,6 +36,14 @@ pub fn preview_id(def: &BlockDef) -> String {
 /// harmless and stays.
 pub fn prepare(project: &Project, lib: &Library) -> Project {
     let mut project = project.without_disabled();
+    // The project archive stores ordinary blocks in logic.toml and web blocks
+    // in web.toml, then appends the latter when loading. Use that same stable
+    // partition even for a project still in the editor, so saving it cannot
+    // change generated module CRCs, debug slots or parameter indices.
+    project
+        .logic
+        .blocks
+        .sort_by_key(|block| crab_core::project::is_web_kind(&block.kind));
     apply_i2c_bus(&mut project, lib);
     for id in project.unused_tags(lib) {
         let output = project

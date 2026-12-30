@@ -1,3 +1,4 @@
+import { observationPorts, ObservedBlocksContext, type DebugObservationMode } from "@/logic/debugObservation";
 import {
   useCallback,
   useEffect,
@@ -67,6 +68,7 @@ import {
   type LogicZoomChoice,
 } from "@/logic/defaultZoom";
 
+const EMPTY_OBSERVED: ReadonlySet<string> = new Set();
 const nodeTypes = { block: BlockNode };
 /** Links are smooth steps whose width follows the simulation value of their source (SimEdge). */
 const edgeTypes = { sim: SimEdge };
@@ -99,6 +101,9 @@ export interface LogicCanvasProps {
   /** The simulation mode is on; its frames come from simStore. */
   simOn: boolean;
   debugOn: boolean;
+  debugObservationMode?: DebugObservationMode;
+  debugObservationAvailable?: boolean;
+  onDebugObservationMode?: (mode: DebugObservationMode) => void;
   onOpenDebugParams?: (blockId: string) => void;
   /** Sets a hand-set output of the simulation (errors are shown by the App). */
   onSimSet: SimSetFn;
@@ -265,6 +270,9 @@ function CanvasInner({
   onFocusMissed,
   simOn,
   debugOn,
+  debugObservationMode = "all",
+  debugObservationAvailable = false,
+  onDebugObservationMode,
   onOpenDebugParams,
   onSimSet,
   onOpenPage,
@@ -276,6 +284,24 @@ function CanvasInner({
   openPageRef.current = onOpenPage ?? (() => {});
   const openPage = useCallback((page: "web" | "screens", widget?: string) => openPageRef.current(page, widget), []);
   const [view, setView] = useState<LogicView | null>(null);
+  const [observedBlocks, setObservedBlocks] = useState<Set<string>>(new Set());
+  const [observedSignals, setObservedSignals] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (!debugOn) {
+      setObservedBlocks(new Set());
+      setObservedSignals(new Set());
+    }
+  }, [debugOn]);
+  const toggleObserved = (kind: "block" | "signal", value: string) => {
+    const set = kind === "block" ? setObservedBlocks : setObservedSignals;
+    set(prev => {
+      const next = new Set(prev);
+      if (debugObservationMode === "point" && next.has(value)) next.delete(value);
+      else next.add(value);
+      return next;
+    });
+    onDebugObservationMode?.("point");
+  };
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   /** The open right-click menu and the input whose constant is being typed. */
@@ -305,6 +331,12 @@ function CanvasInner({
   const numbers = useMemo(() => sheetNumbers(view?.sheets ?? [], view?.blocks ?? [], extra), [view, extra]);
   const sheet = numbers.includes(sheetProp) ? sheetProp : (numbers[0] ?? 1);
   const byId = useMemo(() => (view ? blocksById(view) : new Map<string, ViewBlock>()), [view]);
+  const observedPorts = useMemo(() => view ? observationPorts(view, debugObservationMode, sheet, observedBlocks, observedSignals) : null,
+    [view, debugObservationMode, sheet, observedBlocks, observedSignals]);
+  useEffect(() => {
+    if (!debugOn || !debugObservationAvailable || !view) return;
+    void invoke("debug_observation", { ports: observedPorts }).catch(e => setToast(errorText(e)));
+  }, [debugOn, debugObservationAvailable, view, observedPorts]);
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
   const defaultZoomRef = useRef(defaultZoom);
@@ -754,19 +786,29 @@ function CanvasInner({
     entries: CanvasMenuEntry[],
     target: { block: string; port?: ViewPort; side?: "in" | "out" },
   ) => {
-    if (debugOn && target.side === "out" && target.port && target.port.ty !== "string") {
-      const port = target.block + "." + target.port.name;
-      setMenu({ x, y, items: [{
-        label: "Добавить на график",
-        onSelect: () => void invoke("open_plot", { port }).catch((e) => setToast(errorText(e))),
-      }] });
-      return;
-    }
-    if (debugOn && !target.port) {
-      if (onOpenDebugParams) setMenu({ x, y, items: [{
-        label: "Свойства…",
-        onSelect: () => onOpenDebugParams(target.block),
-      }] });
+    if (debugOn) {
+      const items: MenuItem[] = [];
+      if (target.port) {
+        const key = target.block + "." + target.port.name;
+        const signal = target.side === "out" ? key : view?.links.find(l => l.to === key)?.from;
+        if (signal && debugObservationAvailable) {
+          items.push({
+            label: observedSignals.has(signal) && debugObservationMode === "point" ? "Убрать сигнал из наблюдения" : "Добавить сигнал в наблюдение",
+            onSelect: () => toggleObserved("signal", signal),
+          });
+        }
+        if (signal && target.port.ty !== "string") items.push({
+          label: "Добавить на график",
+          onSelect: () => void invoke("open_plot", { port: signal }).catch(e => setToast(errorText(e))),
+        });
+      } else {
+        if (debugObservationAvailable) items.push({
+          label: observedBlocks.has(target.block) && debugObservationMode === "point" ? "Убрать блок из наблюдения" : "Наблюдать блок и его связи",
+          onSelect: () => toggleObserved("block", target.block),
+        });
+        if (onOpenDebugParams) items.push({ label: "Свойства…", onSelect: () => onOpenDebugParams(target.block) });
+      }
+      if (items.length) setMenu({ x, y, items });
       return;
     }
     if (entries.length === 0) return;
@@ -799,6 +841,22 @@ function CanvasInner({
 
   const onEdgeContextMenu = (e: ReactMouseEvent, edge: Edge) => {
     e.preventDefault();
+    if (debugOn) {
+      const link = view?.links.find(l => l.to === edge.id);
+      if (!link) return;
+      const signal = link.from;
+      const items: MenuItem[] = [];
+      if (debugObservationAvailable) items.push({
+        label: observedSignals.has(signal) && debugObservationMode === "point" ? "Убрать сигнал из наблюдения" : "Добавить сигнал в наблюдение",
+        onSelect: () => toggleObserved("signal", signal),
+      });
+      if (link.ty !== "string") items.push({
+        label: "Добавить на график",
+        onSelect: () => void invoke("open_plot", { port: signal }).catch(e => setToast(errorText(e))),
+      });
+      if (items.length) setMenu({ x: e.clientX, y: e.clientY, items });
+      return;
+    }
     showMenu(e.clientX, e.clientY, linkMenu(edge.id), { block: edge.target });
   };
 
@@ -888,6 +946,7 @@ function CanvasInner({
                   ) : (
                     <WireBendContext.Provider value={onBend}>
                     <PulseProvider>
+                    <ObservedBlocksContext.Provider value={debugOn && debugObservationMode === "point" ? observedBlocks : EMPTY_OBSERVED}>
                     <ReactFlow
                       className="logic-canvas"
                       nodes={nodes}
@@ -949,6 +1008,7 @@ function CanvasInner({
                       {(simOn || debugOn) && <FlowPulses />}
                       {debugOn && view && <VisibleOutputs view={view} sheet={sheet} pane={paneRef} />}
                     </ReactFlow>
+                    </ObservedBlocksContext.Provider>
                     </PulseProvider>
                     </WireBendContext.Provider>
                   )}

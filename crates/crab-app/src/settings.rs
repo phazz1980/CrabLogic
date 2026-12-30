@@ -47,6 +47,11 @@ pub struct ProjectSettings {
     /// Network without a password is allowed (`[project] open_network`).
     #[serde(default)]
     pub open_network: bool,
+    #[serde(default)]
+    pub mqtt_ota_enabled: bool,
+    /// Read-only current service state, not a duplicate broker configuration.
+    #[serde(default)]
+    pub mqtt_service_enabled: bool,
     pub retain_settle_s: u32,
     pub retain_period_s: u32,
     pub period_ms: u32,
@@ -146,6 +151,8 @@ pub fn project_settings(project: &Project) -> ProjectSettings {
         host: project.config.board.host.clone(),
         password: project.config.project.password.clone(),
         open_network: project.config.project.open_network,
+        mqtt_ota_enabled: project.config.run.mqtt_ota_enabled,
+        mqtt_service_enabled: project.mqtt_enabled(),
         retain_settle_s: project.config.retain.settle_s,
         retain_period_s: project.config.retain.period_s,
         period_ms: project.config.run.period_ms,
@@ -179,6 +186,7 @@ pub fn apply_project_settings(project: &mut Project, next: &ProjectSettings) -> 
     project.config.board.host = non_empty(next.host.as_deref());
     project.config.project.password = next.password.clone();
     project.config.project.open_network = next.open_network;
+    project.config.run.mqtt_ota_enabled = next.mqtt_ota_enabled;
     project.config.retain.settle_s = next.retain_settle_s.min(MAX_RETAIN_S);
     project.config.retain.period_s = next.retain_period_s.min(MAX_RETAIN_S);
     project.config.run.period_ms = next.period_ms;

@@ -49,6 +49,9 @@ pub struct Live {
     /// The board supports high-frequency numeric capture (`caps=scope`).
     pub scope: bool,
     pub scope_mask: bool,
+    pub watch_mask: bool,
+    pub observation: Option<Observation>,
+    observation_rev: u64,
     /// Rounded average frequency for visible Boolean outputs.
     pub rate_hz: BTreeMap<usize, u32>,
     /// Table entries currently subscribed to `scope` capture.
@@ -96,12 +99,50 @@ pub struct Live {
 }
 
 impl Live {
+    pub fn observes(&self, index: usize) -> bool {
+        self.observation
+            .as_ref()
+            .is_none_or(|o| o.numbers.contains(&index))
+    }
+    pub fn observes_text(&self, index: usize) -> bool {
+        self.observation
+            .as_ref()
+            .is_none_or(|o| o.texts.contains(&index))
+    }
+
+    fn set_observation(&mut self, next: Option<Observation>) {
+        if self.observation == next {
+            return;
+        }
+        let old = core::mem::replace(&mut self.observation, next);
+        self.observation_rev = self.observation_rev.wrapping_add(1);
+        for i in 0..self.values.len() {
+            if old.as_ref().is_none_or(|o| o.numbers.contains(&i)) != self.observes(i) {
+                self.values[i] = None;
+                self.history[i].clear();
+                self.history_total[i] = self.history_total[i].saturating_add(HISTORY as u64 + 1);
+                self.rate_hz.remove(&i);
+            }
+        }
+        for i in 0..self.texts.len() {
+            if old.as_ref().is_none_or(|o| o.texts.contains(&i)) != self.observes_text(i) {
+                self.texts[i] = None;
+            }
+        }
+    }
+
     /// Console lines that came after the first `seen` ones (counted by `console_total`).
     pub fn console_after(&self, seen: u64) -> &[String] {
         let fresh = self.console_total.saturating_sub(seen);
         let fresh = usize::try_from(fresh).unwrap_or(usize::MAX);
         &self.console[self.console.len().saturating_sub(fresh)..]
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub numbers: Vec<usize>,
+    pub texts: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +176,8 @@ pub enum Command {
         precise: Vec<usize>,
         rate: Vec<usize>,
     },
+    /// None means full observation. Scope channels are included in selection by the editor.
+    Observe(Option<Observation>),
     Journal(bool),
     /// Bytes typed in the debug console (line ending included).
     TextIn(Vec<u8>),
@@ -232,7 +275,81 @@ struct Aux {
     /// Stable anchor mapping the board's `ev` millisecond clock to session seconds:
     /// `(board_ms, session_s)`. Keeps pulse intervals immune to USB/serial receive jitter.
     board_clock: Option<(u32, f64)>,
-    rate_prev: BTreeMap<usize, (u32, u32, u32)>,
+    rate_prev: BTreeMap<usize, RateWindow>,
+    observation_rev: u64,
+    rate_selection: Option<Observation>,
+}
+
+// Two seconds of cumulative rise counts, independent of USB poll jitter.
+const RATE_WINDOW_MS: u32 = 2000;
+const RATE_STOP_MS: u32 = 1000;
+#[derive(Debug, Default)]
+struct RateWindow {
+    points: VecDeque<(u32, u32, u32)>,
+    last_rise_ms: u32,
+}
+impl RateWindow {
+    fn observe(&mut self, now: u32, steps: u32, count: u32, old: Option<u32>) -> Option<u32> {
+        if let Some(&(ms, prev_steps, prev_count)) = self.points.back() {
+            let dt = now.wrapping_sub(ms);
+            // A gap of an entire rate window can span a board watch sleep.
+            if dt >= RATE_WINDOW_MS || steps < prev_steps || count < prev_count {
+                self.points.clear();
+                self.last_rise_ms = now;
+                self.points.push_back((now, steps, count));
+                return None;
+            }
+            if dt < 20 {
+                return old;
+            }
+            // A module output can register at most one rising transition in a step.
+            if count - prev_count > steps - prev_steps {
+                return old;
+            }
+            if count > prev_count {
+                self.last_rise_ms = now;
+            } else if old.is_some() && now.wrapping_sub(self.last_rise_ms) < RATE_STOP_MS {
+                self.points.push_back((now, steps, count));
+                while self.points.len() > 2 && now.wrapping_sub(self.points[1].0) >= RATE_WINDOW_MS
+                {
+                    self.points.pop_front();
+                }
+                return old;
+            }
+        } else {
+            self.last_rise_ms = now;
+        }
+        self.points.push_back((now, steps, count));
+        while self.points.len() > 2 && now.wrapping_sub(self.points[1].0) >= RATE_WINDOW_MS {
+            self.points.pop_front();
+        }
+        // Explicitly stop only after one whole second of board time without a rise.
+        if now.wrapping_sub(self.last_rise_ms) >= RATE_STOP_MS {
+            return None;
+        }
+        let (first_ms, _, first_count) = *self.points.front()?;
+        let dt = now.wrapping_sub(first_ms);
+        if dt < 150 {
+            return old;
+        }
+        if count - first_count < 2 {
+            return if dt >= RATE_WINDOW_MS { None } else { old };
+        }
+        let rate = f64::from(count - first_count) * 1000.0 / f64::from(dt);
+        // Entry/exit are deliberately different: an actual 5 Hz signal must not flicker.
+        let threshold = if old.is_some() { 3.5 } else { 4.5 };
+        if rate < threshold {
+            return if dt >= RATE_WINDOW_MS { None } else { old };
+        }
+        if let Some(hz) = old {
+            // Within one count of the window boundary, keep the established display.
+            if (rate - f64::from(hz)).abs() <= 750.0 / f64::from(dt) + 1e-6 {
+                return old;
+            }
+        }
+        // Once established, use the cumulative window, not one short poll.
+        Some(rate.round() as u32)
+    }
 }
 
 /// Debugging session with the master firmware: same shape as [`crate::Session`].
@@ -492,6 +609,7 @@ fn serve(
     let mut asked: Vec<usize> = Vec::new();
     let mut last_rx = Instant::now();
     let mut last_poll = Instant::now() - POLL;
+    let mut visible = None;
     let mut last_list = Instant::now() - LIST_EVERY;
     let mut last_info = Instant::now() - INFO_EVERY;
     let mut running: Vec<(String, u32)> = Vec::new();
@@ -557,7 +675,14 @@ fn serve(
                             }
                         }
                     }
-                    Ok(command) => send_command(command, table, modules, port, live)?,
+                    Ok(command) => {
+                        match &command {
+                            Command::Visible { .. } => visible = Some(command.clone()),
+                            Command::ScopeClear | Command::Scope { .. } => visible = None,
+                            _ => {}
+                        }
+                        send_command(command, table, modules, port, live)?;
+                    }
                     Err(TryRecvError::Empty) => break,
                 }
             }
@@ -592,10 +717,25 @@ fn serve(
                 POLL
             };
             if asked.is_empty() && last_poll.elapsed() >= interval && !poll_safe {
+                // A suspended PC or a stalled transport can outlive board
+                // subscriptions without fully disconnecting the session.
+                if last_poll.elapsed() >= Duration::from_secs(1) {
+                    if let Some(command) = &visible {
+                        send_command(command.clone(), table, modules, port, live)?;
+                    }
+                }
                 if aux.scope && has_scope {
                     port.write_all(b"scope read\n")?;
                 }
                 for (i, m) in modules.iter().enumerate() {
+                    let omitted = {
+                        let l = live.lock().expect("live state");
+                        l.observation.is_some()
+                            && !m.slots.iter().flatten().any(|&entry| l.observes(entry))
+                    };
+                    if omitted {
+                        continue;
+                    }
                     // Events first: the answer to `out` then never comes before older changes.
                     if aux.events {
                         port.write_all(format!("ev {}\n", m.name).as_bytes())?;
@@ -608,11 +748,20 @@ fn serve(
             // Text responses carry their own module and slot. They do not depend on the FIFO
             // used to match unnamed numeric replies.
             if aux.text_watch && last_text_poll.elapsed() >= POLL && !poll_safe {
-                if let Some(&(i, slot)) = text_slots.get(next_text) {
+                let chosen = {
+                    let l = live.lock().expect("live state");
+                    (0..text_slots.len()).find_map(|_| {
+                        let &(i, slot) = text_slots.get(next_text)?;
+                        next_text = (next_text + 1) % text_slots.len();
+                        modules[i].text_slots[slot]
+                            .filter(|&entry| l.observes_text(entry))
+                            .map(|_| (i, slot))
+                    })
+                };
+                if let Some((i, slot)) = chosen {
                     port.write_all(format!("text {} {}\n", modules[i].name, slot).as_bytes())?;
-                    next_text = (next_text + 1) % text_slots.len();
-                    last_text_poll = Instant::now();
                 }
+                last_text_poll = Instant::now();
             }
         }
         let n = port.read(&mut buf)?;
@@ -743,6 +892,7 @@ fn handle_line(
         l.events = aux.events;
         l.scope = aux.scope;
         l.scope_mask = caps.split(',').any(|c| c.trim() == "scope_mask");
+        l.watch_mask = caps.split(',').any(|c| c.trim() == "watch_mask");
         l.text_watch = Some(aux.text_watch);
         return false;
     }
@@ -864,6 +1014,9 @@ fn handle_line(
             let Some(Some(i)) = modules[m].slots.get(slot) else {
                 continue;
             };
+            if !l.observes(*i) {
+                continue;
+            }
             let Ok(raw) = u32::from_str_radix(word, 16) else {
                 continue;
             };
@@ -932,6 +1085,14 @@ fn handle_line(
     } else {
         text
     };
+    // Only an unnamed numeric reply consumes an entry. A delayed text
+    // sample must not shift another module's output into this module's slots.
+    if text == "err watch pending" || text == "err text pending" {
+        if text == "err watch pending" && !asked.is_empty() {
+            asked.remove(0);
+        }
+        return false;
+    }
     if text.starts_with("err no such module") {
         // The answer to the request for the oldest unanswered module.
         let name = asked
@@ -1153,7 +1314,7 @@ fn apply_events(
         let Some(Some(i)) = map.slots.get(slot) else {
             continue;
         };
-        if table.entries[*i].ty != SignalType::Bool {
+        if !l.observes(*i) || table.entries[*i].ty != SignalType::Bool {
             continue;
         }
         let age = f64::from(now.wrapping_sub(ms)) / 1000.0;
@@ -1171,7 +1332,7 @@ fn apply_events(
     }
     // The line goes on to board_now, so the chart does not stand still while nothing changes.
     for i in map.slots.iter().flatten() {
-        if table.entries[*i].ty != SignalType::Bool {
+        if !l.observes(*i) || table.entries[*i].ty != SignalType::Bool {
             continue;
         }
         let h = &mut l.history[*i];
@@ -1224,6 +1385,9 @@ fn apply_scope(
         else {
             continue;
         };
+        if !l.observes(i) {
+            continue;
+        }
         let Some(entry) = table.entries.get(i) else {
             continue;
         };
@@ -1272,6 +1436,16 @@ fn apply_rates(
     ) else {
         return false;
     };
+    if aux.observation_rev != l.observation_rev {
+        aux.observation_rev = l.observation_rev;
+        aux.rate_prev.retain(|i, _| {
+            aux.rate_selection
+                .as_ref()
+                .is_none_or(|o| o.numbers.contains(i))
+                && l.observes(*i)
+        });
+        aux.rate_selection = l.observation.clone();
+    }
     let mut changed = false;
     for word in words {
         let Some((slot, count)) = word.split_once(':') else {
@@ -1283,44 +1457,20 @@ fn apply_rates(
         let Some(i) = map.slots.get(slot).copied().flatten() else {
             continue;
         };
-        if table
-            .entries
-            .get(i)
-            .is_none_or(|e| e.ty != SignalType::Bool)
+        if !l.observes(i)
+            || table
+                .entries
+                .get(i)
+                .is_none_or(|e| e.ty != SignalType::Bool)
         {
             continue;
         }
-        let prev = aux.rate_prev.get(&i).copied();
-        if let Some((before_ms, before_steps, before_count)) = prev {
-            let dt = now.wrapping_sub(before_ms);
-            // A single rise in a 200 ms poll is not evidence of a 5 Hz signal.
-            // Accumulate short polls until two rises or the 5 Hz observation
-            // window. Clear a stopped fast signal after two missed periods.
-            let stopped = count == before_count
-                && l.rate_hz
-                    .get(&i)
-                    .is_some_and(|hz| dt.saturating_mul(*hz) >= 2000);
-            if dt < 400
-                && steps >= before_steps
-                && count >= before_count
-                && count - before_count < 2
-                && !stopped
-            {
-                continue;
-            }
-        }
-        aux.rate_prev.insert(i, (now, steps, count));
-        let hz = prev.and_then(|(before_ms, before_steps, before_count)| {
-            let dt = now.wrapping_sub(before_ms);
-            if dt == 0 || dt > 2000 || steps < before_steps || count < before_count {
-                return None;
-            }
-            if count - before_count < 2 {
-                return None;
-            }
-            let rate = f64::from(count - before_count) * 1000.0 / f64::from(dt);
-            (rate >= 5.0).then_some(rate.round() as u32)
-        });
+        let hz = aux.rate_prev.entry(i).or_default().observe(
+            now,
+            steps,
+            count,
+            l.rate_hz.get(&i).copied(),
+        );
         let old = match hz {
             Some(hz) => l.rate_hz.insert(i, hz),
             None => l.rate_hz.remove(&i),
@@ -1418,6 +1568,53 @@ fn send_command(
             b"rmax
 ",
         ),
+        Command::Observe(selection) => {
+            let crcs = {
+                let l = live.lock().expect("live state");
+                if !l.watch_mask || l.schema_matches != Some(true) {
+                    return Ok(());
+                }
+                l.module_crcs.clone()
+            };
+            for module in modules {
+                let Some(crc) = crcs.get(&module.name) else {
+                    continue;
+                };
+                let (numbers, texts) =
+                    selection.as_ref().map_or((u128::MAX, u32::MAX), |s| {
+                        let numbers = module.slots.iter().take(128).enumerate().fold(
+                            0u128,
+                            |mask, (slot, i)| {
+                                if i.is_some_and(|i| s.numbers.contains(&i)) {
+                                    mask | (1 << slot)
+                                } else {
+                                    mask
+                                }
+                            },
+                        );
+                        let texts = module.text_slots.iter().take(32).enumerate().fold(
+                            0u32,
+                            |mask, (slot, i)| {
+                                if i.is_some_and(|i| s.texts.contains(&i)) {
+                                    mask | (1 << slot)
+                                } else {
+                                    mask
+                                }
+                            },
+                        );
+                        (numbers, texts)
+                    });
+                port.write_all(
+                    format!(
+                        "watch mask {} {crc:08x} {numbers:x} {texts:x}\n",
+                        module.name
+                    )
+                    .as_bytes(),
+                )?;
+            }
+            live.lock().expect("live state").set_observation(selection);
+            Ok(())
+        }
         Command::Visible { precise, rate } => {
             {
                 let l = live.lock().expect("live state");
@@ -1507,7 +1704,10 @@ fn apply_text_sample(line: &str, modules: &[ModuleMap], live: &mut Live) -> bool
         .and_then(|m| m.text_slots.get(slot))
         .copied()
         .flatten();
-    let Some(target) = entry.and_then(|i| live.texts.get_mut(i)) else {
+    let Some(target) = entry
+        .filter(|&i| live.observes_text(i))
+        .and_then(|i| live.texts.get_mut(i))
+    else {
         return false;
     };
     let value = match word {
@@ -1550,6 +1750,8 @@ fn set_status(live: &Arc<Mutex<Live>>, connected: bool, status: String) {
         l.master_id = None;
         l.baud_rate = None;
         l.text_watch = None;
+        l.watch_mask = false;
+        l.set_observation(None);
         l.stats = None;
         l.uptime_ms = None;
         l.nvs = None;
@@ -1823,6 +2025,26 @@ mod tests {
         assert_eq!(l.values[1], Some(Value::Float(1.5)));
         assert_eq!(l.values[0], Some(Value::Int(7)));
         assert!(asked.is_empty());
+    }
+
+    #[test]
+    fn pending_snapshot_preserves_numeric_reply_order() {
+        let live = Arc::new(Mutex::new(Live::default()));
+        let mut asked = vec![0, 1];
+        for (line, remaining) in [("err text pending", 2), ("err watch pending", 1)] {
+            assert!(!handle_line(
+                line,
+                &table(),
+                &[],
+                &mut asked,
+                &mut Vec::new(),
+                &mut Aux::default(),
+                Instant::now(),
+                &live
+            ));
+            assert_eq!(asked.len(), remaining);
+        }
+        assert_eq!(asked, [1]);
     }
 
     #[test]
@@ -2169,6 +2391,57 @@ mod tests {
     }
 
     #[test]
+    fn sparse_observe_sends_crc_bound_mask_and_clears_omitted_values() {
+        let (table, modules, live) = (bool_table(), bool_module(), bool_live());
+        {
+            let mut l = live.lock().unwrap();
+            l.watch_mask = true;
+            l.schema_matches = Some(true);
+            l.module_crcs.insert(modules[0].name.clone(), 0xabcdef12);
+            l.values[0] = Some(Value::Bool(true));
+            l.values[1] = Some(Value::Bool(false));
+            l.history[1].push((1.0, 0.0));
+            l.rate_hz.insert(1, 100);
+        }
+        let mut wire = Wire(Vec::new());
+        send_command(
+            Command::Observe(Some(Observation {
+                numbers: vec![0],
+                texts: vec![],
+            })),
+            &table,
+            &modules,
+            &mut wire,
+            &live,
+        )
+        .unwrap();
+        assert_eq!(
+            wire.0,
+            format!("watch mask {} abcdef12 1 0\n", modules[0].name).as_bytes()
+        );
+        {
+            let l = live.lock().unwrap();
+            assert!(l.observes(0) && !l.observes(1));
+            assert_eq!(l.values[0], Some(Value::Bool(true)));
+            assert_eq!(l.values[1], None);
+            assert!(l.history[1].is_empty());
+            assert!(!l.rate_hz.contains_key(&1));
+        }
+        wire.0.clear();
+        send_command(Command::Observe(None), &table, &modules, &mut wire, &live).unwrap();
+        assert_eq!(
+            wire.0,
+            format!(
+                "watch mask {} abcdef12 {:x} ffffffff\n",
+                modules[0].name,
+                u128::MAX
+            )
+            .as_bytes()
+        );
+        assert!(live.lock().unwrap().observes(1));
+    }
+
+    #[test]
     fn panel_force_cannot_cross_usb_sessions() {
         let (table, modules, live) = (bool_table(), bool_module(), bool_live());
         let mut wire = Wire(Vec::new());
@@ -2335,14 +2608,65 @@ mod tests {
         ));
         assert_eq!(l.rate_hz.get(&0), Some(&100));
         assert!(!l.rate_hz.contains_key(&1), "numeric slot must not show Hz");
-        assert!(apply_rates(
+        assert!(!apply_rates(
             "sheet1 1300 1300 0:25",
             &table,
             &modules,
             &mut aux,
             &mut l
         ));
+        assert!(l.rate_hz.contains_key(&0));
+        assert!(apply_rates(
+            "sheet1 2150 2150 0:25",
+            &table,
+            &modules,
+            &mut aux,
+            &mut l
+        ));
         assert!(l.rate_hz.is_empty());
+    }
+
+    #[test]
+    fn five_hz_does_not_switch_back_to_boolean_on_window_boundary() {
+        for offset in [0, 37, 89, 173] {
+            let mut w = RateWindow::default();
+            let mut hz = None;
+            let mut ms = offset;
+            for n in 0..200 {
+                ms += [31, 47, 89, 53, 211, 61][n % 6];
+                hz = w.observe(ms, ms, ms / 200, hz);
+                if ms > 2500 {
+                    assert_eq!(hz, Some(5), "offset={offset}, ms={ms}");
+                }
+            }
+            assert_eq!(w.observe(ms + 250, ms + 250, ms / 200, hz), Some(5));
+            assert_eq!(w.observe(ms + 1000, ms + 1000, ms / 200, hz), None);
+        }
+    }
+
+    #[test]
+    fn rate_restarts_after_watch_lease_even_if_count_did_not_decrease() {
+        let mut w = RateWindow::default();
+        w.observe(10, 10, 0, None);
+        assert_eq!(w.observe(2010, 2010, 1, Some(50)), None);
+        assert_eq!(w.points.len(), 1);
+    }
+
+    #[test]
+    fn irregular_rate_polls_are_stable_and_short_gap_does_not_clear_frequency() {
+        let mut w = RateWindow::default();
+        let mut hz = None;
+        let mut ms = 0;
+        for n in 0..100 {
+            ms += [21, 57, 83, 34, 109][n % 5];
+            hz = w.observe(ms, ms, ms / 20, hz);
+            if ms > 1200 {
+                assert!((49..=51).contains(&hz.unwrap()), "{ms}: {hz:?}");
+            }
+        }
+        let count = ms / 20;
+        assert_eq!(w.observe(ms + 200, ms + 200, count, hz), hz);
+        assert_eq!(w.observe(ms + 1000, ms + 1000, count, hz), None);
     }
 
     #[test]

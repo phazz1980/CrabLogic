@@ -343,6 +343,9 @@ impl Emitter<'_, '_> {
             table.extend_from_slice(&[0; 12]);
         }
         layout.push_str("]}");
+        let chart_series = widgets.iter().any(|inst| {
+            inst.block.kind == "web_chart" && !self.text_param(inst, "series_owner").is_empty()
+        });
         if let Some(raw_dash) = &self.program.project.dashboard {
             if let Ok(mut dash_val) = serde_json::from_str::<serde_json::Value>(raw_dash) {
                 let id_to_idx: std::collections::HashMap<&str, usize> = widgets
@@ -350,21 +353,108 @@ impl Emitter<'_, '_> {
                     .enumerate()
                     .map(|(idx, inst)| (inst.block.id.as_str(), idx))
                     .collect();
+                // Every chart slot has an independently typed tag. Only the
+                // primary is a visible panel widget; other registered chart
+                // slots are referenced by its bind keys and tag slot indices.
+                let mut chart_tags = std::collections::BTreeMap::new();
+                let mut chart_binds = std::collections::BTreeMap::new();
+                for (idx, inst) in widgets.iter().enumerate() {
+                    if inst.block.kind != "web_chart" {
+                        continue;
+                    }
+                    let owner = self.text_param(inst, "series_owner");
+                    let (root, key) = if owner.is_empty() {
+                        (inst.block.id.clone(), "value".to_owned())
+                    } else {
+                        let parent = id_to_idx.get(owner.as_str()).and_then(|i| widgets.get(*i));
+                        if !parent.is_some_and(|p| {
+                            p.block.kind == "web_chart"
+                                && self.text_param(p, "series_owner").is_empty()
+                        }) {
+                            return Err(
+                                self.unsupported(inst, "у ряда графика отсутствует основной тег")
+                            );
+                        }
+                        let n = self.web_num(inst, "series_index") as u32;
+                        if n < 2 {
+                            return Err(self.unsupported(inst, "некорректный номер ряда графика"));
+                        }
+                        (owner, format!("value{n}"))
+                    };
+                    let bind: &mut serde_json::Map<String, serde_json::Value> =
+                        chart_binds.entry(root).or_default();
+                    if bind.insert(key, serde_json::json!(inst.block.id)).is_some() {
+                        return Err(self.unsupported(inst, "повторный номер ряда графика"));
+                    }
+                    let signal = self.web_num(inst, "signal") as i32;
+                    let integer =
+                        signal == 2 || (signal == 0 && self.web_num(inst, "integer") != 0.0);
+                    chart_tags.insert(
+                        inst.block.id.clone(),
+                        (
+                            idx,
+                            signal == 3,
+                            integer,
+                            self.web_num(inst, "period").max(1.0),
+                        ),
+                    );
+                }
+                let schema_backed_old_tags: std::collections::HashSet<String> = dash_val
+                    .get("tags")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tag| {
+                        tag.get("_crabId").and_then(|v| v.as_str())?;
+                        tag.get("name").and_then(|v| v.as_str()).map(str::to_owned)
+                    })
+                    .collect();
+                let mut chart_seen = std::collections::HashSet::new();
                 if let Some(arr) = dash_val.get_mut("widgets").and_then(|v| v.as_array_mut()) {
                     for item in arr {
                         if let Some(obj) = item.as_object_mut() {
-                            if let Some(id) = obj.get("id").and_then(|v| v.as_str()) {
-                                if let Some(&idx) = id_to_idx.get(id) {
+                            if let Some(id) =
+                                obj.get("id").and_then(|v| v.as_str()).map(str::to_owned)
+                            {
+                                if let Some(&idx) = id_to_idx.get(id.as_str()) {
                                     obj.insert("i".to_owned(), serde_json::json!(idx));
                                     let inst = widgets[idx];
-                                    if matches!(
+                                    if inst.block.kind == "web_chart" {
+                                        if let Some(bind) = chart_binds.get(&id) {
+                                            // Do not silently drop old dashboard-only lines that
+                                            // have no corresponding schema tag. Saving them again
+                                            // in the designer materializes the missing blocks.
+                                            if let Some(old) =
+                                                obj.get("bind").and_then(|b| b.as_object())
+                                            {
+                                                for (key, val) in old {
+                                                    if key != "value"
+                                                        && key.starts_with("value")
+                                                        && val.as_str().is_some_and(|n| {
+                                                            !n.is_empty()
+                                                                && !schema_backed_old_tags
+                                                                    .contains(n)
+                                                        })
+                                                        && !bind.contains_key(key)
+                                                    {
+                                                        return Err(self.unsupported(inst, "откройте веб-конструктор и сохраните график, чтобы создать недостающие теги"));
+                                                    }
+                                                }
+                                            }
+                                            obj.insert(
+                                                "bind".into(),
+                                                serde_json::Value::Object(bind.clone()),
+                                            );
+                                            chart_seen.insert(id.clone());
+                                        }
+                                    } else if matches!(
                                         inst.block.kind.as_str(),
                                         "web_input" | "web_select"
                                     ) {
                                         // Dashboard presentation may predate a schema-port edit.
                                         let integer = self.web_num(inst, "integer") != 0.0;
                                         if let Some(props) = obj
-                                            .entry("props")
+                                            .entry("props".to_owned())
                                             .or_insert_with(|| serde_json::json!({}))
                                             .as_object_mut()
                                         {
@@ -376,15 +466,79 @@ impl Emitter<'_, '_> {
                         }
                     }
                 }
-                if sys_net {
-                    if let Some(obj) = dash_val.as_object_mut() {
+                if chart_series
+                    && chart_binds
+                        .iter()
+                        .any(|(id, bind)| bind.len() > 1 && !chart_seen.contains(id))
+                {
+                    return Err(self.unsupported(ui, "сохраните график в веб-конструкторе"));
+                }
+                if let Some(obj) = dash_val.as_object_mut() {
+                    if let Some(tags) = obj
+                        .entry("tags".to_owned())
+                        .or_insert_with(|| serde_json::json!([]))
+                        .as_array_mut()
+                    {
+                        // Index comes from the registered ABI table only, never from project JSON.
+                        let mut seen = std::collections::HashSet::new();
+                        for tag in tags.iter_mut() {
+                            if let Some(t) = tag.as_object_mut() {
+                                t.remove("i");
+                                if let Some(name) =
+                                    t.get("name").and_then(|v| v.as_str()).map(str::to_owned)
+                                {
+                                    if let Some(&(idx, boolean, integer, period)) =
+                                        chart_tags.get(&name)
+                                    {
+                                        t.insert("i".into(), serde_json::json!(idx));
+                                        t.insert("s".into(), serde_json::json!(period));
+                                        t.insert(
+                                            "type".into(),
+                                            serde_json::json!(if boolean {
+                                                "bool"
+                                            } else {
+                                                "number"
+                                            }),
+                                        );
+                                        t.remove("cType");
+                                        if !boolean {
+                                            t.insert(
+                                                "cType".into(),
+                                                serde_json::json!(if integer {
+                                                    "int"
+                                                } else {
+                                                    "float"
+                                                }),
+                                            );
+                                        }
+                                        seen.insert(name);
+                                    }
+                                }
+                            }
+                        }
+                        for (name, &(idx, boolean, integer, period)) in &chart_tags {
+                            if !seen.contains(name) {
+                                let mut t = serde_json::json!({"name": name, "i": idx, "s": period, "type": if boolean { "bool" } else { "number" }, "writable": false});
+                                if !boolean {
+                                    t["cType"] =
+                                        serde_json::json!(if integer { "int" } else { "float" });
+                                }
+                                tags.push(t);
+                            }
+                        }
+                    }
+                    if sys_net {
                         obj.insert("sysNet".to_owned(), serde_json::json!(widgets.len()));
                     }
                 }
                 if let Ok(compact) = serde_json::to_string(&dash_val) {
                     layout = compact;
                 }
+            } else if chart_series {
+                return Err(self.unsupported(ui, "нужна корректная сохранённая веб-панель"));
             }
+        } else if chart_series {
+            return Err(self.unsupported(ui, "сохраните график в веб-конструкторе"));
         }
         if layout.len() > MAX_LAYOUT {
             return Err(self.unsupported(
@@ -447,31 +601,35 @@ impl Emitter<'_, '_> {
             .map(|i| i.block.id.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let mqtt_base: Option<String> =
-            program
-                .blocks
-                .iter()
-                .find(|i| i.block.kind == "mqtt")
-                .map(|mqtt_inst| {
-                    let raw_prefix = self.text_param(ui, "mqtt_prefix");
-                    let prefix = raw_prefix.trim().trim_matches('/');
-                    let prefix = if prefix.is_empty() {
-                        "flprog/webui"
-                    } else {
-                        prefix
-                    };
-                    let raw_id = self.text_param(ui, "mqtt_device_id");
-                    let mut dev_id = raw_id.trim();
-                    let fallback_id;
-                    if dev_id.is_empty() {
-                        fallback_id = self.text_param(mqtt_inst, "client_id");
-                        dev_id = fallback_id.trim();
-                    }
-                    if dev_id.is_empty() {
-                        dev_id = "esp_webui_1";
-                    }
-                    format!("{prefix}/{dev_id}")
-                });
+        let mqtt_base: Option<String> = program
+            .blocks
+            .iter()
+            .find(|i| {
+                i.block.kind == "mqtt" && program.project.config.run.mqtt_enabled != Some(false)
+            })
+            .map(|mqtt_inst| {
+                let raw_prefix = self.text_param(ui, "mqtt_prefix");
+                let prefix = raw_prefix.trim().trim_matches('/');
+                let prefix = if prefix.is_empty() {
+                    "flprog/webui"
+                } else {
+                    prefix
+                };
+                let raw_id = self.text_param(ui, "mqtt_device_id");
+                let mut dev_id = raw_id.trim();
+                let fallback_id;
+                if dev_id.is_empty() {
+                    fallback_id = self.text_param(mqtt_inst, "client_id");
+                    dev_id = fallback_id.trim();
+                }
+                if dev_id.is_empty() {
+                    dev_id = "esp_webui_1";
+                }
+                format!("{prefix}/{dev_id}")
+            });
+        if chart_series {
+            self.extras.insert("web_chart_series");
+        }
         let done = self.state_i();
         self.op(I::GlobalGet(done));
         self.op(I::I32Eqz);
@@ -614,27 +772,28 @@ impl Emitter<'_, '_> {
             .unwrap_or(0) as i32;
         // Fails for a widget the master cannot show yet.
         self.web_widget(inst)?;
-        // A widget with nothing linked (its images on the sheets carry the links) shows
-        // nothing of its own: it must not overwrite what an image wrote.
-        if inst.inputs.is_empty()
-            && matches!(
-                kind,
-                "web_led"
-                    | "web_icon"
-                    | "web_gauge"
-                    | "web_tank"
-                    | "web_value"
-                    | "web_chart"
-                    | "web_text"
-                    | "web_logger"
-            )
+        // A service definition or an unconnected image must never overwrite an actual writer
+        // with the compiler-generated default zero.
+        if crab_core::widget_blocks::is_web_sink(kind)
+            && !self
+                .program
+                .project
+                .logic
+                .widget_input_driven(inst.block, &inst.lib.def)
         {
             return Ok(true);
         }
         match kind {
             "web_led" | "web_icon" | "web_gauge" | "web_tank" | "web_value" | "web_chart" => {
                 let x = self.tmp_f();
-                self.input_as(inst, 0, Ty::F);
+                // The chart has mutually exclusive float and integer ports. The master
+                // still accepts graph values as f32 over the existing ABI.
+                let input = if kind == "web_chart" && inst.inputs.contains_key("in_b") {
+                    2
+                } else {
+                    usize::from(kind == "web_chart" && inst.inputs.contains_key("in_i"))
+                };
+                self.input_as(inst, input, Ty::F);
                 self.op(I::LocalSet(x));
                 self.net_call4(19, [A::C(idx), A::F(x), A::C(0), A::C(0)]);
                 self.op(I::Drop);

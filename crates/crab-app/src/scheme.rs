@@ -288,6 +288,159 @@ mod tests {
                 assert_eq!(b["decimals"], 2);
             }
         }
+
+        // This is the same batch the Dashboard sends after its Int selector changes.
+        assert!(post("/api/batch", &json!({"commands":[{"name":"set_params","args":{"id":"test_web_5","params":{"integer":true}}}]})).0);
+        let view = state.lock().unwrap().logic_view().unwrap();
+        let charts: Vec<_> = view
+            .blocks
+            .iter()
+            .filter(|b| b.kind == "web_chart")
+            .collect();
+        assert!(!charts.is_empty());
+        assert!(charts
+            .iter()
+            .all(|b| b.inputs.len() == 1 && b.inputs[0].name == "in_i" && b.inputs[0].ty == Int));
+        assert!(post("/api/batch", &json!({"commands":[{"name":"set_params","args":{"id":"test_web_5","params":{"integer":false}}}]})).0);
+        let view = state.lock().unwrap().logic_view().unwrap();
+        assert!(view
+            .blocks
+            .iter()
+            .filter(|b| b.kind == "web_chart")
+            .all(|b| b.inputs.len() == 1 && b.inputs[0].name == "in" && b.inputs[0].ty == Float));
+    }
+
+    #[test]
+    fn graph_series_are_separate_logic_choices_with_independent_ports() {
+        use crab_core::SignalType;
+        let state = pump_state();
+        let post = |url: &str, args: &Value| {
+            let reply = route(
+                &state,
+                "POST",
+                url,
+                "application/json",
+                args.to_string().as_bytes(),
+            );
+            let answer = json_of(&reply);
+            assert_eq!(answer["ok"], true, "{url}: {answer}");
+            answer["result"].clone()
+        };
+        let mut commands = Vec::new();
+        let series = [
+            ("graph", 1, 0, "in", SignalType::Float),
+            ("graph_i", 2, 2, "in_i", SignalType::Int),
+            ("graph_b", 3, 3, "in_b", SignalType::Bool),
+            ("graph_f", 1, 4, "in", SignalType::Float),
+        ];
+        for (id, signal, index, _, _) in series {
+            let owner = if index == 0 { "" } else { "graph" };
+            commands.push(json!({"name":"add_block","args":{"type":"web_chart","id":id,"params":{"signal":signal,"row":if index==0 {1}else{0},"series_owner":owner,"series_index":index}}}));
+        }
+        commands.push(json!({"name":"set_dashboard","args":{"dashboard":{"widgets":[{"id":"graph","type":"trend","bind":{"value":"graph","value2":"graph_i","value3":"graph_b","value4":"graph_f"}}]}}}));
+        post("/api/batch", &json!({"commands":commands}));
+        for (id, _, _, port, ty) in series {
+            assert!(state
+                .lock()
+                .unwrap()
+                .widget_choices(false)
+                .unwrap()
+                .iter()
+                .any(|w| w.id == id && !w.placed));
+            let r = post(
+                "/api/place_on_sheet",
+                &json!({"id":id,"sheet":1,"x":20,"y":20}),
+            );
+            let view = state.lock().unwrap().logic_view().unwrap();
+            let card = view.blocks.iter().find(|b| r["id"] == b.id).unwrap();
+            assert_eq!(card.inputs.len(), 1);
+            assert_eq!(card.inputs[0].name, port);
+            assert_eq!(card.inputs[0].ty, ty);
+        }
+        post(
+            "/api/batch",
+            &json!({"commands":[{"name":"rename_block","args":{"id":"graph_b","new_id":"graph_bool"}},{"name":"remove_tag","args":{"id":"graph_i"}}]}),
+        );
+        let schema = post("/api/get_schema", &json!({}));
+        let blocks = schema["logic"]["block"].as_array().unwrap();
+        assert!(blocks
+            .iter()
+            .any(|b| b["id"] == "graph_bool" && b["series_owner"] == "graph"));
+        assert!(!blocks
+            .iter()
+            .any(|b| b["id"] == "graph_i" || b["tag"] == "graph_i"));
+    }
+
+    #[test]
+    fn chart_primary_promotion_preserves_linked_children_after_archive_reopen() {
+        let state = pump_state();
+        let post = |url: &str, args: &Value| {
+            let answer = json_of(&route(
+                &state,
+                "POST",
+                url,
+                "application/json",
+                args.to_string().as_bytes(),
+            ));
+            assert_eq!(answer["ok"], true, "{url}: {answer}");
+            answer["result"].clone()
+        };
+        let mut commands = Vec::new();
+        for (id, index) in [("chart_old", 0), ("chart_keep", 2), ("chart_third", 3)] {
+            commands.push(json!({"name":"add_block","args":{"type":"web_chart","id":id,"params":{"signal":1,"row":if index==0 {1}else{0},"series_owner":if index==0 {""}else{"chart_old"},"series_index":index}}}));
+        }
+        post("/api/batch", &json!({"commands":commands}));
+        let mut linked = Vec::new();
+        for id in ["chart_old", "chart_keep", "chart_third"] {
+            let copy = post(
+                "/api/place_on_sheet",
+                &json!({"id":id,"sheet":1,"x":400,"y":100}),
+            );
+            let target = format!("{}.in", copy["id"].as_str().unwrap());
+            post("/api/connect", &json!({"from":"pressure.out","to":target}));
+            linked.push(target);
+        }
+        // Match the dashboard bridge batch, including child rename before promotion.
+        post(
+            "/api/batch",
+            &json!({"commands":[
+                {"name":"rename_block","args":{"id":"chart_keep","new_id":"chart_promoted"}},
+                {"name":"set_params","args":{"id":"chart_promoted","params":{"row":1,"series_owner":"","series_index":0}}},
+                {"name":"set_params","args":{"id":"chart_third","params":{"series_owner":"chart_promoted"}}},
+                {"name":"remove_tag","args":{"id":"chart_old"}},
+                {"name":"set_dashboard","args":{"dashboard":{"widgets":[{"id":"chart_promoted","type":"trend","bind":{"value":"chart_promoted","value3":"chart_third"}}]}}}
+            ]}),
+        );
+        {
+            let mut app = state.lock().unwrap();
+            let (name, bytes) = app.export_archive_bytes().unwrap();
+            app.open_archive_bytes(&name, &bytes).unwrap();
+        }
+        let view = state.lock().unwrap().logic_view().unwrap();
+        assert!(!view.links.iter().any(|l| l.to == linked[0]));
+        assert!(view
+            .links
+            .iter()
+            .any(|l| l.from == "pressure.out" && l.to == linked[1]));
+        assert!(view
+            .links
+            .iter()
+            .any(|l| l.from == "pressure.out" && l.to == linked[2]));
+        let schema = post("/api/get_schema", &json!({}));
+        let blocks = schema["logic"]["block"].as_array().unwrap();
+        assert!(blocks.iter().any(|b| b["id"] == "chart_promoted"
+            && b["series_owner"] == ""
+            && b["series_index"] == 0));
+        assert!(blocks
+            .iter()
+            .any(|b| b["id"] == "chart_third" && b["series_owner"] == "chart_promoted"));
+        assert!(!blocks
+            .iter()
+            .any(|b| b["id"] == "chart_old" || b["tag"] == "chart_old"));
+        assert_eq!(
+            schema["dashboard"]["widgets"][0]["bind"],
+            json!({"value":"chart_promoted","value3":"chart_third"})
+        );
     }
 
     #[test]

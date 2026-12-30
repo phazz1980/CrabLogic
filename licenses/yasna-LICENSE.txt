@@ -1,0 +1,4 @@
+yasna 0.5.2 — Copyright 2016 Masaki Hara.
+Distributed at your option under MIT or Apache License 2.0.
+The Apache-2.0 license text is included in this distribution.
+See https://github.com/qnighy/yasna.rs for upstream source and licenses.

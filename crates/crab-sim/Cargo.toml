@@ -17,6 +17,7 @@ serde.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 crab-sparkplug = { path = "../crab-sparkplug" }
 wat = "1.263.0"
 crab-codegen = { path = "../crab-codegen" }

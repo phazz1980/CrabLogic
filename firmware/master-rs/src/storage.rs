@@ -12,6 +12,11 @@ use core::fmt;
 
 use crate::wamr::ExecutionMode;
 
+#[path = "storage_extents.rs"]
+pub mod extents;
+#[path = "storage_upload.rs"]
+pub mod upload;
+
 /// Flash erase unit; areas start on its boundary.
 pub const SECTOR: usize = 4096;
 /// Bytes of an area before the image. A multiple of 16: AOT text must be aligned.

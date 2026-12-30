@@ -84,9 +84,12 @@ pub struct StubIo {
     pub i2c_regs: Vec<u8>,
     /// Level lengths, µs, a pulse measurement (`bus` op 65) gives; the answer is their count.
     pub pulse_in: Vec<u16>,
-    /// The pulse counter (`bus` ops 70-73): the value `count_read` gives; `count_clear` zeroes it.
-    /// `count_open` always gives counter 0.
+    /// The pulse counter (`bus` ops 70-74): the value `count_read` gives; `count_clear` zeroes it.
     pub count: i32,
+    /// What `count_open` returns (normally counter 0, or a negative resource error).
+    pub count_open_result: i32,
+    /// What `count_kind` reports: default hardware PCNT (1), 2 for software GPIO counting.
+    pub count_kind: Option<i32>,
     /// What `count_period` gives next, `(edges, sum of their intervals in µs)`; taken by the call.
     pub count_period: (i32, i32),
     /// Display chips on the I²C bus: writes (op 21) to their address go to the model, which keeps
@@ -487,7 +490,8 @@ impl StubIo {
                     -4
                 }
             }
-            70 => 0,
+            40 => self.now_ms.wrapping_mul(1000) as i32,
+            70 => self.count_open_result,
             71 => self.count,
             72 => {
                 self.count = 0;
@@ -501,6 +505,7 @@ impl StubIo {
                     -4
                 }
             }
+            74 => self.count_kind.unwrap_or(1),
             20 if !self.displays.is_empty() => 0,
             // An empty queued write asks whether the previous one went out: on the PC it did.
             24 if call[3] == 0 => 1,

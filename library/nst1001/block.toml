@@ -1,0 +1,38 @@
+[block]
+type = "nst1001"
+name = "NST1001"
+symbol = "NST1001"
+group = "Датчики"
+description = "Цифровой датчик температуры NOVOSENSE NST1001, аппаратный счёт импульсов PCNT без ожидания."
+memory = true
+
+[[output]]
+name = "temp"
+type = "float"
+fast = true
+sim = 21.5
+description = "Последняя принятая температура, °C"
+
+[[output]]
+name = "ok"
+type = "bool"
+sim = true
+description = "Есть свежее достоверное измерение"
+
+[[output]]
+name = "new_data"
+type = "bool"
+sim = false
+description = "Импульс на один шаг при принятии нового измерения"
+
+[[output]]
+name = "error"
+type = "int"
+sim = 0
+description = "0 — норма, 1 — синхронизация, 2 — нет PCNT, 3 — счётчик недоступен, 4 — слишком долгий шаг, 5 — неверный кадр, 6 — нет показаний, 7 — ошибка счётчика"
+
+[[param]]
+name = "pin"
+type = "pin"
+mode = "in"
+description = "DQ датчика, эксклюзивный цифровой вход (внешний резистор 4,7 кОм к 3,3 В)"

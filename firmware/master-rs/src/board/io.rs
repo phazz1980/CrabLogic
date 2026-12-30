@@ -6,12 +6,38 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+use crab_master_rs::maintenance::Gate;
 use crab_master_rs::protocol::{parse_command, Command, Event, Input};
 
 use super::spin::Spin;
 use super::{snapshot, usb, CHUNK};
 
 const IO_STACK: usize = 4096;
+#[cfg(feature = "scan-profile")]
+pub(super) static PROFILE: Spin<crab_master_rs::profile::Window> =
+    Spin::new(crab_master_rs::profile::Window::IDLE);
+
+#[cfg(feature = "scan-profile")]
+fn answer_profile() {
+    use crab_master_rs::profile::{FIELDS, N};
+    let mut window = PROFILE.lock_wait();
+    if window.state() != "ready" {
+        let state = window.state();
+        drop(window);
+        return println!("err profile {state}");
+    }
+    println!(
+        "profile n={N} elapsed_us={} min p50 p95 max",
+        window.elapsed_us()
+    );
+    for (i, name) in FIELDS.iter().enumerate() {
+        if let Some([min, median, p95, max]) = window.summary(i) {
+            println!("{name} {min} {median} {p95} {max}");
+        }
+    }
+    println!("ok");
+}
+
 /// How long a read of the port waits for the first byte, milliseconds: also how late an answer
 /// of the scan may go out.
 const READ_WAIT_MS: u32 = 2;
@@ -26,7 +52,10 @@ mod baud {
     static LAST: AtomicU32 = AtomicU32::new(0);
 
     fn renew() {
-        LAST.store((super::super::devices::millis() as u32).max(1), Ordering::Relaxed);
+        LAST.store(
+            (super::super::devices::millis() as u32).max(1),
+            Ordering::Relaxed,
+        );
     }
 
     fn restore() {
@@ -69,6 +98,45 @@ static INPUT: Mutex<Option<Input>> = Mutex::new(None);
 const TO_SCAN_MAX: usize = 64;
 /// Commands and chunks for the scan, oldest first.
 static TO_SCAN: Spin<VecDeque<Event>> = Spin::new(VecDeque::new());
+static COMMANDS: Gate = Gate::new();
+
+/// Stop admissions and wait out even the direct I/O commands (NVS, project
+/// reads and coredump operations). This is one-way for the current boot.
+/// A full queue cannot deadlock the drain: its sender observes CLOSED.
+pub(super) fn freeze(timeout: std::time::Duration) -> bool {
+    COMMANDS.close();
+    let deadline = std::time::Instant::now() + timeout;
+    while !COMMANDS.drained() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // No further admissions and all previous queue insertions have finished.
+    // Use bounded tries: the scan must not spin above a preempted task.
+    loop {
+        if let Some(mut q) = TO_SCAN.try_lock() {
+            q.clear();
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    loop {
+        if let Ok(mut input) = INPUT.try_lock() {
+            if let Some(input) = input.as_mut() {
+                input.clear();
+            }
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
 
 /// Runs `f` on the parser of the port.
 pub fn with_input<R>(f: impl FnOnce(&mut Input) -> R) -> R {
@@ -118,7 +186,8 @@ fn run() {
 }
 
 /// The longest USB line held back while a network client is logged in.
-const HELD_MAX: usize = 160;
+// Includes the 303-byte signed USB time proof even with a network client active.
+const HELD_MAX: usize = 320;
 
 /// USB has priority over the network (`specs/ota`, phase 1b): while a network client is logged
 /// in, USB bytes are held until a whole line arrives. A printable, non-empty line drops the
@@ -162,6 +231,9 @@ pub fn feed(bytes: &[u8], from_net: bool) {
 
 fn feed_events(bytes: &[u8], from_net: bool, events: &mut Vec<Event>) {
     with_input(|input| {
+        if COMMANDS.closed() {
+            return;
+        }
         // A client dropped for USB: its last bytes must not reach the parser USB now owns.
         if from_net && !super::netcmd::active() {
             return;
@@ -180,7 +252,26 @@ fn feed_events(bytes: &[u8], from_net: bool, events: &mut Vec<Event>) {
 }
 
 fn handle(event: Event, from_net: bool) {
+    let Some(_admission) = COMMANDS.enter() else {
+        return;
+    };
     if let Event::Line(line) = &event {
+        #[cfg(feature = "transient4-control")]
+        if !from_net && (super::ota_boot::trusted_clock::handle(line)
+            || super::ota_boot::usb_request(line)) {
+            return;
+        }
+        #[cfg(feature = "scan-profile")]
+        if !from_net {
+            match line.as_str() {
+                "profile start" => {
+                    PROFILE.lock_wait().start();
+                    return println!("ok");
+                }
+                "profile read" => return answer_profile(),
+                _ => {}
+            }
+        }
         #[cfg(chip = "esp32")]
         if !from_net && baud::handle(line) {
             return;
@@ -219,12 +310,28 @@ fn handle(event: Event, from_net: bool) {
             }
             Ok(Command::List) => return snapshot::answer_list(),
             Ok(Command::Info) => return snapshot::answer_info(),
+            Ok(Command::Outputs { ref name, .. }) if !snapshot::wake(name) => {
+                return println!("err watch pending")
+            }
+            Ok(Command::DebugText { ref name, .. }) if !snapshot::wake(name) => {
+                return println!("err text pending")
+            }
             Ok(Command::Outputs { name, count }) => return snapshot::answer_outputs(&name, count),
             Ok(Command::DebugText { name, slot }) => {
                 return snapshot::answer_debug_text(&name, slot)
             }
             Ok(Command::Events { name }) => return snapshot::answer_events(&name),
-            Ok(Command::ScopeMask { name, numbers, bits }) => return snapshot::scope_mask(&name, numbers, bits),
+            Ok(Command::WatchSelect {
+                name,
+                crc,
+                numbers,
+                texts,
+            }) => return snapshot::watch_select(&name, crc, numbers, texts),
+            Ok(Command::ScopeMask {
+                name,
+                numbers,
+                bits,
+            }) => return snapshot::scope_mask(&name, numbers, bits),
             Ok(Command::ScopeAdd { name, slot }) => return snapshot::scope_add(&name, slot),
             Ok(Command::ScopeDel { name, slot }) => return snapshot::scope_del(&name, slot),
             Ok(Command::ScopeClear) => return snapshot::scope_clear(),
@@ -244,6 +351,9 @@ fn handle(event: Event, from_net: bool) {
     }
     let mut event = Some(event);
     while let Some(e) = event.take() {
+        if COMMANDS.closed() {
+            return;
+        }
         let mut q = TO_SCAN.lock_wait();
         if q.len() < TO_SCAN_MAX {
             q.push_back(e);

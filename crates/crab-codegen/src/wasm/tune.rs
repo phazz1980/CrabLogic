@@ -6,7 +6,49 @@ use crab_core::library::ParamDef;
 use crab_debug::tune::{tune_word_indexes, TuneKind, MAX_TUNE_PARAMS};
 use crab_debug::Value;
 
+const GROUP: usize = 32;
+
 impl Emitter<'_, '_> {
+    /// Sample once after the fuel check, before any conditional block.
+    /// Globals are shared across all the functions of a split step.
+    pub(super) fn insert_tune_snapshot(&mut self, at: usize) {
+        if self.tune_masks.is_empty() {
+            return;
+        }
+        let mut prefix = Vec::new();
+        for (group, &global) in self.tune_masks.iter().enumerate() {
+            prefix.extend([
+                I::GlobalGet(self.watch_flags),
+                I::I32Const(2),
+                I::I32And,
+                I::If(BlockType::Result(ValType::I32)),
+                I::I32Const(group as i32),
+                I::Call(HW_TUNE_MASK),
+                I::Else,
+                I::I32Const(0), // A reset must invalidate the last nonempty mask.
+                I::End,
+                I::GlobalSet(global),
+            ]);
+        }
+        for cut in &mut self.cuts {
+            *cut += prefix.len();
+        }
+        self.code.splice(at..at, prefix);
+    }
+
+    fn tune_present(&mut self, slot: usize) {
+        let group = slot / GROUP;
+        if group == self.tune_masks.len() {
+            let g = self.state_i();
+            self.tune_masks.push(g);
+        }
+        let g = self.tune_masks[group];
+        let bit = slot % GROUP;
+        self.op(I::GlobalGet(g));
+        self.c_i(1 << bit);
+        self.op(I::I32And);
+    }
+
     /// Called only at runtime parameter reads, never at build-time constant reads.
     pub(super) fn tuned_value(&mut self, inst: &Instance, p: &ParamDef, default: f64) -> bool {
         if !self.watch
@@ -76,10 +118,10 @@ impl Emitter<'_, '_> {
         };
 
         let ty = Ty::of_kind(p.kind);
-        let (present, word) = tune_word_indexes(slot);
+        let (_, word) = tune_word_indexes(slot);
+        self.hw.insert(HW_TUNE_MASK);
         self.hw.insert(HW_PARAM_I);
-        self.c_i(present);
-        self.op(I::Call(HW_PARAM_I));
+        self.tune_present(slot);
         self.choose(
             ty,
             |e| {

@@ -100,7 +100,7 @@ fn bench_section(app: &EditorApp, ui: &mut Ui, actions: &mut Vec<NetAction>) {
     {
         actions.push(NetAction::BenchOffline(offline));
     }
-    if doc.project.logic.blocks.iter().any(|b| b.kind == MQTT) {
+    if doc.project.mqtt_enabled() {
         let mut down = sim.broker_down();
         if ui
             .checkbox(&mut down, crate::i18n::tr("Брокер не отвечает"))
@@ -128,6 +128,7 @@ fn service(
     let web_switch = kind == WEB_UI && block.is_some();
     let mut on = match block {
         Some(b) if web_switch => !matches!(b.params.get("enabled"), Some(ParamValue::Bool(false))),
+        Some(_) if kind == MQTT => doc.project.mqtt_enabled(),
         _ => block.is_some(),
     };
     let toggle = |on: bool, actions: &mut Vec<NetAction>| match block {
@@ -196,7 +197,13 @@ fn service(
             }
             if block.is_some() && ui.button(crate::i18n::tr("Блок целиком удалить")).clicked()
             {
-                actions.push(NetAction::Toggle { kind, on: false });
+                if kind == MQTT {
+                    if let Some(b) = block {
+                        actions.push(NetAction::Remove(b.id.clone()));
+                    }
+                } else {
+                    actions.push(NetAction::Toggle { kind, on: false });
+                }
                 ui.close();
             }
         });
@@ -222,7 +229,7 @@ fn service(
             actions.push(NetAction::Designer);
         }
     });
-    if block.is_some() && (kind == WEB_UI || kind == MQTT) {
+    if block.is_some() && (kind == WEB_UI || (kind == MQTT && on)) {
         ui.indent(("net_sub", kind), |ui| {
             if kind == WEB_UI {
                 pages_section(app, ui, actions);
@@ -481,6 +488,14 @@ pub fn apply(app: &mut EditorApp, actions: Vec<NetAction>) {
             NetAction::Toggle { kind, on } => {
                 let Some(doc) = &mut app.doc else { return };
                 let result = doc.edit(&lib, None, |p| {
+                    if kind == MQTT {
+                        if on && !p.logic.blocks.iter().any(|b| b.kind == MQTT) {
+                            let id = p.add_block(&lib, kind, pos)?;
+                            p.layout.blocks.remove(&id);
+                        }
+                        p.config.run.mqtt_enabled = Some(on);
+                        return Ok(());
+                    }
                     if on {
                         let id = p.add_block(&lib, kind, pos)?;
                         // The block waits in the panel until it is dragged onto a sheet.

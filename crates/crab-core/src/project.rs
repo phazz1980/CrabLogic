@@ -167,6 +167,13 @@ pub struct RunConfig {
     /// Keep the project setup but do not start Modbus in its compiled modules.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modbus_enabled: Option<bool>,
+    /// Keep MQTT and Sparkplug settings and links, but do not run their services.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mqtt_enabled: Option<bool>,
+    /// Explicit opt-in for authenticated remote firmware maintenance.
+    /// Missing in older projects means false; disabling MQTT overrides it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mqtt_ota_enabled: bool,
     /// Keep configured blocks but stop emitting their Zigbee operations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zigbee_enabled: Option<bool>,
@@ -177,8 +184,26 @@ impl Default for RunConfig {
         Self {
             period_ms: DEFAULT_PERIOD_MS,
             modbus_enabled: None,
+            mqtt_enabled: None,
+            mqtt_ota_enabled: false,
             zigbee_enabled: None,
         }
+    }
+}
+
+/// Existing controller MQTT settings reused by the desktop maintenance
+/// connection. This type deliberately has no Debug or Serialize (password).
+pub struct MqttMaintenanceBroker {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    pub keep_alive: u16,
+}
+impl Drop for MqttMaintenanceBroker {
+    fn drop(&mut self) {
+        // Best effort; no broker credentials are copied to a project/profile.
+        self.password.clear();
     }
 }
 
@@ -329,6 +354,40 @@ pub struct Project {
 impl Project {
     pub fn has_zigbee_controller(&self) -> bool {
         crate::pins::Chip::of_board(&self.config.board) == Some(crate::pins::Chip::Esp32C6)
+    }
+
+    /// Old projects are enabled when they contain an MQTT block.
+    pub fn mqtt_enabled(&self) -> bool {
+        self.config.run.mqtt_enabled != Some(false)
+            && self.logic.blocks.iter().any(|b| b.kind == "mqtt")
+    }
+
+    pub fn mqtt_ota_enabled(&self) -> bool {
+        self.config.run.mqtt_ota_enabled && self.mqtt_enabled()
+    }
+    /// One source of truth: the controller MQTT block and its existing
+    /// local secret store. The host uses a new MQTT client id so it never
+    /// disconnects the controller's ordinary telemetry session.
+    pub fn mqtt_maintenance_broker(
+        &self, library: &crate::Library, local: &crate::LocalValues,
+    ) -> std::result::Result<Option<MqttMaintenanceBroker>,String> {
+        if !self.mqtt_ota_enabled() { return Ok(None); }
+        let mut blocks=self.logic.blocks.iter().filter(|b| b.kind=="mqtt");
+        let block=blocks.next().ok_or_else(|| "Нет MQTT контроллера.".to_owned())?;
+        if blocks.next().is_some() {return Err("Несколько MQTT контроллеров.".to_owned());}
+        let def=library.resolve(&self.logic,block).ok_or_else(||"Нет определения MQTT.".to_owned())?;
+        let mut block=block.clone();
+        local.fill_block(&def.def,&mut block);
+        let value=|name:&str| block.params.get(name).or_else(||def.def.param(name).and_then(|p|p.default.as_ref()));
+        let text=|name:&str| match value(name) {Some(crate::ParamValue::Text(s))=>s.clone(),_=>String::new()};
+        let number=|name:&str| match value(name) {Some(crate::ParamValue::Int(n))=>u16::try_from(*n).ok(),_=>None};
+        let host=text("broker");let port=number("port").filter(|p|*p>0).ok_or_else(||"Некорректный MQTT-порт.".to_owned())?;
+        let user=text("user");let password=text("password");
+        let keep_alive=number("keepalive").filter(|n|(5..=600).contains(n)).ok_or_else(||"Некорректный MQTT keepalive.".to_owned())?;
+        if host.is_empty() || host.len()>64 || host.contains("://") || user.len()>64 || password.len()>64 {
+            return Err("Некорректные настройки MQTT контроллера.".to_owned());
+        }
+        Ok(Some(MqttMaintenanceBroker{host,port,user,password,keep_alive}))
     }
 
     pub fn zigbee_enabled(&self) -> bool {

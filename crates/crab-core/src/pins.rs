@@ -667,6 +667,11 @@ mod tests {
         assert_eq!(master_chip_mismatch(&c3, &caps("flashmod")), None);
         let c6 = board("esp32:esp32:esp32c6");
         assert_eq!(master_chip_mismatch(&c6, &caps("flashmod,esp32c6")), None);
+        assert_eq!(
+            master_chip_mismatch(&c6, &caps("flashmod,esp32c6,aot")),
+            None
+        );
+        assert!(master_chip_mismatch(&c3, &caps("flashmod,esp32c6,aot")).is_some());
         assert!(master_chip_mismatch(&c6, &caps("aot,rv32imc")).is_some());
         let s3 = board("esp32:esp32:esp32s3");
         assert_eq!(master_chip_mismatch(&s3, &caps("aot,xtensa-esp32s3")), None);

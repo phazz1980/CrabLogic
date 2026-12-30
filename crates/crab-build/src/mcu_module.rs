@@ -165,13 +165,23 @@ pub fn upload_module<P: Read + Write>(
     wasm: &[u8],
     allow: &[String],
 ) -> Result<ModuleUploaded, ModuleUploadError> {
+    upload_module_progress(port, name, wasm, allow, &mut |_| {})
+}
+
+pub fn upload_module_progress<P: Read + Write>(
+    port: &mut P,
+    name: &str,
+    wasm: &[u8],
+    allow: &[String],
+    progress: &mut dyn FnMut(usize),
+) -> Result<ModuleUploaded, ModuleUploadError> {
     // Same order of errors as before: name, rights, header, memory section.
     check_name_and_allow(name, allow)?;
     if !wasm.starts_with(b"\0asm") {
         return Err(ModuleUploadError::NotWasm);
     }
     let mem = module_memory(wasm).ok_or(ModuleUploadError::OldModule)?;
-    upload_image(port, name, wasm, mem, allow)
+    upload_image_progress(port, name, wasm, mem, allow, progress)
 }
 
 /// Sends a ready image (`.wasm` or the `.aot` built from it) to the master as module `name`.
@@ -183,6 +193,17 @@ pub fn upload_image<P: Read + Write>(
     mem: u32,
     allow: &[String],
 ) -> Result<ModuleUploaded, ModuleUploadError> {
+    upload_image_progress(port, name, image, mem, allow, &mut |_| {})
+}
+
+pub fn upload_image_progress<P: Read + Write>(
+    port: &mut P,
+    name: &str,
+    image: &[u8],
+    mem: u32,
+    allow: &[String],
+    progress: &mut dyn FnMut(usize),
+) -> Result<ModuleUploaded, ModuleUploadError> {
     check_name_and_allow(name, allow)?;
     if !(image.starts_with(b"\0asm") || image.starts_with(b"\0aot")) {
         return Err(ModuleUploadError::NotWasm);
@@ -192,7 +213,7 @@ pub fn upload_image<P: Read + Write>(
     } else {
         allow.join(",")
     };
-    put_image(port, name, image, &format!("{rights} mem={mem}"))
+    put_image(port, name, image, &format!("{rights} mem={mem}"), progress)
 }
 
 /// Sends the copy of the project (`Project::board_copy`) to the master as the area
@@ -202,10 +223,18 @@ pub fn upload_project_copy<P: Read + Write>(
     port: &mut P,
     copy: &[u8],
 ) -> Result<(), ModuleUploadError> {
+    upload_project_copy_progress(port, copy, &mut |_| {})
+}
+
+pub fn upload_project_copy_progress<P: Read + Write>(
+    port: &mut P,
+    copy: &[u8],
+    progress: &mut dyn FnMut(usize),
+) -> Result<(), ModuleUploadError> {
     if copy.len() > MAX_PROJECT_COPY {
         return Err(ModuleUploadError::ProjectCopyTooBig(copy.len()));
     }
-    put_image(port, PROJECT_AREA, copy, "-")
+    put_image(port, PROJECT_AREA, copy, "-", progress)
         .map(|_| ())
         .map_err(|e| match e {
             ModuleUploadError::Rejected(r) if r.contains("not a module") => {
@@ -221,6 +250,7 @@ fn put_image<P: Read + Write>(
     name: &str,
     image: &[u8],
     tail: &str,
+    progress: &mut dyn FnMut(usize),
 ) -> Result<ModuleUploaded, ModuleUploadError> {
     // The board may have printed boot messages or answers to earlier commands.
     drain(port)?;
@@ -267,6 +297,7 @@ fn put_image<P: Read + Write>(
                                 "плата приняла не столько байт: «{line}», отправлено {sent}"
                             )));
                         }
+                        progress(sent);
                         break;
                     }
                     if let Some(reason) = line.strip_prefix("err") {
@@ -278,10 +309,13 @@ fn put_image<P: Read + Write>(
         // In pieces: the native USB of an ESP32-C3 has a receive buffer of a few KB and drops what
         // does not fit when the master has not read yet (a module of 8 KB came out with a wrong CRC).
         None => {
+            let mut sent = 0;
             for piece in image.chunks(UPLOAD_PIECE) {
                 port.write_all(piece)?;
                 port.flush()?;
                 std::thread::sleep(PIECE_PAUSE);
+                sent += piece.len();
+                progress(sent);
             }
         }
     }
@@ -492,6 +526,8 @@ pub struct MasterInfo {
     /// `safe=`: resets by a watchdog or a panic in a row that put the master into safe mode (its
     /// stored modules not started); 0 when it runs normally.
     pub safe_boots: u32,
+    /// Routing hint from the directly connected master; never a signing identity.
+    pub ip: Option<std::net::Ipv4Addr>,
 }
 
 impl MasterInfo {
@@ -512,6 +548,8 @@ impl MasterInfo {
         let has = |cap: &str| self.caps.iter().any(|c| c == cap);
         if !has("aot") {
             None
+        } else if has("esp32c6") {
+            Some(AotTarget::Riscv32ImcC6)
         } else if has("rv32imc") {
             Some(AotTarget::Riscv32Imc)
         } else if has("xtensa-esp32") {
@@ -538,6 +576,8 @@ impl MasterInfo {
             self.id = Some(id.trim().to_owned());
         } else if let Some(n) = line.strip_prefix("safe=") {
             self.safe_boots = n.trim().parse().unwrap_or(0);
+        } else if let Some(ip) = line.strip_prefix("ip=") {
+            self.ip = ip.trim().parse::<std::net::Ipv4Addr>().ok().filter(|ip| !ip.is_unspecified());
         } else if let Some(list) = line.strip_prefix("modcaps=") {
             self.caps = list
                 .split(',')
@@ -588,6 +628,7 @@ fn cap_title(cap: &str) -> &str {
         "sparkplug" => "Sparkplug B (MQTT-узел)",
         "sparkplug_text" => "строковые метрики Sparkplug B",
         "modbus" => "Modbus RTU/TCP",
+        "web_chart_series" => "график с несколькими независимо типизированными тегами",
         "dac" => "аналоговые выходы (ЦАП)",
         "restart" => "перезапуск платы блоком «Перезапуск»",
         "abi5" => "модули нового формата (ABI 5)",
@@ -953,6 +994,16 @@ end
     }
 
     #[test]
+    fn old_web_renderer_rejects_multi_series_requirement() {
+        let needs = vec!["abi5".to_owned(), "web_chart_series".to_owned()];
+        let mut old = MasterInfo::default();
+        old.caps = vec!["abi5".to_owned(), "web".to_owned()];
+        assert_eq!(old.missing_caps(&needs), ["web_chart_series"]);
+        old.caps.push("web_chart_series".to_owned());
+        assert!(old.missing_caps(&needs).is_empty());
+    }
+
+    #[test]
     fn caps_of_the_master_decide_which_modules_it_can_run() {
         let mut port = StatsMaster {
             answer: b"free=1 largest=1
@@ -998,7 +1049,10 @@ end
     fn uploads_in_chunks_answered_by_ack() {
         let wasm = big_module(1300);
         let mut port = ChunkMaster::new(512, wasm.len(), "swap_us=120\nok\n");
-        let done = upload_module(&mut port, "big", &wasm, &[]).unwrap();
+        let mut accepted = Vec::new();
+        let done = upload_module_progress(&mut port, "big", &wasm, &[], &mut |n| accepted.push(n))
+            .unwrap();
+        assert_eq!(accepted, vec![512, 1024, 1300]);
         assert_eq!(done.swap_us, Some(120));
         assert_eq!(port.chunks, 3);
         assert_eq!(port.data(), wasm.as_slice());
@@ -1010,7 +1064,10 @@ end
         // The cable is pulled: the master gives up waiting for the second chunk.
         let mut port = ChunkMaster::new(512, wasm.len(), "ok\n");
         port.script.push((2, "err timeout\n"));
-        let e = upload_module(&mut port, "big", &wasm, &[]).unwrap_err();
+        let mut accepted = Vec::new();
+        let e = upload_module_progress(&mut port, "big", &wasm, &[], &mut |n| accepted.push(n))
+            .unwrap_err();
+        assert_eq!(accepted, vec![512]);
         assert!(matches!(e, ModuleUploadError::Rejected(r) if r == "timeout"));
         assert_eq!(port.chunks, 2, "nothing is sent after the error");
         // A wrong CRC at the end.
@@ -1122,6 +1179,12 @@ end
             info_with(&["aot", "xtensa-esp32s3"]).aot_target(),
             Some(AotTarget::XtensaEsp32S3)
         );
+        assert_eq!(
+            info_with(&["aot", "esp32c6"]).aot_target(),
+            Some(AotTarget::Riscv32ImcC6)
+        );
+        assert_eq!(info_with(&["esp32c6"]).aot_target(), None);
+        assert_eq!(AotTarget::Riscv32ImcC6.args(), AotTarget::Riscv32Imc.args());
         assert_eq!(info_with(&["aot"]).aot_target(), None);
         assert_eq!(info_with(&["rv32imc"]).aot_target(), None);
         assert_eq!(info_with(&["xtensa-esp32"]).aot_target(), None);
@@ -1131,7 +1194,11 @@ end
     #[test]
     fn image_is_wasm_when_master_cannot_aot() {
         let cache = temp_cache("noaot");
-        for caps in [&["flashmod"][..], &["aot"][..]] {
+        for caps in [
+            &["flashmod"][..],
+            &["aot"][..],
+            &["flashmod", "esp32c6"][..],
+        ] {
             let mut asked = false;
             let image = module_image(&info_with(caps), TINY_WASM, &cache, &mut |_| {
                 asked = true;

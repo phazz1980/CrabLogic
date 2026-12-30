@@ -453,6 +453,24 @@ fn list_ports() -> Result<Vec<PortItem>, String> {
     jobs::list_ports()
 }
 
+/// Offer initial USB preparation only in a distribution with pinned managed assets.
+#[tauri::command]
+fn ota_preparation_available(host: Option<String>) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    return Ok(false);
+    #[cfg(windows)]
+    {
+        let Some(dir) = crab_build::flash::firmware_dir() else { return Ok(false); };
+        if !dir.join("esp32c6-ota").join("main.bin").is_file() { return Ok(false); }
+        if let Some(host) = host {
+            if crab_update_host::desktop_ota::resolve_network_profile(
+                crab_core::local::config_dir().as_deref(), &crab_debug::net::with_port(&host), None,
+            )?.is_some() { return Ok(false); }
+        }
+        Ok(true)
+    }
+}
+
 /// Uploads the modules in the background; `port` null means the project's port or address, else
 /// the only USB port. Progress comes as `job` events.
 #[tauri::command(async)]
@@ -463,6 +481,8 @@ fn upload(
     mon: State<'_, monitor::MonitorSlot>,
     port: Option<String>,
     debug: bool,
+    force_master: Option<bool>,
+    prepare_ota: Option<bool>,
 ) -> Result<Value, String> {
     let guard = running.begin()?;
     mon.release(&app);
@@ -482,8 +502,9 @@ fn upload(
     };
     let link = port.clone();
     let debug_app = app.clone();
-    jobs::spawn(app, Kind::Upload, guard, move |_progress| {
-        let text = crab_ai::upload_project_with_library(&project, port, debug, Some(&library_dir))?;
+    jobs::spawn(app, Kind::Upload, guard, move |progress| {
+        let text =
+            crab_ai::upload_project_progress(&project, port, debug, force_master.unwrap_or(false), prepare_ota.unwrap_or(false), Some(&library_dir), progress)?;
         stats::board(&project);
         stats::features(&project, debug, false, false);
         let Some(lib) = lib else {
@@ -1102,6 +1123,7 @@ pub fn run() {
             update::open_release_page,
             update::install_update,
             netfind::find_boards,
+            netfind::find_mqtt_boards,
             netfind::board_ip_usb,
             stats::telemetry_consent,
             stats::telemetry_set_consent,
@@ -1144,6 +1166,7 @@ pub fn run() {
             panel_connect,
             build_modules,
             list_ports,
+            ota_preparation_available,
             upload,
             pull_project,
             flash_master,
@@ -1186,6 +1209,7 @@ pub fn run() {
             debug_set_param,
             debug::plots::open_plot,
             debug::plots::visible_outputs,
+            debug::plots::debug_observation,
             debug::plots::plot_frame,
             debug::plots::remove_plot,
             debug::plots::pin_plot,

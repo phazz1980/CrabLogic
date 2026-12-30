@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crab_codegen::Program;
 use crab_core::{Library, Project};
-use crab_sim::mcu::{Manifest, McuModule, Word};
+use crab_sim::mcu::{Manifest, McuModule, StubIo, Word};
 
 fn library() -> Library {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
@@ -122,8 +122,13 @@ type Reader = Box<dyn Fn(&McuModule, &str) -> Word>;
 
 /// Builds the one-sheet project, loads it, and gives the module with the output reader.
 fn load_module(name: &str, logic: &str) -> (PathBuf, McuModule, Reader) {
+    load_module_for_period(name, logic, crab_core::project::DEFAULT_PERIOD_MS)
+}
+
+fn load_module_for_period(name: &str, logic: &str, period_ms: u32) -> (PathBuf, McuModule, Reader) {
     let lib = library();
-    let (dir, project) = project(name, logic);
+    let (dir, mut project) = project(name, logic);
+    project.config.run.period_ms = period_ms;
     let program = Program::build(&project, &lib).unwrap();
     let built = program.wasm_module_with(1, true).unwrap();
     let manifest = Manifest::parse(&built.manifest).unwrap();
@@ -138,6 +143,113 @@ fn load_module(name: &str, logic: &str) -> (PathBuf, McuModule, Reader) {
 
 const RESET_PIN: &str = "[[block]]\nid = \"rst\"\ntype = \"digital_in\"\npin = 12\n\n\
                          [[link]]\nfrom = \"rst.out\"\nto = \"cnt.reset\"\n";
+
+#[test]
+fn nst1001_driver_uses_hardware_count_snapshots_without_waiting() {
+    let (dir, mut module, out) = load_module_for_period(
+        "nst1001_driver",
+        "[[block]]\nid = \"t\"\ntype = \"nst1001\"\npin = 4\n",
+        1,
+    );
+    let mut temperatures = Vec::new();
+    let mut previous_new = false;
+    for ms in 1..=165 {
+        let us = ms * 1000;
+        // Exact synthetic falling edges: a first sync frame of 801 pulses,
+        // followed by 802 and 3201 pulses; normal frame cadence is 50 ms.
+        module.io_mut().count = [(20_000, 801), (70_000, 802), (120_000, 3201)]
+            .iter()
+            .map(|&(start, n)| {
+                if us >= start {
+                    ((us - start) / 8 + 1).min(n)
+                } else {
+                    0
+                }
+            })
+            .sum();
+        module.step(1).unwrap();
+        let new = out(&module, "t.new_data") == Word::int(1);
+        assert!(!(new && previous_new), "new_data is a one-step pulse");
+        if new {
+            assert_eq!(out(&module, "t.ok"), Word::int(1));
+            assert_eq!(out(&module, "t.error"), Word::int(0));
+            temperatures.push(out(&module, "t.temp"));
+        }
+        previous_new = new;
+    }
+    assert_eq!(temperatures, [Word::float(0.0625), Word::float(150.0)]);
+    assert_eq!(out(&module, "t.ok"), Word::int(1));
+    let calls = &module.io_mut().bus_calls;
+    // Open once at init: GPIO4, no direction pin, falling edge, 1 us filter.
+    assert_eq!(calls.iter().filter(|c| c[0] == 70).count(), 1);
+    assert_eq!(
+        calls.iter().find(|c| c[0] == 70).unwrap()[1..],
+        [4, -1, 1, 1]
+    );
+    // Only clock queries and count reads in the scan, no delay/bit-banging.
+    assert!(
+        calls.iter().all(|c| [0, 1, 40, 70, 71, 74].contains(&c[0])),
+        "{calls:?}"
+    );
+    assert!(calls.iter().any(|c| c[0] == 0 && c[2] == 4));
+    let old_temp = out(&module, "t.temp");
+    module.io_mut().count += 20;
+    module.step(20).unwrap(); // could have missed a frame boundary
+    assert_eq!(out(&module, "t.ok"), Word::int(0));
+    assert_eq!(out(&module, "t.error"), Word::int(4));
+    assert_eq!(out(&module, "t.new_data"), Word::int(0));
+    assert_eq!(out(&module, "t.temp"), old_temp);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nst1001_driver_refuses_software_counter_and_unavailable_hardware() {
+    let lib = library();
+    let (dir, mut project) = project(
+        "nst1001_unsupported",
+        "[[block]]\nid = \"t\"\ntype = \"nst1001\"\npin = 4\n",
+    );
+    project.config.run.period_ms = 1;
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    wasmparser::Validator::new()
+        .validate_all(&built.wasm_aot)
+        .unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let get = |m: &McuModule, label: &str| {
+        let i = built.watched.iter().position(|l| l == label).unwrap();
+        m.outputs()[i]
+    };
+    for (io, expected, opens) in [
+        (
+            StubIo {
+                count_kind: Some(2),
+                ..Default::default()
+            },
+            2,
+            0,
+        ),
+        (
+            StubIo {
+                count_open_result: -5,
+                ..Default::default()
+            },
+            3,
+            1,
+        ),
+    ] {
+        let mut m = McuModule::load_with(&built.wasm, &manifest, built.watched.len(), io).unwrap();
+        m.step(1000).unwrap();
+        assert_eq!(get(&m, "t.ok"), Word::int(0));
+        assert_eq!(get(&m, "t.error"), Word::int(expected));
+        assert_eq!(
+            m.io_mut().bus_calls.iter().filter(|c| c[0] == 70).count(),
+            opens
+        );
+        assert!(!m.io_mut().bus_calls.iter().any(|c| c[0] == 71));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn fast_counter_driver_counts_and_resets() {

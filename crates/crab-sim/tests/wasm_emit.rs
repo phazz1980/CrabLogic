@@ -162,6 +162,346 @@ fn temporary_words(slot: usize, value: Option<Word>) -> Vec<Word> {
     words
 }
 
+// Drive the actual board entry in both forms of the generated code. Count
+// imports independently of the host to detect accidental calls during sleep.
+#[test]
+fn sleeping_step_keeps_feedback_and_guards_each_debug_channel() {
+    use wasmi::{Engine, Linker, Module, Store, Val};
+    let lib = library();
+    let p = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_strsel")).unwrap();
+    let program = Program::build(&p, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let slot = |label| built.watched.iter().position(|s| s == label).unwrap() as i32;
+    let (xr, nx, increment) = (slot("xr.out"), slot("nx.out"), slot("step.out"));
+    #[derive(Default)]
+    struct Trace {
+        numeric: usize,
+        text: usize,
+        tune: usize,
+        override_first: bool,
+        xr: Option<f32>,
+        nx: Option<f32>,
+        force_increment: Option<f32>,
+        increments: usize,
+    }
+    let engine = Engine::default();
+    for image in [&built.wasm, &built.wasm_aot] {
+        let module = Module::new(&engine, &image[..]).unwrap();
+        let mut store = Store::new(&engine, Trace::default());
+        let mut linker = Linker::<Trace>::new(&engine);
+        for import in module.imports() {
+            let name = import.name().to_owned();
+            linker
+                .func_new(
+                    import.module(),
+                    import.name(),
+                    import.ty().func().unwrap().clone(),
+                    move |mut ctx, args, result| {
+                        let trace = ctx.data_mut();
+                        match name.as_str() {
+                            "output_i" | "output_f" => {
+                                trace.numeric += 1;
+                                if args[0].i32() == Some(xr) {
+                                    trace.xr = args[1].f32().map(f32::from);
+                                }
+                                result[0] = args[1].clone();
+                                if args[0].i32() == Some(increment) {
+                                    trace.increments += 1;
+                                    if let Some(v) = trace.force_increment {
+                                        result[0] = Val::F32(v.into());
+                                    }
+                                }
+                                if args[0].i32() == Some(nx) {
+                                    trace.nx = args[1].f32().map(f32::from);
+                                }
+                            }
+                            "tag_text" if args[0].i32() == Some(2) => {
+                                trace.text += 1;
+                                result[0] = Val::I32(0);
+                            }
+                            "tune_mask32" | "param_i" => {
+                                trace.tune += 1;
+                                result[0] = Val::I32(i32::from(
+                                    name == "tune_mask32" && trace.override_first,
+                                ));
+                            }
+                            "yield" => result[0] = Val::I32(10000),
+                            _ => panic!("unexpected import: {name}"),
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+        let instance = linker.instantiate_and_start(&mut store, &module).unwrap();
+        instance
+            .get_typed_func::<(), ()>(&store, "init")
+            .unwrap()
+            .call(&mut store, ())
+            .unwrap();
+        let step = instance
+            .get_typed_func::<(i32, i32), ()>(&store, "watch_step")
+            .unwrap();
+        for (n, flags) in [0, 0, 5, 2, 1, 0, 7].into_iter().enumerate() {
+            *store.data_mut() = Trace::default();
+            step.call(&mut store, (1, flags)).unwrap();
+            let trace = store.data();
+            assert_eq!(trace.numeric > 0, flags & 1 != 0);
+            assert_eq!(trace.tune > 0, flags & 2 != 0);
+            assert_eq!(trace.text > 0, flags & 4 != 0);
+            assert_eq!(trace.xr, (flags & 1 != 0).then_some(n as f32 * 0.25));
+        }
+        // The increment has no inputs. Its consumer reads the effective
+        // value in the same scan, while x, text and the feedback keep running.
+        let mut x = 7.0 * 0.25;
+        for (flags, force) in [
+            (5, Some(1.5)),
+            (13, Some(1.5)),
+            (5, Some(-0.5)),
+            (13, Some(-0.5)),
+            (5, None),
+            (13, None),
+            (0, None),
+            (8, None),
+            (5, None),
+        ] {
+            *store.data_mut() = Trace {
+                force_increment: force,
+                ..Default::default()
+            };
+            step.call(&mut store, (1, flags)).unwrap();
+            x += force.unwrap_or(0.25);
+            let trace = store.data();
+            assert_eq!(trace.increments, usize::from(flags == 5));
+            assert_eq!(trace.nx, (flags & 1 != 0).then_some(x));
+            assert_eq!(trace.text != 0, flags & 4 != 0);
+        }
+        *store.data_mut() = Trace {
+            override_first: true,
+            ..Default::default()
+        };
+        step.call(&mut store, (1, 2)).unwrap();
+        assert!(store.data().tune >= 2);
+        *store.data_mut() = Trace::default();
+        step.call(&mut store, (1, 0)).unwrap();
+        assert_eq!(
+            store.data().tune,
+            0,
+            "reset clears the previous presence mask"
+        );
+        // The actual generated mask setter is applied without starting the
+        // module again. Keep one numeric channel and one text slot.
+        let mask = instance
+            .get_typed_func::<(i32, i32), ()>(&store, "watch_mask32")
+            .unwrap();
+        for group in 0..5 {
+            mask.call(&mut store, (group, 0)).unwrap();
+        }
+        mask.call(&mut store, (nx / 32, (1u32 << (nx % 32)) as i32))
+            .unwrap();
+        mask.call(&mut store, (4, 1)).unwrap();
+        *store.data_mut() = Trace::default();
+        step.call(&mut store, (1, 5)).unwrap();
+        assert_eq!(store.data().numeric, 1);
+        assert!(store.data().nx.is_some());
+        assert_eq!(store.data().xr, None);
+        assert_eq!(store.data().text, 1);
+        let before = store.data().nx.unwrap();
+        // This is the effective mask sent by the host for an unobserved
+        // but forced predecessor. The downstream value must use the force.
+        let effective = (1u32 << (nx % 32)) | (1u32 << (increment % 32));
+        assert_eq!(nx / 32, increment / 32);
+        mask.call(&mut store, (nx / 32, effective as i32)).unwrap();
+        *store.data_mut() = Trace {
+            force_increment: Some(1.5),
+            ..Default::default()
+        };
+        step.call(&mut store, (1, 5)).unwrap();
+        assert_eq!(store.data().increments, 1);
+        assert_eq!(store.data().nx, Some(before + 1.5));
+        assert_eq!(store.data().numeric, 2);
+        // Release the predecessor and sample the downstream channel again.
+        mask.call(&mut store, (nx / 32, (1u32 << (nx % 32)) as i32))
+            .unwrap();
+        *store.data_mut() = Trace::default();
+        step.call(&mut store, (1, 5)).unwrap();
+        assert_eq!(store.data().nx, Some(before + 1.75));
+        assert_eq!(store.data().numeric, 1);
+        for group in 0..5 {
+            mask.call(&mut store, (group, 0)).unwrap();
+        }
+        *store.data_mut() = Trace::default();
+        step.call(&mut store, (1, 5)).unwrap();
+        assert_eq!((store.data().numeric, store.data().text), (0, 0));
+        for group in 0..5 {
+            mask.call(&mut store, (group, -1)).unwrap();
+        }
+        *store.data_mut() = Trace::default();
+        step.call(&mut store, (1, 5)).unwrap();
+        assert!(store.data().numeric > 1);
+        assert!(store.data().text > 0);
+    }
+}
+
+#[test]
+fn forced_variable_is_used_by_both_read_and_write_in_one_step() {
+    let lib = library();
+    let project = Project::load(repo_path("crates/crab-sim/tests/fixtures/wasm_logic")).unwrap();
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let slot = |label| built.watched.iter().position(|s| s == label).unwrap();
+    // xr reads x, nx adds one, xw writes the result back to x.
+    for image in [&built.wasm, &built.wasm_aot] {
+        let mut module = McuModule::load(image, &manifest, built.watched.len()).unwrap();
+        assert!(module.force(slot("var:x"), Word::float(7.0)));
+        module.step(1).unwrap();
+        assert_eq!(module.outputs()[slot("xr.out")], Word::float(7.0));
+        assert_eq!(module.outputs()[slot("nx.out")], Word::float(8.0));
+        assert!(module.unforce(slot("var:x")));
+        module.step(1).unwrap();
+        assert_eq!(module.outputs()[slot("xr.out")], Word::float(7.0));
+        assert_eq!(module.outputs()[slot("var:x")], Word::float(8.0));
+    }
+}
+
+#[test]
+fn grouped_steps_forward_watch_to_every_piece() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/blink")).unwrap();
+    project.logic = Default::default();
+    project.layout = Default::default();
+    // More than 16 cuts of 8 blocks, including the final unwatched blocks.
+    for i in 0..145 {
+        let mut block = crab_core::Block {
+            id: format!("c{i}"),
+            kind: "constant".into(),
+            ..Default::default()
+        };
+        block.params.insert("value".into(), ParamValue::Float(2.5));
+        project.logic.blocks.push(block);
+    }
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    assert_eq!(built.watched.len(), 128);
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    for image in [&built.wasm, &built.wasm_aot] {
+        let mut m = McuModule::load(image, &manifest, 128).unwrap();
+        m.step(1).unwrap();
+        assert!(m.outputs().iter().all(|w| *w == Word::float(2.5)));
+        use wasmi::{Engine, Linker, Module, Store, Val};
+        let engine = Engine::default();
+        let module = Module::new(&engine, &image[..]).unwrap();
+        let mut store = Store::new(&engine, Vec::<i32>::new());
+        let mut linker = Linker::<Vec<i32>>::new(&engine);
+        for import in module.imports() {
+            let name = import.name().to_owned();
+            linker
+                .func_new(
+                    import.module(),
+                    import.name(),
+                    import.ty().func().unwrap().clone(),
+                    move |mut ctx, args, results| {
+                        match name.as_str() {
+                            "output_f" => {
+                                ctx.data_mut().push(args[0].i32().unwrap());
+                                results[0] = args[1].clone();
+                            }
+                            "yield" => results[0] = Val::I32(10000),
+                            "tune_mask32" | "param_i" => results[0] = Val::I32(0),
+                            _ => panic!("unexpected {name}"),
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+        let instance = linker.instantiate_and_start(&mut store, &module).unwrap();
+        let step = instance
+            .get_typed_func::<(i32, i32), ()>(&store, "watch_step")
+            .unwrap();
+        let mask = instance
+            .get_typed_func::<(i32, i32), ()>(&store, "watch_mask32")
+            .unwrap();
+        for group in 0..4 {
+            mask.call(
+                &mut store,
+                (group, if group % 2 == 0 { 1 } else { i32::MIN }),
+            )
+            .unwrap();
+        }
+        step.call(&mut store, (1, 5)).unwrap();
+        let mut observed = store.data().clone();
+        observed.sort_unstable();
+        assert_eq!(observed, [0, 63, 64, 127]);
+        store.data_mut().clear();
+        step.call(&mut store, (1, 13)).unwrap();
+        assert!(store.data().is_empty(), "stable constants are still reused");
+    }
+}
+
+#[test]
+fn tune_groups_cross_split_steps_and_use_all_32_bits() {
+    use crab_core::{Block, Logic};
+    let tune_word_indexes = |slot: usize| (8 + 2 * slot, 9 + 2 * slot);
+
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/blink")).unwrap();
+    project.logic = Logic::default();
+    project.layout = Default::default();
+    for i in 0..64 {
+        let mut b = Block {
+            id: format!("n{i}"),
+            kind: "constant".into(),
+            ..Block::default()
+        };
+        b.params.insert("value".into(), ParamValue::Float(1.0));
+        project.logic.blocks.push(b);
+    }
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    assert_eq!(built.tune_params.len(), 64);
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let outputs: Vec<_> = built
+        .tune_params
+        .iter()
+        .map(|p| {
+            built
+                .watched
+                .iter()
+                .position(|label| *label == format!("{}.out", p.block))
+                .unwrap()
+        })
+        .collect();
+
+    for image in [&built.wasm, &built.wasm_aot] {
+        assert!(built.needs.iter().any(|cap| cap == "tune_mask32"));
+        let mut module = McuModule::load(image, &manifest, outputs.len()).unwrap();
+        for active in [&[0, 30, 31, 32, 61, 62, 63][..], &[1, 32, 63], &[]] {
+            let mut words = vec![Word::default(); 136];
+            for slot in active {
+                let (presence, value) = tune_word_indexes(*slot);
+                words[presence] = Word::int(1);
+                words[value] = Word::float(-(*slot as f32));
+            }
+            module.set_params(&words);
+            module.step(1).unwrap();
+            for (slot, &output) in outputs.iter().enumerate() {
+                let value = if active.contains(&slot) {
+                    -(slot as f32)
+                } else {
+                    1.0
+                };
+                assert_eq!(module.outputs()[output], Word::float(value), "{slot}");
+            }
+        }
+    }
+}
+
 #[test]
 fn live_constant_changes_the_running_wasm_without_mutating_the_project() {
     let lib = library();
@@ -1025,6 +1365,45 @@ fn mqtt_goes_through_the_master() {
 }
 
 #[test]
+fn mqtt_off_keeps_wires_but_sends_no_mqtt_or_sparkplug_operations() {
+    let lib = library();
+    for fixture in [
+        "examples/mqtt_wasm",
+        "examples/sparkplug_c6_ncmd",
+        "examples/sparkplug_c6_text",
+    ] {
+        let mut p = Project::load(repo_path(fixture)).unwrap();
+        let original = p.logic.clone();
+        p.config.run.mqtt_enabled = Some(false);
+        let prepared = crab_codegen::prepare(&p, &lib);
+        assert_eq!(prepared.logic.links, original.links);
+        let built = Program::build(&prepared, &lib)
+            .unwrap()
+            .wasm_module_with(1, true)
+            .unwrap();
+        assert!(!built.needs.iter().any(|n| n.starts_with("sparkplug")));
+        let manifest = Manifest::parse(&built.manifest).unwrap();
+        let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+        module.io_mut().mqtt_state.insert(0, 1);
+        for _ in 0..3 {
+            module.step(10).unwrap();
+        }
+        let io = module.io();
+        assert!(io.mqtt_num.is_empty() && io.mqtt_text.is_empty());
+        assert!(io.mqtt_published.is_empty() && io.mqtt_filters.is_empty());
+        assert!(io.sp_metrics.is_empty() && io.sp_cmd_specs.is_empty() && !io.sp_complete);
+        for (i, label) in built.watched.iter().enumerate() {
+            if label.ends_with(".connected")
+                || label.ends_with(".valid")
+                || label.ends_with(".received")
+            {
+                assert_eq!(module.outputs()[i], Word::int(0), "{fixture}: {label}");
+            }
+        }
+    }
+}
+
+#[test]
 fn web_page_goes_through_the_master() {
     let lib = library();
     let project = Project::load(repo_path("examples/web_wasm")).unwrap();
@@ -1083,6 +1462,176 @@ fn web_page_goes_through_the_master() {
     assert_eq!(io.web_items[5].value, 70.0);
     assert_eq!(io.web_items[6].value, 1.0, "led follows the switch");
     assert_eq!(io.web_items[8].text, "Привет, Мир");
+}
+
+#[test]
+fn integer_web_chart_sends_its_active_input_to_master() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/web_wasm")).unwrap();
+    project
+        .logic
+        .links
+        .retain(|l| !(l.to.block == "trend" && l.to.port == "in"));
+    let chart = project
+        .logic
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "trend")
+        .unwrap();
+    chart
+        .params
+        .insert("integer".into(), crab_core::ParamValue::Bool(true));
+    chart
+        .consts
+        .insert("in_i".into(), crab_core::ParamValue::Int(37));
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    module.step(10).unwrap();
+    let io = module.io();
+    assert_eq!(io.web_items[7].kind, 4);
+    assert_eq!(io.web_items[7].value, 37.0);
+}
+
+#[test]
+fn multi_series_web_chart_registers_each_typed_slot_and_requires_new_renderer() {
+    use crab_core::{BlockPos, PortRef};
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/web_wasm")).unwrap();
+    project
+        .logic
+        .links
+        .retain(|l| !(l.to.block == "trend" && l.to.port == "in"));
+    let primary = project
+        .logic
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "trend")
+        .unwrap();
+    primary.consts.insert("in".into(), ParamValue::Float(12.5));
+    let mut names = vec!["trend".to_owned()];
+    for (n, signal, port, value) in [
+        (2, 2, "in_i", ParamValue::Int(37)),
+        (3, 3, "in_b", ParamValue::Bool(true)),
+        (4, 1, "in", ParamValue::Float(8.25)),
+    ] {
+        let id = project
+            .add_block(
+                &lib,
+                "web_chart",
+                BlockPos {
+                    sheet: 1,
+                    x: 100 * n,
+                    y: 100,
+                },
+            )
+            .unwrap();
+        project
+            .set_param(&lib, &id, "signal", Some(ParamValue::Int(signal)))
+            .unwrap();
+        project
+            .set_param(
+                &lib,
+                &id,
+                "series_owner",
+                Some(ParamValue::Text("trend".into())),
+            )
+            .unwrap();
+        project
+            .set_param(&lib, &id, "series_index", Some(ParamValue::Int(n as i64)))
+            .unwrap();
+        project
+            .set_input_const(&lib, &PortRef::new(&id, port), Some(value))
+            .unwrap();
+        names.push(id);
+    }
+    let mut bindings = serde_json::Map::new();
+    for (index, name) in names.iter().enumerate() {
+        bindings.insert(
+            if index == 0 {
+                "value".into()
+            } else {
+                format!("value{}", index + 1)
+            },
+            serde_json::json!(name),
+        );
+    }
+    project.dashboard = Some(serde_json::json!({"version":1,"widgets":[{"id":"trend","type":"trend","bind":bindings}],"tags":[{"name":"trend","type":"number"}]}).to_string());
+    let built = Program::build(&project, &lib)
+        .unwrap()
+        .wasm_module_with(1, true)
+        .unwrap();
+    assert!(built.needs.iter().any(|need| need == "web_chart_series"));
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    module.step(10).unwrap();
+    let io = module.io();
+    let layout: serde_json::Value = serde_json::from_str(&io.web_layout).unwrap();
+    assert_eq!(layout["widgets"].as_array().unwrap().len(), 1);
+    assert_eq!(layout["widgets"][0]["bind"].as_object().unwrap().len(), 4);
+    let tags = layout["tags"].as_array().unwrap();
+    let mut distinct = std::collections::HashSet::new();
+    for (i, (name, value)) in names.iter().zip([12.5, 37.0, 1.0, 8.25]).enumerate() {
+        let tag = tags.iter().find(|t| t["name"] == name.as_str()).unwrap();
+        let idx = tag["i"].as_u64().unwrap() as usize;
+        assert!(distinct.insert(idx));
+        assert_eq!(io.web_items[idx].kind, 4);
+        assert_eq!(io.web_items[idx].value, value);
+        if i == 2 {
+            assert_eq!(tag["type"], "bool");
+        }
+        if i == 1 {
+            assert_eq!(tag["cType"], "int");
+        }
+    }
+}
+
+#[test]
+fn chart_definition_does_not_overwrite_its_connected_copy() {
+    let lib = library();
+    let mut project = Project::load(repo_path("examples/web_wasm")).unwrap();
+    project
+        .logic
+        .links
+        .retain(|l| !(l.to.block == "trend" && l.to.port == "in"));
+    let copy = project
+        .add_tag_copy(
+            "trend",
+            crab_core::BlockPos {
+                sheet: 1,
+                x: 100,
+                y: 100,
+            },
+        )
+        .unwrap();
+    project
+        .set_input_const(
+            &lib,
+            &crab_core::PortRef::new(&copy, "in"),
+            Some(crab_core::ParamValue::Float(42.0)),
+        )
+        .unwrap();
+    project.logic.order.push(crab_core::OrderLink {
+        before: copy,
+        after: "trend".into(),
+    });
+    let program = Program::build(&project, &lib).unwrap();
+    let built = program.wasm_module_with(1, true).unwrap();
+    let manifest = Manifest::parse(&built.manifest).unwrap();
+    let mut module = McuModule::load(&built.wasm, &manifest, built.watched.len()).unwrap();
+    module.step(10).unwrap();
+    assert_eq!(
+        module
+            .io()
+            .web_items
+            .iter()
+            .find(|item| item.kind == 4)
+            .unwrap()
+            .value,
+        42.0,
+        "unused owner runs after copy, but must not write zero"
+    );
 }
 
 /// A linked input holds a control: the number input shows the slider and the page cannot change it.

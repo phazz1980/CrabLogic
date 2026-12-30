@@ -165,8 +165,36 @@ pub struct WidgetChoice {
     pub group: String,
     /// Caption of the widget (its id when it has none) and the name of its kind.
     pub title: String,
+    /// Type of the widget's real value port; empty for decorative/multi-purpose widgets.
+    pub ty: String,
     /// The widget already stands on a sheet.
     pub placed: bool,
+}
+
+/// The value port, not a control/trigger input, gives the sidebar tag type.
+fn widget_value_type(
+    def: &BlockDef,
+    params: &std::collections::BTreeMap<String, ParamValue>,
+) -> String {
+    let value = def
+        .active_outputs(params)
+        .find(|p| p.name == "out")
+        .or_else(|| {
+            def.active_inputs(params)
+                .find(|p| matches!(p.name.as_str(), "in" | "in_i" | "in_b"))
+        });
+    if let Some(port) = value {
+        return port.ty.name().to_owned();
+    }
+    let mut ports = def.active_outputs(params).chain(def.active_inputs(params));
+    let Some(first) = ports.next().map(|p| p.ty) else {
+        return String::new();
+    };
+    if ports.all(|p| p.ty == first) {
+        first.name().to_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// The widgets of the family of `kind` that a card can show.
@@ -210,6 +238,9 @@ pub fn widget_choices(p: &Project, lib: &Library, kind: &str) -> Vec<WidgetChoic
                 group,
                 id: b.id.clone(),
                 title,
+                ty: lib
+                    .get(&b.kind)
+                    .map_or_else(String::new, |l| widget_value_type(&l.def, &b.params)),
                 placed: std::iter::once(b.id.as_str())
                     .chain(p.logic.tag_copies(&b.id))
                     .any(|id| p.layout.blocks.contains_key(id)),
@@ -1111,6 +1142,41 @@ mod tests {
             pass_value(&project),
             Some(Value::String("newpass".to_owned()))
         );
+    }
+
+    #[test]
+    fn widget_choices_have_real_active_value_types() {
+        let lib = Library::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library"))
+            .unwrap()
+            .0;
+        let mut project = pump_project();
+        for (id, kind, signal) in [
+            ("chart_float", "web_chart", 1),
+            ("chart_int", "web_chart", 2),
+            ("chart_bool", "web_chart", 3),
+            ("text_tag", "web_text_input", 0),
+            ("decoration", "web_label", 0),
+        ] {
+            let mut b = crab_core::Block {
+                id: id.into(),
+                kind: kind.into(),
+                ..Default::default()
+            };
+            if signal != 0 {
+                b.params.insert("signal".into(), ParamValue::Int(signal));
+            }
+            project.logic.blocks.push(b);
+        }
+        let choices = widget_choices(&project, &lib, "web_chart");
+        for (id, ty) in [
+            ("chart_float", "float"),
+            ("chart_int", "int"),
+            ("chart_bool", "bool"),
+            ("text_tag", "string"),
+            ("decoration", ""),
+        ] {
+            assert_eq!(choices.iter().find(|w| w.id == id).unwrap().ty, ty, "{id}");
+        }
     }
 
     #[test]

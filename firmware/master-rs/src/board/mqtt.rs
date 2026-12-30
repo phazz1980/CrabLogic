@@ -87,6 +87,8 @@ struct Mqtt {
     /// 0 Wi-Fi, 1 Ethernet.
     network: i32,
     max_slots: i32,
+    /// Project opt-in; false on boot, and false on a project without MQTT.
+    ota_enabled: bool,
     /// Op 9 code 63 came.
     complete: bool,
     /// Allocated on the first subscription.
@@ -103,6 +105,7 @@ static MQTT: Spin<Mqtt> = Spin::new(Mqtt {
     keep_alive: 60,
     network: 0,
     max_slots: 4,
+    ota_enabled: false,
     complete: false,
     slots: Vec::new(),
     queue: VecDeque::new(),
@@ -118,6 +121,52 @@ static COUNTS: [AtomicU32; MAX_SLOTS as usize] = [const { AtomicU32::new(0) }; M
 static ERROR: AtomicI32 = AtomicI32::new(0);
 static WEB_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
 static WEB_RX: Spin<VecDeque<(String, Vec<u8>)>> = Spin::new(VecDeque::new());
+
+// Separate bounded, read-only management discovery queue; never competes
+// with module tag slots and never performs signatures in the MQTT callback.
+#[cfg(feature = "transient4-control")]
+const OTA_DISCOVERY: &str = "crablogic/v1/discovery/ota/request";
+#[cfg(feature = "transient4-control")]
+static OTA_DISCOVERY_SUB: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "transient4-control")]
+static OTA_CONTROL_SUB: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "transient4-control")]
+static OTA_CONTROL_TOPIC: Spin<Option<String>> = Spin::new(None);
+#[cfg(feature = "transient4-control")]
+static OTA_CONTROL_RX: Spin<Option<Vec<u8>>> = Spin::new(None);
+#[cfg(feature = "transient4-control")]
+static OTA_CONTROL_TX: Spin<Option<(String,Vec<u8>)>> = Spin::new(None);
+#[cfg(feature = "transient4-control")]
+pub(super) fn reply_ota_control(topic:String,bytes:Vec<u8>) {
+    if ota_enabled()&&bytes.len()<=664{
+        *OTA_CONTROL_TX.lock_ceiling()=Some((topic,bytes));wake();
+    }
+}
+#[cfg(feature = "transient4-control")]
+pub(super) fn set_ota_control(board:&str) {
+    if crab_update::mqtt_stream::topic(board,true).is_ok() {
+        *OTA_CONTROL_TOPIC.lock_ceiling()=Some(format!("crab/ota/v1/{board}/ctl/down"));wake();
+    }
+}
+#[cfg(feature = "transient4-control")]
+pub(super) fn take_ota_control() -> Option<Vec<u8>> {
+    OTA_CONTROL_RX.lock_ceiling().take().filter(|_|ota_enabled())
+}
+#[cfg(feature = "transient4-control")]
+static OTA_DISCOVERY_RX: Spin<Option<[u8;68]>> = Spin::new(None);
+#[cfg(feature = "transient4-control")]
+static OTA_DISCOVERY_TX: Spin<Option<(String,Vec<u8>)>> = Spin::new(None);
+#[cfg(feature = "transient4-control")]
+pub(super) fn take_ota_discovery() -> Option<[u8;68]> {
+    OTA_DISCOVERY_RX.lock_ceiling().take().filter(|_| ota_enabled())
+}
+#[cfg(feature = "transient4-control")]
+pub(super) fn reply_ota_discovery(topic:String,bytes:Vec<u8>) {
+    if ota_enabled() && bytes.len()<=crab_update::mqtt_discovery::MAX_REPLY {
+        *OTA_DISCOVERY_TX.lock_ceiling()=Some((topic,bytes));
+        wake();
+    }
+}
 
 /// Messages for the master journal (see `net::take_notes`).
 static NOTES: NoteQueue<String> = NoteQueue::new();
@@ -152,6 +201,18 @@ fn wake() {
 /// A module is still there: keeps the client alive (ops that are not 11..=16 call it themselves).
 pub(super) fn touch() {
     LAST_CALL_MS.store(uptime_ms() as u32, Ordering::Release);
+}
+
+/// OTA permission is only valid while the configured module owns a live
+/// MQTT service lease. This is separate from network authentication.
+#[cfg(feature = "transient4-control")]
+pub(super) fn ota_enabled() -> bool {
+    let now = uptime_ms() as u32;
+    if now.wrapping_sub(LAST_CALL_MS.load(Ordering::Acquire)) > LEASE_MS as u32 {
+        return false;
+    }
+    let m = MQTT.lock_ceiling();
+    m.complete && m.ota_enabled
 }
 
 /// Takes the queued MQTT messages (for the journal); the scan calls it between steps and never
@@ -202,6 +263,7 @@ fn set_number(code: i32, value: i32) -> i32 {
             2 => m.keep_alive = value,
             3 => m.network = value,
             4 => m.max_slots = value.clamp(1, MAX_SLOTS),
+            5 => m.ota_enabled = value == 1,
             63 => m.complete = true,
             _ => {}
         }
@@ -385,6 +447,10 @@ fn on_connected() {
     }
     drop(m);
     WEB_SYNC_NEEDED.store(true, Ordering::Release);
+    #[cfg(feature = "transient4-control")]
+    OTA_DISCOVERY_SUB.store(false,Ordering::Release);
+    #[cfg(feature = "transient4-control")]
+    OTA_CONTROL_SUB.store(false,Ordering::Release);
     ERROR.store(error::NONE, Ordering::Release);
     CONNECTED.store(true, Ordering::Release);
 }
@@ -477,6 +543,24 @@ unsafe extern "C" fn on_raw(
                 };
                 (topic, data)
             };
+            #[cfg(feature = "transient4-control")]
+            if topic == OTA_DISCOVERY.as_bytes() {
+                if e.data_len == e.total_data_len && !e.retain && e.qos == 1 && ota_enabled() {
+                    if let Ok(bytes) = <[u8;68]>::try_from(data) {
+                        let mut q=OTA_DISCOVERY_RX.lock_ceiling();
+                        if q.is_none(){*q=Some(bytes);}
+                    }
+                }
+                return;
+            }
+            #[cfg(feature = "transient4-control")]
+            if topic.starts_with(b"crab/ota/v1/") {
+                let expected=OTA_CONTROL_TOPIC.lock_ceiling().as_ref().is_some_and(|t|t.as_bytes()==topic);
+                if expected&&e.data_len==e.total_data_len&&!e.retain&&e.qos==1&&ota_enabled()&&data.len()<=664 {
+                    let mut q=OTA_CONTROL_RX.lock_ceiling();if q.is_none(){*q=Some(data.to_vec());}
+                }
+                return;
+            }
             if e.data_len == e.total_data_len && !e.retain && !e.dup && e.qos == 0 {
                 sparkplug::on_command(topic, data);
             }
@@ -530,6 +614,45 @@ impl Mqtt {
         dst.network = self.network;
         dst.complete = self.complete;
     }
+}
+
+/// Completed requested settings as interpreted by the MQTT worker; no I/O
+/// or persistence on the normal scan path.
+pub(super) fn recovery_snapshot(c: &mut crab_master_rs::recovery_config::Config) -> bool {
+    let (a, network, slots, complete) = {
+        let m = MQTT.lock_ceiling();
+        let mut settings = Settings::default();
+        m.copy_settings(&mut settings);
+        (
+            applied_of(&settings),
+            settings.network,
+            m.max_slots,
+            settings.complete,
+        )
+    };
+    if !complete {
+        return true;
+    }
+    let Ok(port) = u16::try_from(a.port) else {
+        return false;
+    };
+    let Ok(network) = u8::try_from(network) else {
+        return false;
+    };
+    c.mqtt_complete = true;
+    c.mqtt_port = port;
+    c.mqtt_network = network;
+    c.mqtt_keep_alive = a.keep_alive.max(0) as u32;
+    c.mqtt_slots = slots as u8;
+    c.broker = a.broker;
+    c.client_id = if a.client_id.is_empty() {
+        default_client_id()
+    } else {
+        a.client_id
+    };
+    c.user = a.user;
+    c.mqtt_password = a.password;
+    true
 }
 
 fn applied_of(m: &Settings) -> Applied {
@@ -652,12 +775,12 @@ impl Told {
     }
 }
 
-fn watch(told: &mut Told, live: &mut Option<Live>, broker: &str) {
+fn watch(told: &mut Told, live: &mut Option<Live>) {
     let connected = CONNECTED.load(Ordering::Acquire);
     if connected != told.connected {
         told.connected = connected;
         if connected {
-            note!("connected to {broker}");
+            note!("connected");
             told.failure.clear();
         } else {
             note!("disconnected");
@@ -689,6 +812,44 @@ fn watch(told: &mut Told, live: &mut Option<Live>, broker: &str) {
 
 /// Subscribes new filters and sends the queued publications.
 fn serve(live: &mut Live, told: &mut Told, retry_at: &mut Instant) -> u32 {
+    #[cfg(feature = "transient4-control")]
+    {
+        let subscribed=OTA_DISCOVERY_SUB.load(Ordering::Acquire);
+        if ota_enabled(){
+            if !subscribed && Instant::now() >= *retry_at {
+                if live.client.subscribe(OTA_DISCOVERY,QoS::AtLeastOnce).is_ok(){
+                    OTA_DISCOVERY_SUB.store(true,Ordering::Release);
+                }else{*retry_at=Instant::now()+RETRY_PAUSE;}
+            }
+            if !OTA_CONTROL_SUB.load(Ordering::Acquire) && Instant::now() >= *retry_at {
+                let topic=OTA_CONTROL_TOPIC.lock_ceiling().clone();
+                if let Some(topic)=topic {
+                    if live.client.subscribe(&topic,QoS::AtLeastOnce).is_ok(){OTA_CONTROL_SUB.store(true,Ordering::Release);}
+                    else{*retry_at=Instant::now()+RETRY_PAUSE;}
+                }
+            }
+            let control_reply=OTA_CONTROL_TX.lock_ceiling().take();
+            if let Some((topic,bytes))=control_reply{let _=live.client.enqueue(&topic,QoS::AtLeastOnce,false,&bytes);}
+            let reply=OTA_DISCOVERY_TX.lock_ceiling().take();
+            if let Some((topic,bytes))=reply{
+                let _=live.client.enqueue(&topic,QoS::AtLeastOnce,false,&bytes);
+            }
+        }else{
+            if subscribed{
+                let _=live.client.unsubscribe(OTA_DISCOVERY);
+                OTA_DISCOVERY_SUB.store(false,Ordering::Release);
+
+            }
+            if OTA_CONTROL_SUB.swap(false,Ordering::AcqRel) {
+                let topic=OTA_CONTROL_TOPIC.lock_ceiling().clone();
+                if let Some(topic)=topic{let _=live.client.unsubscribe(&topic);}
+            }
+            OTA_CONTROL_RX.lock_ceiling().take();
+            OTA_CONTROL_TX.lock_ceiling().take();
+            OTA_DISCOVERY_RX.lock_ceiling().take();
+            OTA_DISCOVERY_TX.lock_ceiling().take();
+        }
+    }
     if Instant::now() >= *retry_at {
         // One filter at a time: copied under the lock, subscribed without it.
         let mut filter = String::new();
@@ -849,7 +1010,7 @@ fn worker() {
                     );
                     match start_client(&applied) {
                         Ok(client) => {
-                            note!("client started, broker {}:{}", applied.broker, applied.port);
+                            note!("client started");
                             live = Some(Live {
                                 client,
                                 applied: applied.clone(),
@@ -864,8 +1025,7 @@ fn worker() {
                 }
             }
         }
-        let broker = format!("{}:{}", applied.broker, applied.port);
-        watch(&mut told, &mut live, &broker);
+        watch(&mut told, &mut live);
         let connected = CONNECTED.load(Ordering::Acquire);
         if let Some(l) = live.as_mut() {
             if connected {

@@ -444,6 +444,7 @@
     var pageVal = parseInt($('tagPage').value, 10);
     var nextTag = { name: name, type: type, writable: writable };
     if (prevTag && prevTag.outputOnly) nextTag.outputOnly = true;
+    if (prevTag && prevTag._crabId) nextTag._crabId = prevTag._crabId;
     if (isFinite(pageVal) && pageVal >= 0 && pageVal < model.pages.length) nextTag.page = pageVal;
     if (type === 'number') {
       if (prevTag && prevTag.cType) nextTag.cType = prevTag.cType;
@@ -710,6 +711,10 @@
         page: page
       };
       if (t.type === 'number') {
+        if (def.dynamicTags) {
+          t.cType = 'float';
+          if (CL.singleIdTag) t._crabId = t.name;
+        }
         if (isNum(props && props.min)) t.min = props.min;
         if (isNum(props && props.max)) t.max = props.max;
       }
@@ -1059,16 +1064,6 @@
       Array.prototype.forEach.call(g.children, function (it) { it.classList.toggle('ed-sel', it.dataset.id === id); });
     });
   }
-  var shownWidgetHelp = null;
-  function reportWidgetHelp(type) {
-    var documentId = qp.get('frameDocument');
-    if (!isEmbed || isView || !documentId || window.parent === window || shownWidgetHelp === type) return;
-    shownWidgetHelp = type;
-    window.parent.postMessage({ type: 'crab-widget-help', frameDocument: documentId, widgetType: type }, '*');
-  }
-  $('propsDlg').addEventListener('close', function () {
-    if (!$('propsDlg').open) reportWidgetHelp(null);
-  });
   function openProps(id) {
     var w = find(id);
     if (!w) return;
@@ -1078,11 +1073,117 @@
     renderPropsDialog();
     if (!$('propsDlg').open) $('propsDlg').showModal();
   }
+  function renderTrendTags(body, w, singleIdTag) {
+    body.appendChild(el('div', 'ed-sec', 'Сигнал / Пин блока'));
+    // A host refresh can replace the model while the dialog retains focus.
+    // Event handlers must resolve the live widget, not the captured object.
+    function activeTrend(key, expected) {
+      var live = propsId && find(propsId);
+      if (!live || live.type !== 'trend' || !live.bind) return null;
+      if (key && (live.bind[key] || '') !== expected) return null;
+      return live;
+    }
+    CL.tagSpecs(w).forEach(function (s) {
+      var curBound = w.bind[s.key] || '';
+      var tag = curBound ? findTag(curBound) : null;
+      var primary = s.key === 'value';
+      var renameWidget = singleIdTag && primary;
+      var row = el('div', 'ed-bindrow ed-trend-bindrow');
+      var nameIn = el('input');
+      nameIn.type = 'text';
+      nameIn.value = curBound;
+      nameIn.placeholder = 'Имя пина';
+      nameIn.dataset.tagKey = s.key;
+      nameIn.setAttribute('aria-label', s.label);
+      nameIn.addEventListener('change', function () {
+        var live = activeTrend(s.key, curBound);
+        if (!live) { renderPropsDialog(); return; }
+        var nextName = nameIn.value.trim();
+        if (!nextName) {
+          nameIn.value = live.bind[s.key] || '';
+          toast('Имя пина не может быть пустым');
+          return;
+        }
+        var existing = findTag(nextName);
+        if ((existing && nextName !== live.bind[s.key]) || (singleIdTag && nextName !== live.id && find(nextName))) {
+          nameIn.value = live.bind[s.key] || '';
+          toast('Пин «' + nextName + '» уже занят');
+          return;
+        }
+        change(function () {
+          if (renameWidget) { live.id = nextName; sel = nextName; propsId = nextName; }
+          var prev = live.bind[s.key] || '';
+          var t = prev ? findTag(prev) : null;
+          if (t) {
+            // Keep the original CrabLogic identity: the bridge renames the
+            // corresponding logical pin without re-creating its wires.
+            t.name = nextName;
+            renameTag(prev, nextName);
+          } else {
+            var nextTag = { name: nextName, type: 'number', cType: 'float', writable: false, outputOnly: false, page: live.page };
+            if (singleIdTag) nextTag._crabId = nextName;
+            model.tags.push(nextTag);
+            live.bind[s.key] = nextName;
+          }
+        }, null, { unplaced: renameWidget, tags: true, check: true });
+        if (renameWidget) select(nextName);
+        renderPropsDialog();
+      });
+      row.appendChild(nameIn);
+      var typeSel = el('select');
+      typeSel.setAttribute('aria-label', 'Тип ' + s.label);
+      [['bool', 'Bool'], ['int', 'Int'], ['float', 'Float']].forEach(function (pair) {
+        var o = el('option', '', pair[1]); o.value = pair[0]; typeSel.appendChild(o);
+      });
+      typeSel.value = CL.trendTagType(tag);
+      typeSel.disabled = !tag;
+      typeSel.addEventListener('change', function () {
+        var live = activeTrend(s.key, curBound);
+        var liveTag = live && findTag(live.bind[s.key]);
+        if (!liveTag) { renderPropsDialog(); return; }
+        change(function () { CL.setTrendTagType(liveTag, typeSel.value); }, null, { tags: true, check: true });
+        renderPropsDialog();
+      });
+      row.appendChild(typeSel);
+      if (CL.trendTagKeys(w.bind).length > 1) {
+        var remove = el('button', 'ed-mini', '×');
+        remove.type = 'button';
+        remove.title = 'Удалить ' + s.label;
+        remove.setAttribute('aria-label', remove.title);
+        remove.addEventListener('click', function () {
+          var live = activeTrend(s.key, curBound);
+          if (!live) { renderPropsDialog(); return; }
+          var removed = false;
+          change(function () {
+            removed = CL.removeTrendTag(model, live, s.key);
+            if (removed && renameWidget) { sel = live.id; propsId = live.id; }
+          }, null, { unplaced: renameWidget, tags: true, check: true });
+          if (removed && renameWidget) select(live.id);
+          renderPropsDialog();
+        });
+        row.appendChild(remove);
+      }
+      body.appendChild(field(s.label, row));
+    });
+    var add = el('button', 'ed-mini ed-trend-add', '+ Добавить тег');
+    add.type = 'button';
+    add.addEventListener('click', function () {
+      var live = activeTrend();
+      if (!live) { renderPropsDialog(); return; }
+      var key;
+      change(function () { key = CL.addTrendTag(model, live); }, null, { tags: true, check: true });
+      renderPropsDialog();
+      var input = $('propsBody').querySelector('[data-tag-key="' + key + '"]');
+      if (input) { input.focus(); input.select(); }
+    });
+    body.appendChild(add);
+  }
+
   function renderPropsDialog() {
     var w = propsId && find(propsId);
     if (!w) return;
     var def = CL.widgets[w.type];
-    reportWidgetHelp(def ? w.type : null);
+    CL.widgetHelp.show($('propsDlg'), def);
     $('propsTitle').textContent = def ? def.title : w.type;
     var singleIdTag = !!CL.singleIdTag;
     var schemaOwnsNumberType = singleIdTag && (w.type === 'setpoint' || w.type === 'select');
@@ -1102,7 +1203,9 @@
     body.textContent = '';
     if (!def) { body.appendChild(el('div', 'ed-chk', 'Неизвестный тип виджета')); return; }
 
-    if (def.tags.length) {
+    if (def.dynamicTags) {
+      renderTrendTags(body, w, singleIdTag);
+    } else if (def.tags.length) {
       body.appendChild(el('div', 'ed-sec', 'Сигнал / Пин блока'));
       def.tags.forEach(function (s) {
         var curBound = w.bind[s.key] || '';
@@ -1203,7 +1306,7 @@
     }
 
     if (schemaOwnsNumberType) {
-      // CrabLogic compiles the widget's real output port from props.integer.
+      // CrabLogic compiles the widget's real port from props.integer.
       // The generic dashboard tag's cType alone does not change it.
       var numberType = el('select');
       [['float', 'Дробное (float)'], ['int', 'Целое (int)']].forEach(function (pair) {
@@ -1789,7 +1892,7 @@
       if (p && 'value' in p) batch[k] = p.value;
     });
     model.widgets.forEach(function (w) {
-      var port = w.type === 'button' || w.type === 'switch' || w.type === 'slider' || w.type === 'setpoint' || w.type === 'text_input' || w.type === 'select' ? w.id + '.out' : w.id + '.in';
+      var port = w.type === 'button' || w.type === 'switch' || w.type === 'slider' || w.type === 'setpoint' || w.type === 'text_input' || w.type === 'select' ? w.id + '.out' : w.id + (w.type === 'trend' && w.props.integer === true ? '.in_i' : '.in');
       if (w.bind.value && simPorts[port] && 'value' in simPorts[port]) batch[w.bind.value] = simPorts[port].value;
     });
     panel.update(batch);

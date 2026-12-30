@@ -1997,6 +1997,80 @@ mod tests {
     }
 
     #[test]
+    fn mqtt_switch_keeps_settings_topics_links_and_local_password() {
+        use crate::network::ServiceEdit;
+        let mut state = open_pump();
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mqtt_wasm");
+        state
+            .open_project_obj(Project::load(path).unwrap())
+            .unwrap();
+        let original = current(&state);
+        assert!(original.mqtt_enabled());
+        let id = original
+            .logic
+            .blocks
+            .iter()
+            .find(|b| b.kind == "mqtt")
+            .unwrap()
+            .id
+            .clone();
+        state
+            .run(
+                "set_params",
+                &json!({"id": id, "params": {
+                    "broker": "example.invalid", "port": 1884, "user": "test-user",
+                    "client_id": "test-client", "password": "test-secret"
+                }}),
+            )
+            .unwrap();
+        let configured = current(&state);
+        state
+            .service_edit(&ServiceEdit::Toggle {
+                kind: "mqtt".into(),
+                on: false,
+            })
+            .unwrap();
+        let mut disabled = current(&state);
+        assert!(!disabled.mqtt_enabled());
+        assert_eq!(disabled.logic, configured.logic);
+        assert_eq!(disabled.layout, configured.layout);
+        let tree = state.tree().unwrap().network;
+        let mqtt = tree.services.iter().find(|s| s.kind == "mqtt").unwrap();
+        assert!(!mqtt.on);
+        assert_eq!(mqtt.id.as_deref(), Some(id.as_str()));
+        assert!(tree.topics.is_empty() && tree.sparkplug.is_empty());
+        let lib = state.library_data().clone();
+        let mut local = crab_core::LocalValues::default();
+        disabled.take_local(&lib, &mut local);
+        assert_eq!(
+            local.get("mqtt", "password", "example.invalid"),
+            Some("test-secret")
+        );
+        let saved = disabled.archive_bytes(&[]).unwrap();
+        let reopened = Project::from_archive_bytes(&saved, &disabled.path).unwrap();
+        assert_eq!(reopened.config.run.mqtt_enabled, Some(false));
+        assert!(!reopened
+            .logic
+            .block(&id)
+            .unwrap()
+            .params
+            .contains_key("password"));
+        state.open_project_obj(reopened).unwrap();
+        state
+            .service_edit(&ServiceEdit::Toggle {
+                kind: "mqtt".into(),
+                on: true,
+            })
+            .unwrap();
+        let restored = current(&state).with_local(&lib, &local);
+        assert!(restored.mqtt_enabled());
+        assert_eq!(restored.logic, configured.with_local(&lib, &local).logic);
+        assert_eq!(restored.layout, configured.layout);
+        assert_eq!(state.tree().unwrap().network.topics.len(), 2);
+    }
+
+    #[test]
     fn modbus_switch_keeps_roles_and_round_trips() {
         use crate::buses::BusEdit;
         let mut state = open_pump();
@@ -2072,7 +2146,9 @@ mod tests {
         }
         let p = current(&state);
         let (words, ids) = p.zigbee_inventory().unwrap();
-        assert_eq!(words, [15, 65543, 0]);
+        // Each temperature device occupies one four-bit slot (kind 3).
+        let kinds = 0x33;
+        assert_eq!(words, [kinds, 65543, 0]);
         let id = ids.iter().find(|(_, v)| **v == 2).unwrap().0.to_string();
         state
             .bus_edit(&BusEdit::ZigbeeEndpointMove {
@@ -2082,12 +2158,12 @@ mod tests {
             .unwrap();
         let p = current(&state);
         let (words, ids) = p.zigbee_inventory().unwrap();
-        assert_eq!(words, [15, 196613, 0]);
+        assert_eq!(words, [kinds, 196613, 0]);
         assert_eq!(ids[id.as_str()], 18);
         state.bus_edit(&add(1)).unwrap();
         assert_eq!(
             current(&state).zigbee_inventory().unwrap().0,
-            [15, 196615, 0]
+            [kinds, 196615, 0]
         );
     }
     #[test]

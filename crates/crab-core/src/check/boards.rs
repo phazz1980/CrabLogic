@@ -432,8 +432,8 @@ fn check_pwm_channels(layout: &BoardLayout, uses: &[PinUse], report: &mut Report
     }
 }
 
-/// Block types that count pulses with a hardware counter (PCNT) on ESP32 and ESP32-S3.
-pub const COUNTER_BLOCKS: [&str; 3] = ["fast_counter", "frequency", "quad_encoder"];
+/// Block types that count pulses with a hardware counter (PCNT) on ESP32, ESP32-S3 and ESP32-C6.
+pub const COUNTER_BLOCKS: [&str; 4] = ["fast_counter", "frequency", "quad_encoder", "nst1001"];
 /// PCNT units of the classic ESP32.
 pub const PCNT_UNITS_ESP32: usize = 8;
 /// PCNT units of the ESP32-S3.
@@ -457,6 +457,18 @@ pub(super) fn check_counters(project: &Project, chip: Option<Chip>, report: &mut
         Some(Chip::Esp32C6) => (4, "ESP32-C6"),
         Some(Chip::Esp32C3 | Chip::Esp32C3SuperMini) => {
             for id in ids {
+                if project
+                    .logic
+                    .block(id)
+                    .is_some_and(|block| block.kind == "nst1001")
+                {
+                    report.block_error(
+                        DiagKind::BoardBlock,
+                        id,
+                        format!("блок «{id}»: NST1001 требует аппаратный PCNT (ESP32, ESP32-S3 или ESP32-C6); ESP32-C3 не поддерживается"),
+                    );
+                    continue;
+                }
                 report.push(
                     DiagKind::PinWarning,
                     Severity::Warning,

@@ -1,0 +1,13 @@
+[package]
+name = "crab-update"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2 = "0.10"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+semver = "1"
+crc32fast = "1"

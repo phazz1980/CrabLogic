@@ -1,3 +1,4 @@
+import type { DebugObservationMode } from "@/logic/debugObservation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SettingsIcon } from "@/components/SettingsIcon";
 import { DebugMuted } from "@/components/DebugMuted";
@@ -23,7 +24,8 @@ import {
 } from "lucide-react";
 import * as api from "@crab/shared/api";
 import { CHECK_UPDATE_EVENT } from "@/components/UpdateNotice";
-import type { ExampleOption, PortInfo, Status } from "@crab/shared/api";
+import type { ExampleOption, JobEvent, PortInfo, Status } from "@crab/shared/api";
+import type { CheckReport } from "@crab/shared/checkreport";
 import { PortPicker, linkOf } from "@/components/PortPicker";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -39,6 +41,12 @@ export interface AppNotice {
   text: string;
   action?: { label: string; onClick: () => void };
   onDismiss?: () => void;
+}
+
+export interface CheckPopupState {
+  state: "running" | "ok" | "error";
+  report?: CheckReport;
+  text?: string;
 }
 
 type MenuGroupId = "file" | "examples" | "view" | "edit" | "project" | "tags" | "help";
@@ -60,8 +68,8 @@ interface BurgerMenuProps {
   onRedo: () => void;
   onCheck: () => void;
   onBuild: () => void;
-  onUpload: (port: string | null) => void;
-  onFlash: (port: string | null) => void;
+  onUpload: (port: string | null, forceMaster?: boolean) => void;
+  onManualFlash: (port: string | null) => void;
   onPull: (port: string | null) => void;
   onToggleSim: () => void;
   onToggleFullscreen: () => void;
@@ -110,7 +118,7 @@ function BurgerMenu({
   onCheck,
   onBuild,
   onUpload,
-  onFlash,
+  onManualFlash,
   onPull,
   onToggleSim,
   onToggleFullscreen,
@@ -274,15 +282,21 @@ function BurgerMenu({
             {!demoMode && (
               <>
                 <MenuAction
-                  label="Залить модули"
+                  label="Залить проект"
                   shortcut="F5"
                   disabled={!hasProject || !idle}
                   onClick={() => pick(() => onUpload(selectedPort))}
                 />
                 <MenuAction
-                  label="Залить мастер-прошивку"
+                  label="Принудительно обновить ядро и залить проект"
+                  shortcut="Ctrl+F5"
+                  disabled={!hasProject || !idle}
+                  onClick={() => pick(() => onUpload(selectedPort, true))}
+                />
+                <MenuAction
+                  label="Ручная прошивка ядра по USB…"
                   disabled={!hasProject || !idle || selectedPort?.startsWith("tcp:")}
-                  onClick={() => pick(() => onFlash(selectedPort))}
+                  onClick={() => pick(() => onManualFlash(selectedPort))}
                 />
               </>
             )}
@@ -431,8 +445,11 @@ export interface AppBarProps {
   busy: boolean;
   onCheck: () => void;
   onBuild: () => void;
-  onUpload: (port: string | null) => void;
-  onFlash: (port: string | null) => void;
+  onUpload: (port: string | null, forceMaster?: boolean) => void;
+  onManualFlash: (port: string | null) => void;
+  job: JobEvent | null;
+  checkPopup: CheckPopupState | null;
+  onDismissCheck: () => void;
   /** Reads the project copy stored on the board into a new project. */
   onPull: (port: string | null) => void;
   /** The simulation mode is on. */
@@ -442,6 +459,9 @@ export interface AppBarProps {
   debugOn: boolean;
   /** The debug link is being opened. */
   debugConnecting: boolean;
+  debugObservationMode?: DebugObservationMode;
+  debugObservationAvailable?: boolean;
+  onDebugObservationMode?: (mode: DebugObservationMode) => void;
   /** The status line of the link, shown in the tooltip. */
   debugStatus: string;
   /** How many ports are forced by hand. */
@@ -482,12 +502,18 @@ export function AppBar({
   onCheck,
   onBuild,
   onUpload,
-  onFlash,
+  onManualFlash,
+  job,
+  checkPopup,
+  onDismissCheck,
   onPull,
   simOn,
   onToggleSim,
   debugOn,
   debugConnecting,
+  debugObservationMode = "all",
+  debugObservationAvailable = false,
+  onDebugObservationMode,
   debugStatus,
   debugForced,
   onToggleDebug,
@@ -523,9 +549,19 @@ export function AppBar({
   const actionsOff = busy || !projectLoaded;
   const selectedPort = linkOf(port);
   /** The master firmware goes over USB only. */
-  const netLink = selectedPort?.startsWith("tcp:") ?? false;
-  const flashDisabled = actionsOff || netLink;
 
+  const [showFinished, setShowFinished] = useState(true);
+  useEffect(() => {
+    setShowFinished(true);
+    if (job?.state !== "ok") return;
+    const timer = window.setTimeout(() => setShowFinished(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [job]);
+  useEffect(() => {
+    if (checkPopup?.state !== "ok" || checkPopup.report?.warnings.length) return;
+    const timer = window.setTimeout(onDismissCheck, 1800);
+    return () => window.clearTimeout(timer);
+  }, [checkPopup, onDismissCheck]);
   return (
     <header className="relative flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-2 text-card-foreground">
       <DebugMuted active={debugOn}>
@@ -546,7 +582,7 @@ export function AppBar({
         onCheck={onCheck}
         onBuild={onBuild}
         onUpload={onUpload}
-        onFlash={onFlash}
+        onManualFlash={onManualFlash}
         onPull={onPull}
         onToggleSim={onToggleSim}
         onToggleFullscreen={onToggleFullscreen}
@@ -600,11 +636,31 @@ export function AppBar({
         </>
       )}
 
-      <Tooltip content="Проверить схему (F7)">
-        <Button variant="ghost" size="icon" aria-label="Проверить" onClick={onCheck} disabled={actionsOff}>
-          <Check />
-        </Button>
-      </Tooltip>
+      <div className="relative flex">
+        <Tooltip content="Проверить схему (F7)">
+          <Button variant="ghost" size="icon" aria-label="Проверить" onClick={onCheck} disabled={actionsOff}>
+            <Check />
+          </Button>
+        </Tooltip>
+        {checkPopup && (
+          <div role="status" className="absolute left-0 top-full z-[70] mt-1.5 w-60 rounded-[4px] border border-border bg-card p-2 text-xs shadow-lg">
+            <div className="flex items-center justify-between gap-1">
+              <strong className={checkPopup.state === "error" ? "text-destructive" : ""}>
+                {checkPopup.state === "running" ? "Проверка схемы…" : checkPopup.state === "error" ? "Ошибки проверки" : "Проверка завершена"}
+              </strong>
+              {checkPopup.state !== "running" && (
+                <Button variant="ghost" size="icon-sm" className="size-5" aria-label="Закрыть окно проверки" onClick={onDismissCheck}><X className="size-3" /></Button>
+              )}
+            </div>
+            {checkPopup.state === "running" ? <LoaderCircle className="mt-1 size-3 animate-spin" /> : checkPopup.report ? (
+              <div className="mt-1 flex gap-3 tabular-nums">
+                <span className={checkPopup.report.errors.length ? "text-destructive" : "text-muted-foreground"}>Ошибок: {checkPopup.report.errors.length}</span>
+                <span className={checkPopup.report.warnings.length ? "text-(--md-warning)" : "text-muted-foreground"}>Предупреждений: {checkPopup.report.warnings.length}</span>
+              </div>
+            ) : <p className="mt-1 max-h-24 overflow-auto break-words text-destructive">{checkPopup.text}</p>}
+          </div>
+        )}
+      </div>
       {demoMode ? (
         <Tooltip content="Собрать WASM-модули листов">
           <Button variant="ghost" size="icon" aria-label="Собрать модули" onClick={onBuild} disabled={actionsOff}>
@@ -613,34 +669,32 @@ export function AppBar({
         </Tooltip>
       ) : (
         <>
-          <Tooltip
-            content={netLink ? "Мастер-прошивка заливается только по USB" : "Залить мастер-прошивку на плату"}
-            className={flashDisabled ? "cursor-not-allowed" : undefined}
-          >
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Залить мастер-прошивку"
-              onClick={() => onFlash(selectedPort)}
-              disabled={flashDisabled}
-            >
-              <Package />
-            </Button>
-          </Tooltip>
-          <Tooltip
-            content="Залить модули (F5): листы схемы на плату без перепрошивки"
-            className={actionsOff ? "cursor-not-allowed" : undefined}
-          >
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Залить модули"
-              onClick={() => onUpload(selectedPort)}
-              disabled={actionsOff}
-            >
-              <Upload />
-            </Button>
-          </Tooltip>
+          <div className="relative flex">
+            <Tooltip content={job ? "" : "Залить проект (F5): проверить ядро и загрузить модули"}>
+              <Button variant="ghost" size="icon" aria-label="Залить проект" onClick={() => onUpload(selectedPort)} disabled={actionsOff}>
+                <Upload />
+              </Button>
+            </Tooltip>
+            {job?.kind === "upload" && showFinished && (
+              <div role="status" className="absolute left-0 top-full z-[70] mt-1.5 w-60 rounded-[4px] border border-border bg-card p-2 text-xs shadow-lg">
+                <div className="flex items-center justify-between gap-1">
+                  <strong className={job.state === "error" ? "text-destructive" : ""}>
+                    {job.state === "ok" ? "Заливка завершена" : job.state === "error" ? "Ошибка заливки" : job.text}
+                  </strong>
+                  {job.state === "running" && job.percent != null && <span className="tabular-nums">{job.percent}%</span>}
+                  {job.state === "error" && (
+                    <Button variant="ghost" size="icon-sm" className="size-5" aria-label="Закрыть окно ошибки заливки" onClick={() => setShowFinished(false)}>
+                      <X className="size-3" />
+                    </Button>
+                  )}
+                </div>
+                {job.state === "running" && (job.percent == null
+                  ? <LoaderCircle className="mt-1 size-3 animate-spin" />
+                  : <progress aria-label={job.text} value={job.percent} max={100} className="mt-1.5 block h-1.5 w-full accent-primary" />)}
+                {job.state === "error" && <p className="mt-1 max-h-24 overflow-auto break-words text-destructive">{job.text}</p>}
+              </div>
+            )}
+          </div>
           <Tooltip content="Выгрузить проект из контроллера: копия, которую заливка кладёт на плату">
             <Button
               variant="ghost"
@@ -697,6 +751,20 @@ export function AppBar({
             {debugConnecting ? <LoaderCircle className="animate-spin" /> : debugOn ? <Unlink /> : <Link2 />}
           </Button>
         </Tooltip>
+      )}
+      {debugOn && (
+        <select
+          aria-label="Режим наблюдения"
+          title={debugObservationAvailable ? "Ограничить сбор значений; схема продолжает выполняться полностью" : "Требуется новое ядро и модуль с отладкой"}
+          className="h-7 max-w-[145px] rounded-[4px] border border-input bg-background px-1.5 text-xs"
+          value={debugObservationMode}
+          disabled={!debugObservationAvailable}
+          onChange={e => onDebugObservationMode?.(e.target.value as DebugObservationMode)}
+        >
+          <option value="all">Вся схема</option>
+          <option value="sheet">Текущий лист</option>
+          <option value="point">Выбранные сигналы</option>
+        </select>
       )}
       {debugOn && (
         <Tooltip content="Значения: входы и переменные, смотреть, записывать и форсировать">

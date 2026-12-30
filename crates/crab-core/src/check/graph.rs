@@ -540,6 +540,14 @@ pub(super) fn check_ambiguous_order(
     }
     // An output block (no outputs of its own) drives its tag; any other one reads it.
     let drives = |i: usize| defs[i].is_some_and(|d| d.outputs.is_empty());
+    let tag_participant = |i: usize| {
+        let block = &logic.blocks[i];
+        if crate::widget_blocks::is_web_sink(&block.kind) {
+            defs[i].is_some_and(|def| logic.widget_input_driven(block, def))
+        } else {
+            true
+        }
+    };
     let mut uses: std::collections::BTreeMap<(&str, String), Vec<(usize, bool)>> =
         std::collections::BTreeMap::new();
     let mut add = |kind: &'static str, name: &str, i: usize, writes: bool| {
@@ -552,9 +560,13 @@ pub(super) fn check_ambiguous_order(
             add("var", v, i, b.kind == crate::vars::VAR_SET);
         }
         if let Some(t) = &b.tag {
-            add("tag", t, i, drives(i));
+            if tag_participant(i) {
+                add("tag", t, i, drives(i));
+            }
             if let Some(owner) = logic.blocks.iter().position(|o| o.id == *t) {
-                add("tag", t, owner, drives(owner));
+                if tag_participant(owner) {
+                    add("tag", t, owner, drives(owner));
+                }
             }
         }
         if let Some(a) = array_name(b) {

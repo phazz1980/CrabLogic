@@ -120,6 +120,24 @@ pub trait Host {
     /// the result for imports that have one.
     fn call(&mut self, import: usize, args: &[Val], mem: Mem<'_>) -> Option<Val>;
 
+    /// One numeric input or parameter, as raw ABI bits. Other engines and
+    /// custom hosts can keep implementing only `call`.
+    fn read_word(&mut self, import: usize, index: i32) -> u32 {
+        self.call(import, &[Val::I32(index)], Mem::new(None))
+            .map_or(0, |v| v.i() as u32)
+    }
+
+    /// Report a numeric output and return its effective value immediately.
+    fn watch_word(&mut self, import: usize, index: i32, bits: u32) -> u32 {
+        let value = if import == id::OUTPUT_F {
+            Val::F32(f32::from_bits(bits))
+        } else {
+            Val::I32(bits as i32)
+        };
+        self.call(import, &[Val::I32(index), value], Mem::new(None))
+            .map_or(0, |v| v.i() as u32)
+    }
+
     /// The module declares `n` output slots (its `outputs()` export); called once at load.
     fn set_outputs(&mut self, _n: usize) {}
 }
@@ -175,6 +193,16 @@ pub struct ModuleHost<D: Devices> {
     pub now_ms: u32,
     /// Forced value per output slot (the debugger overrides what the module reports).
     forced: Vec<Option<Word>>,
+    forcing: bool,
+    observing: bool,
+    tuned: bool,
+    watch_stable: bool,
+    selection: u128,
+    text_selection: u32,
+    force_mask: u128,
+    mask_dirty: bool,
+    // First write to each Boolean slot after sleep establishes its level, not an edge.
+    baseline: u128,
     events: VecDeque<OutputEvent>,
     pub event_mask: u128,
     lost: u32,
@@ -198,6 +226,15 @@ impl<D: Devices> ModuleHost<D> {
             missed_ms: 0,
             now_ms: 0,
             forced: vec![None; n_outputs],
+            forcing: false,
+            observing: true,
+            tuned: false,
+            watch_stable: false,
+            selection: u128::MAX,
+            text_selection: u32::MAX,
+            force_mask: 0,
+            mask_dirty: false,
+            baseline: 0,
             events: VecDeque::new(),
             event_mask: u128::MAX,
             lost: 0,
@@ -205,11 +242,121 @@ impl<D: Devices> ModuleHost<D> {
         }
     }
 
+    /// Sampled once per board scan. Force must still affect downstream blocks while asleep.
+    #[inline(always)]
+    pub fn take_watch_flags(&mut self) -> u32 {
+        // Bit 3 is permission to reuse closed expressions from the last scan.
+        // On first use, wake or any override change, run them in normal order.
+        let stable = core::mem::replace(&mut self.watch_stable, true);
+        u32::from(self.observing || self.forcing)
+            | (u32::from(self.tuned) << 1)
+            | (u32::from(self.observing) << 2)
+            | (u32::from(stable) << 3)
+    }
+
+    /// Called after every successful board tune write, including a change
+    /// between two nonempty override sets.
+    pub fn tune_changed(&mut self, active: bool) {
+        self.tuned = active;
+        self.watch_stable = false;
+    }
+
+    /// A new subscription starts with a fresh baseline, not a fictional edge.
+    pub fn select_watch(&mut self, numbers: u128, texts: u32) -> bool {
+        if self.selection == numbers && self.text_selection == texts {
+            return false;
+        }
+        let added = numbers & !self.selection;
+        self.selection = numbers;
+        self.text_selection = texts;
+        self.mask_dirty = true;
+        self.watch_stable = false;
+        self.baseline |= added;
+        for (i, rise) in self.rises.iter_mut().take(128).enumerate() {
+            if added & (1u128 << i) != 0 {
+                *rise = 0;
+            }
+        }
+        for (i, text) in self.debug_text.iter_mut().take(32).enumerate() {
+            if texts & (1u32 << i) == 0 {
+                *text = None;
+            }
+        }
+        self.events.retain(|e| numbers & (1u128 << e.slot) != 0);
+        true
+    }
+
+    /// Only changes leave the host; the generated module tests masks locally.
+    #[inline]
+    pub fn take_watch_masks(&mut self) -> Option<[u32; 5]> {
+        if !core::mem::take(&mut self.mask_dirty) {
+            return None;
+        }
+        let numbers = (if self.observing { self.selection } else { 0 }) | self.force_mask;
+        Some([
+            numbers as u32,
+            (numbers >> 32) as u32,
+            (numbers >> 64) as u32,
+            (numbers >> 96) as u32,
+            if self.observing {
+                self.text_selection
+            } else {
+                0
+            },
+        ])
+    }
+
+    pub fn observe(&mut self, on: bool) {
+        if self.observing == on {
+            return;
+        }
+        self.observing = on;
+        self.watch_stable = false;
+        self.mask_dirty = true;
+        if on {
+            self.outputs.fill(Word::default());
+            self.rises.fill(0);
+            self.debug_text.clear();
+            self.baseline = 1u128
+                .checked_shl(self.outputs.len() as u32)
+                .unwrap_or(0)
+                .wrapping_sub(1);
+        } else {
+            self.events.clear();
+            self.lost = 0;
+        }
+    }
+
+    fn tune_presence(&self, group: i32) -> u32 {
+        // Parameter commands run between steps. Compute directly from the
+        // presence/value pairs, so no cache can go stale after reset or reload.
+        let start = match group {
+            0 => 8,
+            1 => 72,
+            _ => return 0,
+        };
+        let pairs = self.params.get(start..).unwrap_or_default();
+        let mut mask = 0u32;
+        for (bit, word) in pairs.iter().step_by(2).take(32).enumerate() {
+            if word.0 != 0 {
+                mask |= 1 << bit;
+            }
+        }
+        mask
+    }
+
     /// Makes the output `slot` report `value` whatever the module computes; false if out of range.
     pub fn force(&mut self, slot: usize, value: Word) -> bool {
         match self.forced.get_mut(slot) {
             Some(f) => {
                 *f = Some(value);
+                self.watch_stable = false;
+                self.forcing = true;
+                if slot < 128 {
+                    let before = self.force_mask;
+                    self.force_mask |= 1u128 << slot;
+                    self.mask_dirty |= before != self.force_mask;
+                }
                 true
             }
             None => false,
@@ -221,6 +368,13 @@ impl<D: Devices> ModuleHost<D> {
         match self.forced.get_mut(slot) {
             Some(f) => {
                 *f = None;
+                self.watch_stable = false;
+                self.forcing = self.forced.iter().any(Option::is_some);
+                if slot < 128 {
+                    let before = self.force_mask;
+                    self.force_mask &= !(1u128 << slot);
+                    self.mask_dirty |= before != self.force_mask;
+                }
                 true
             }
             None => false,
@@ -229,6 +383,10 @@ impl<D: Devices> ModuleHost<D> {
 
     pub fn unforce_all(&mut self) {
         self.forced.fill(None);
+        self.watch_stable = false;
+        self.forcing = false;
+        self.mask_dirty |= self.force_mask != 0;
+        self.force_mask = 0;
     }
 
     pub fn forced(&self, slot: usize) -> Option<Word> {
@@ -259,6 +417,7 @@ impl<D: Devices> ModuleHost<D> {
     }
 
     /// `output_i`: the value the module must use (forced or its own), recording the change.
+    #[inline]
     fn output_i(&mut self, slot: i32, v: i32) -> i32 {
         let Some(i) = usize::try_from(slot)
             .ok()
@@ -267,14 +426,25 @@ impl<D: Devices> ModuleHost<D> {
             return v;
         };
         let v = self.forced[i].map_or(v, Word::as_int);
+        if !self.observing {
+            return v;
+        }
+        if self.baseline != 0 && i < 128 && self.baseline & (1 << i) != 0 {
+            self.baseline &= !(1 << i);
+            self.outputs[i] = Word::int(v);
+            return v;
+        }
         let (old, new) = (self.outputs[i].0, v as u32);
+        if old == new {
+            return v;
+        }
         if old == 0 && new == 1 {
             if let Some(count) = self.rises.get_mut(i) {
                 *count = count.wrapping_add(1);
             }
         }
         // Only 0/1 signals make events, like the C++ master.
-        if old != new && old <= 1 && new <= 1 && i < 128 && self.event_mask & (1u128 << i) != 0 {
+        if old <= 1 && new <= 1 && i < 128 && self.event_mask & (1u128 << i) != 0 {
             if self.events.len() >= MAX_EVENTS {
                 self.lost = self.lost.saturating_add(1);
             } else {
@@ -289,6 +459,7 @@ impl<D: Devices> ModuleHost<D> {
         v
     }
 
+    #[inline]
     fn output_f(&mut self, slot: i32, v: f32) -> f32 {
         let Some(i) = usize::try_from(slot)
             .ok()
@@ -297,7 +468,9 @@ impl<D: Devices> ModuleHost<D> {
             return v;
         };
         let v = self.forced[i].map_or(v, Word::as_float);
-        self.outputs[i] = Word::float(v);
+        if self.observing {
+            self.outputs[i] = Word::float(v);
+        }
         v
     }
 }
@@ -307,11 +480,47 @@ fn slot(slots: &[Word], i: i32) -> Word {
 }
 
 impl<D: Devices> Host for ModuleHost<D> {
+    // WAMR already checked the scalar signatures. Keep the same slot bounds,
+    // forcing and edge logic as call(), without building and decoding a Val array.
+    #[inline(always)]
+    fn read_word(&mut self, import: usize, index: i32) -> u32 {
+        match import {
+            id::TUNE_MASK => self.tune_presence(index),
+            id::INPUT_I | id::INPUT_F => slot(&self.inputs, index).0,
+            id::PARAM_I | id::PARAM_F => slot(&self.params, index).0,
+            _ => 0,
+        }
+    }
+
+    #[inline(always)]
+    fn watch_word(&mut self, import: usize, index: i32, bits: u32) -> u32 {
+        match import {
+            id::OUTPUT_I => self.output_i(index, bits as i32) as u32,
+            id::OUTPUT_F => self.output_f(index, f32::from_bits(bits)).to_bits(),
+            _ => bits,
+        }
+    }
+
     fn set_outputs(&mut self, n: usize) {
         self.outputs.resize(n, Word::default());
         self.rises.resize(n, 0);
         self.rises.shrink_to_fit();
         self.forced.resize(n, None);
+        self.force_mask = self
+            .forced
+            .iter()
+            .take(128)
+            .enumerate()
+            .fold(0, |mask, (i, v)| {
+                if v.is_some() {
+                    mask | (1u128 << i)
+                } else {
+                    mask
+                }
+            });
+        self.mask_dirty = true;
+        self.watch_stable = false;
+        self.forcing = self.forced.iter().any(Option::is_some);
         self.outputs.shrink_to_fit();
         self.forced.shrink_to_fit();
     }
@@ -325,6 +534,7 @@ impl<D: Devices> Host for ModuleHost<D> {
         let int = |v: i32| Some(Val::I32(v));
         let float = |v: f32| Some(Val::F32(v));
         match import {
+            id::TUNE_MASK => int(self.tune_presence(a(0)) as i32),
             id::INPUT_I => int(slot(&self.inputs, a(0)).as_int()),
             id::INPUT_F => float(slot(&self.inputs, a(0)).as_float()),
             id::PARAM_I => int(slot(&self.params, a(0)).as_int()),
@@ -652,6 +862,169 @@ mod tests {
 
     fn ev(slot: u8, value: u8, ms: u32) -> OutputEvent {
         OutputEvent { slot, value, ms }
+    }
+
+    #[test]
+    fn tune_presence_groups_keep_zero_overrides_and_do_not_cross_boundaries() {
+        let mut h = host(0);
+        assert_eq!(h.tune_presence(0), 0);
+        h.params.resize(136, Word(0));
+        for slot in [0, 30, 31, 32, 61, 63] {
+            h.params[8 + 2 * slot] = Word(1);
+        }
+        h.params[11] = Word(u32::MAX); // A value without a presence flag.
+        assert_eq!(h.tune_presence(0), 0xc000_0001);
+        assert_eq!(h.tune_presence(1), 0xa000_0001);
+        assert_eq!(h.tune_presence(2), 0);
+        assert_eq!(h.read_word(id::PARAM_I, 8), 1);
+        h.params[8] = Word(0);
+        assert_eq!(h.tune_presence(0), 0xc000_0000);
+    }
+
+    #[test]
+    fn raw_slots_match_generic_calls_including_mid_step_forcing_and_overflow() {
+        let (mut raw, mut generic) = (host(3), host(3));
+        raw.inputs = vec![Word(0x8000_0000), Word(0x7fc0_1234)];
+        for present in [None, Some(0), Some(0xffc0_1234), None] {
+            raw.params = present.map_or_else(Vec::new, |word| vec![Word(1), Word(word)]);
+            for import in [id::INPUT_I, id::INPUT_F, id::PARAM_I, id::PARAM_F] {
+                for i in [-1, 0, 1, 2, i32::MAX] {
+                    let v = raw.call(import, &[Val::I32(i)], Mem::new(None)).unwrap();
+                    assert_eq!(raw.read_word(import, i), v.i() as u32);
+                }
+            }
+        }
+        for h in [&mut raw, &mut generic] {
+            h.event_mask = 1;
+            h.rises[0] = u32::MAX;
+        }
+        for ms in 0..30 {
+            for h in [&mut raw, &mut generic] {
+                h.now_ms = ms;
+                if ms == 2 {
+                    h.force(0, Word(1));
+                    h.force(2, Word(0x7fc0_0007));
+                } else if ms == 4 {
+                    h.unforce_all();
+                }
+            }
+            for slot in [-1, 0, 1, 3] {
+                for v in [1, 1, 0, 1, 0, -1, 0] {
+                    let expected = out_i(&mut generic, slot, v);
+                    assert_eq!(
+                        raw.watch_word(id::OUTPUT_I, slot, v as u32),
+                        expected as u32
+                    );
+                }
+            }
+            for bits in [0, 0x8000_0000, 0x7fc0_1234, u32::MAX] {
+                let expected = out_f(&mut generic, 2, f32::from_bits(bits));
+                assert_eq!(raw.watch_word(id::OUTPUT_F, 2, bits), expected.to_bits());
+            }
+        }
+        assert_eq!(raw.outputs, generic.outputs);
+        assert_eq!(raw.rises, generic.rises);
+        assert!(raw.lost > 0);
+        assert_eq!(raw.take_events(), generic.take_events());
+    }
+
+    #[test]
+    fn sparse_watch_masks_preserve_force_and_start_with_fresh_baseline() {
+        let mut h = host(128);
+        let selected = (1u128 << 31) | (1u128 << 32) | (1u128 << 127);
+        assert!(h.select_watch(selected, 1 << 31));
+        assert_eq!(
+            h.take_watch_masks(),
+            Some([0x80000000, 1, 0, 0x80000000, 0x80000000])
+        );
+        assert_eq!(h.take_watch_masks(), None);
+        assert_eq!(h.take_watch_flags(), 5);
+        assert_eq!(h.take_watch_flags(), 13);
+        assert!(h.force(64, Word(1)));
+        assert_eq!(
+            h.take_watch_masks(),
+            Some([0x80000000, 1, 1, 0x80000000, 0x80000000])
+        );
+        h.observe(false);
+        assert_eq!(h.take_watch_masks(), Some([0, 0, 1, 0, 0]));
+        assert_eq!(out_i(&mut h, 64, 0), 1);
+        h.observe(true);
+        assert_eq!(
+            h.take_watch_masks(),
+            Some([0x80000000, 1, 1, 0x80000000, 0x80000000])
+        );
+        assert!(h.unforce(64));
+        assert_eq!(
+            h.take_watch_masks(),
+            Some([0x80000000, 1, 0, 0x80000000, 0x80000000])
+        );
+        assert!(h.select_watch(selected | 1, 0));
+        assert_eq!(h.take_watch_flags(), 5);
+        assert_eq!(out_i(&mut h, 0, 1), 1);
+        assert_eq!(h.rises[0], 0);
+        out_i(&mut h, 0, 0);
+        out_i(&mut h, 0, 1);
+        assert_eq!(h.rises[0], 1);
+    }
+
+    #[test]
+    fn reuse_requires_an_unchanged_step_even_if_flags_are_identical() {
+        let mut h = host(1);
+        for value in [7, 9] {
+            h.force(0, Word(value));
+            assert_eq!(h.take_watch_flags(), 5);
+            assert_eq!(h.take_watch_flags(), 13);
+            h.tune_changed(true);
+            assert_eq!(h.take_watch_flags(), 7);
+            assert_eq!(h.take_watch_flags(), 15);
+            h.tune_changed(true);
+            assert_eq!(h.take_watch_flags(), 7);
+            h.tune_changed(false);
+        }
+        h.observe(false);
+        assert_eq!(h.take_watch_flags(), 1);
+        assert_eq!(h.take_watch_flags(), 9);
+        h.unforce(0);
+        assert_eq!(h.take_watch_flags(), 0);
+        assert_eq!(h.take_watch_flags(), 8);
+        h.observe(true);
+        assert_eq!(h.take_watch_flags(), 5);
+    }
+
+    #[test]
+    fn sleep_preserves_overrides_and_rearms_each_slot_once() {
+        let mut h = host(128);
+        assert_eq!(h.take_watch_flags(), 5);
+        h.force(0, Word(1));
+        h.force(2, Word(0x7fc0_0001));
+        h.tune_changed(true);
+        h.observe(false);
+        assert_eq!(h.take_watch_flags(), 3);
+        assert_eq!(out_i(&mut h, 0, 0), 1);
+        assert_eq!(out_f(&mut h, 2, 0.).to_bits(), 0x7fc0_0001);
+        assert_eq!(h.rises[0], 0);
+        assert_eq!(h.take_events(), (vec![], 0));
+        h.unforce(0);
+        assert_eq!(h.take_watch_flags(), 3);
+        h.unforce_all();
+        assert_eq!(h.take_watch_flags(), 2);
+        h.tune_changed(false);
+        assert_eq!(h.take_watch_flags(), 0);
+        h.observe(true);
+        h.now_ms = 42;
+        out_i(&mut h, 127, 1);
+        out_i(&mut h, 0, 0);
+        out_i(&mut h, 0, 1);
+        h.observe(true);
+        out_i(&mut h, 127, 0);
+        assert_eq!(h.rises[0], 1);
+        assert_eq!(h.rises[127], 0);
+        assert_eq!(h.take_events(), (vec![ev(0, 1, 42), ev(127, 0, 42)], 0));
+        h.observe(false);
+        h.observe(true);
+        out_i(&mut h, 0, 1);
+        assert_eq!(h.rises[0], 0);
+        assert_eq!(h.take_events(), (vec![], 0));
     }
 
     #[test]

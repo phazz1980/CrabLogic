@@ -75,7 +75,17 @@
           if (instance && instance.el && ['switch','button','slider','setpoint','select','text_input','net'].includes(w.type)) {
             instance.el.inert = !writable.has(w.id);
           }
-          if (Object.prototype.hasOwnProperty.call(frame.values, w.id)) {
+          if (w.type === 'trend') {
+            var chartBind = Object.assign({value: w.id}, w.bind || {});
+            Object.keys(chartBind).forEach(function (key) {
+              if (key !== 'value' && !/^value([2-9]|[1-9][0-9]+)$/.test(key)) return;
+              var name = chartBind[key];
+              if (!name) return;
+              var id = key === 'value' ? w.id : name;
+              var value = frame.values[id];
+              batch[name] = value == null ? { value: null, quality: 'bad' } : value;
+            });
+          } else if (Object.prototype.hasOwnProperty.call(frame.values, w.id)) {
             var value = frame.values[w.id];
             batch[(w.bind && w.bind.value) || w.id] = value == null ? { value: null, quality: 'bad' } : value;
           }

@@ -5,6 +5,9 @@ use super::*;
 impl Emitter<'_, '_> {
     pub(super) fn sparkplug_command_setup(&mut self) -> Result<(), WasmError> {
         let p = self.program;
+        if p.project.config.run.mqtt_enabled == Some(false) {
+            return Ok(());
+        }
         let Some(command) = self
             .module
             .blocks
@@ -77,6 +80,9 @@ impl Emitter<'_, '_> {
     pub(super) fn sparkplug_command(&mut self, inst: &Instance) -> Result<bool, WasmError> {
         if inst.block.kind != "sparkplug_command" {
             return Ok(false);
+        }
+        if self.program.project.config.run.mqtt_enabled == Some(false) {
+            return Ok(true);
         }
         self.extras.insert("sparkplug");
         self.extras.insert("sparkplug_ncmd");

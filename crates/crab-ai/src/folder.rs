@@ -177,6 +177,7 @@ pub(crate) fn network_address(port: &str) -> Option<&str> {
     if let Some(host) = port.strip_prefix("tcp:") {
         return Some(host.trim());
     }
+    if port.starts_with("mqtt:") { return Some(port); }
     (port.contains('.') && !port.contains(['/', '\\'])).then_some(port)
 }
 
@@ -281,6 +282,31 @@ pub fn upload_project_with_library(
     debug: bool,
     library: Option<&Path>,
 ) -> Result<String, String> {
+    upload_project_impl(project, port, debug, false, false, library, None)
+}
+
+/// Desktop upload: compile first, update the master if needed, and stream progress.
+pub fn upload_project_progress(
+    project: &Project,
+    port: Option<String>,
+    debug: bool,
+    force_master: bool,
+    prepare_ota: bool,
+    library: Option<&Path>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    upload_project_impl(project, port, debug, force_master, prepare_ota, library, Some(progress))
+}
+
+fn upload_project_impl(
+    project: &Project,
+    port: Option<String>,
+    debug: bool,
+    force_master: bool,
+    prepare_ota: bool,
+    library: Option<&Path>,
+    progress: Option<&mut dyn FnMut(&str)>,
+) -> Result<String, String> {
     let cli = cli_program().ok_or(
         "рядом с программой нет crablogic: залейте модули командой crablogic gen-wasm --upload",
     )?;
@@ -299,7 +325,59 @@ pub fn upload_project_with_library(
             None => command.arg("--port").arg(port),
         };
     }
+    if let Some(progress) = progress {
+        command.arg("--update-master");
+        if force_master { command.arg("--force-master"); }
+        if prepare_ota { command.arg("--prepare-ota"); }
+        return stream_upload(command, progress);
+    }
     cli_result(command.output().map_err(|e| e.to_string())?)
+}
+
+fn stream_upload(
+    mut command: std::process::Command,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let stdout = child.stdout.take().expect("piped");
+    let stderr = child.stderr.take().expect("piped");
+    let append = |tail: &mut std::collections::VecDeque<String>, line: String| {
+        if tail.len() == 15 {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    };
+    let stderr = std::thread::spawn(move || {
+        let mut tail = std::collections::VecDeque::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            append(&mut tail, line);
+        }
+        tail
+    });
+    let mut tail = std::collections::VecDeque::new();
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if line.starts_with("@crab-progress ") || line.starts_with("@crab-bytes ") {
+            progress(&line);
+        } else {
+            append(&mut tail, line);
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    for line in stderr.join().unwrap_or_default() {
+        append(&mut tail, line);
+    }
+    let text = tail.into_iter().collect::<Vec<_>>().join("\n");
+    if status.success() {
+        Ok(text)
+    } else {
+        Err(text)
+    }
 }
 
 /// Arguments of `crablogic pull`: the output file (always replaced: the save dialog asked),

@@ -342,6 +342,10 @@ pub fn one_block_project(root: &Path, def: &BlockDef) -> std::io::Result<PathBuf
     std::fs::create_dir_all(&dir)?;
     let mut project =
         "[project]\nname = \"audit\"\n\n[board]\nfqbn = \"esp32:esp32:esp32\"\n".to_owned();
+    // NST1001 must observe the pulse counter at intervals no greater than 4 ms.
+    if kind == "nst1001" {
+        project.push_str("\n[run]\nperiod_ms = 1\n");
+    }
     // Blocks on a UART want it in the board settings; `uart_config` sets it up itself.
     let wants_uart = def.params.iter().any(|p| p.bus == BUS_UART_PORT) || kind != "uart_config";
     if wants_uart {
@@ -442,6 +446,14 @@ mod tests {
     #[test]
     fn a_library_driver_passes() {
         let check = check_block(&repo("library/dht22"), &lib());
+        assert!(!check.has_errors(), "{:?}", check.diags);
+        assert!(check.driver);
+        assert!(check.module_bytes.is_some());
+    }
+
+    #[test]
+    fn nst1001_library_driver_passes() {
+        let check = check_block(&repo("library/nst1001"), &lib());
         assert!(!check.has_errors(), "{:?}", check.diags);
         assert!(check.driver);
         assert!(check.module_bytes.is_some());

@@ -122,6 +122,11 @@ impl SendQueue {
         data.len() as i32
     }
 
+    /// Even an abandoned in-flight send must complete before handoff.
+    pub fn all_free(&self) -> bool {
+        self.jobs.iter().all(|j| j.state == State::Free)
+    }
+
     pub fn has_work(&self) -> bool {
         self.jobs.iter().any(|j| j.state == State::Queued)
     }
@@ -171,6 +176,23 @@ impl SendQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiescence_waits_for_abandoned_in_flight_write() {
+        let mut q = SendQueue::new();
+        let first = q.claim().unwrap();
+        let second = q.claim().unwrap();
+        assert_eq!(q.send(first, 0x21, &[7]), 1);
+        let mut buf = [0; MAX];
+        assert_eq!(q.take(&mut buf), Some((first, 0x21, 1)));
+        assert_eq!(q.send(second, 0x22, &[6]), 1);
+        q.release(first);
+        q.release(second);
+        assert!(!q.has_work());
+        assert!(!q.all_free()); // already running, not hidden by queue cancellation
+        q.done(first, 0);
+        assert!(q.all_free());
+    }
 
     #[test]
     fn one_write_per_slot_in_order() {

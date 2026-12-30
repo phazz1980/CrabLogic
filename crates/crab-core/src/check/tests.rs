@@ -805,10 +805,19 @@ fn var_timing_override_and_default_serialization() {
 }
 
 fn counter_messages(fqbn: &str, blocks: &[(&str, &str, &str)]) -> Vec<String> {
+    counter_messages_for_period(fqbn, blocks, crate::project::DEFAULT_PERIOD_MS)
+}
+
+fn counter_messages_for_period(
+    fqbn: &str,
+    blocks: &[(&str, &str, &str)],
+    period_ms: u32,
+) -> Vec<String> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
     let (lib, _) = Library::load(dir).unwrap();
     let mut project = pin_project(blocks);
     project.config.board.fqbn = fqbn.into();
+    project.config.run.period_ms = period_ms;
     check_project(&project, &lib)
         .diagnostics
         .into_iter()
@@ -875,6 +884,49 @@ fn counter_units_per_chip() {
     assert_eq!(
         m,
         ["блок «c0»: ESP32-C3: нет аппаратного счётчика, счёт на прерываниях GPIO — до ~50 кГц, нагружает процессор"]
+    );
+}
+
+#[test]
+fn nst1001_requires_hardware_pcnt_and_an_exclusive_input() {
+    let sensor = [("t", "nst1001", "pin = 4")];
+    let m = counter_messages_for_period("esp32:esp32:esp32c3", &sensor, 1);
+    assert_eq!(
+        m,
+        ["блок «t»: NST1001 требует аппаратный PCNT (ESP32, ESP32-S3 или ESP32-C6); ESP32-C3 не поддерживается"]
+    );
+    for board in [
+        "esp32:esp32:esp32",
+        "esp32:esp32:esp32s3",
+        "esp32:esp32:esp32c6",
+    ] {
+        let m = counter_messages_for_period(board, &sensor, 1);
+        assert!(m.is_empty(), "{board}: {m:#?}");
+    }
+    let m = counter_messages_for_period(
+        "esp32:esp32:esp32",
+        &[
+            ("t", "nst1001", "pin = 25"),
+            ("d", "digital_in", "pin = 25"),
+        ],
+        1,
+    );
+    assert_eq!(m, ["блок «d»: вывод GPIO25 уже занят блоком «t»"]);
+    // NST1001 consumes the same PCNT pool as other hardware counter blocks.
+    let m = counter_messages_for_period(
+        "esp32:esp32:esp32s3",
+        &[
+            ("c0", "fast_counter", "pin = 4"),
+            ("c1", "fast_counter", "pin = 5"),
+            ("c2", "fast_counter", "pin = 13"),
+            ("c3", "fast_counter", "pin = 14"),
+            ("t", "nst1001", "pin = 16"),
+        ],
+        1,
+    );
+    assert_eq!(
+        m,
+        ["на плате 5 быстрых счётчиков, у ESP32-S3 их 4 (блоки PCNT)"]
     );
 }
 

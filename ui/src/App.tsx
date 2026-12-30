@@ -35,6 +35,7 @@ import { isWrongPassword, needsPassword } from "@crab/shared/pullPassword";
 import { BlockDialog } from "@/logic/BlockDialog";
 import { CheckPanel } from "@/logic/CheckPanel";
 import { LogicCanvas } from "@/logic/LogicCanvas";
+import type { DebugObservationMode } from "@/logic/debugObservation";
 import { loadLogicZoom, saveLogicZoom, type LogicZoomChoice } from "@/logic/defaultZoom";
 import type { FocusRequest, FocusTarget } from "@crab/shared/logic/tags";
 import { PanelView } from "@/panel/PanelView";
@@ -73,6 +74,9 @@ export interface CentreAreaProps {
   projectGeneration: number;
   replacingProject: boolean;
   debugFocus?: boolean;
+  debugObservationMode?: DebugObservationMode;
+  debugObservationAvailable?: boolean;
+  onDebugObservationMode?: (mode: DebugObservationMode) => void;
   onOpenDebugParams?: (id: string) => void;
   revision: number;
   onReload: () => Promise<void>;
@@ -112,6 +116,9 @@ function CentreArea({
   projectGeneration,
   replacingProject,
   debugFocus = false,
+  debugObservationMode = "all",
+  debugObservationAvailable = false,
+  onDebugObservationMode,
   onOpenDebugParams,
   revision,
   onReload,
@@ -145,6 +152,9 @@ function CentreArea({
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <LogicCanvas
           debugOn={debugFocus}
+          debugObservationMode={debugObservationMode}
+          debugObservationAvailable={debugObservationAvailable}
+          onDebugObservationMode={onDebugObservationMode}
           onOpenDebugParams={onOpenDebugParams}
           revision={revision}
           onReload={onReload}
@@ -261,16 +271,18 @@ export default function App() {
   const panel = usePanelData(panelIndex, mode === "panel", revision);
   /** The last job (upload or flash) from the backend. */
   const [job, setJob] = useState<JobEvent | null>(null);
+  const [checkPopup, setCheckPopup] = useState<import("@/components/AppBar").CheckPopupState | null>(null);
+  const dismissCheck = useCallback(() => setCheckPopup(null), []);
   /** A short message about a failed job. */
   const [toast, setToast] = useState<{ text: string } | null>(null);
   const [selectedPort, setSelectedPort] = useState<string>("");
   const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
   const logId = useRef(1);
-  const busy = job?.state === "running";
+  const busy = job?.state === "running" || checkPopup?.state === "running";
 
-  const appendLog = useCallback((level: LogEntry["level"], text: string) => {
+  const appendLog = useCallback((level: LogEntry["level"], text: string, block?: string) => {
     if (!text) return;
-    setLogEntries((prev) => [...prev, { id: logId.current++, level, text }].slice(-500));
+    setLogEntries((prev) => [...prev, { id: logId.current++, level, text, block }].slice(-500));
   }, []);
   const clearLog = useCallback(() => setLogEntries([]), []);
   const [associationWarning, setAssociationWarning] = useState<"missing" | "other" | null>(null);
@@ -316,6 +328,8 @@ export default function App() {
   /** The debug link: its summary (null when never connected); its ports go to simStore like the simulation. */
   const [debugInfo, setDebugInfo] = useState<DebugInfo | null>(null);
   const debugOn = debugInfo?.connected ?? false;
+  const [debugObservationMode, setDebugObservationMode] = useState<DebugObservationMode>("all");
+  useEffect(() => { if (!debugOn) setDebugObservationMode("all"); }, [debugOn]);
   const debugParamsOnline = debugOn && debugInfo?.online === true;
   const [debugParamsBlock, setDebugParamsBlock] = useState<string>();
   const dialogBlock = debugOn ? (debugParamsOnline && debugParamsBlock) : propertiesBlock;
@@ -393,6 +407,7 @@ export default function App() {
       firmware_mismatch: frame.firmware_mismatch,
       safe_mode: frame.safe_mode,
       text_debug_unavailable: frame.text_debug_unavailable,
+      watch_mask: frame.watch_mask,
       forced: frame.forced,
       address: frame.address,
     };
@@ -605,17 +620,24 @@ export default function App() {
   const closeToast = useCallback(() => setToast(null), []);
   const closeReport = useCallback(() => setReport(null), []);
 
-  /** Check of the logic: the panel shows the rows, the status bar the count. */
+  /** F7 summary lives under the check button; all diagnostic rows remain in Messages. */
   const check = useCallback(async () => {
+    setReport(null);
+    setMessage(null);
+    setCheckPopup({ state: "running" });
     try {
       const result = await api.checkProject();
       const next = reportFromCheck(result);
-      setReport(next);
-      showInfo(reportSummary(next));
+      setCheckPopup({ state: next.errors.length ? "error" : "ok", report: next });
+      appendLog(next.errors.length ? "error" : next.warnings.length ? "warning" : "ok", reportSummary(next));
+      for (const item of next.errors) appendLog("error", item.text, item.block ?? undefined);
+      for (const item of next.warnings) appendLog("warning", item.text, item.block ?? undefined);
     } catch (e) {
-      showError(e);
+      const text = errorText(e);
+      setCheckPopup({ state: "error", text });
+      appendLog("error", text);
     }
-  }, [showError, showInfo]);
+  }, [appendLog]);
 
   /** Build of the modules: a failure goes to the panel as an error row. */
   const build = useCallback(async () => {
@@ -631,15 +653,26 @@ export default function App() {
   }, [showError, showInfo]);
 
   const upload = useCallback(
-    async (port: string | null) => {
+    async (port: string | null, forceMaster = false) => {
       try {
-        if (port === null) {
-          const s = await api.projectSettings();
-          const target = s.host ?? s.port;
-          if (target && !window.confirm(`Залить модули на ${target}?`)) return;
+        if (forceMaster || port === null) {
+          const settings = port === null ? await api.projectSettings() : null;
+          const target = port ?? settings?.host ?? settings?.port;
+          if (forceMaster) {
+            if (!window.confirm(`Принудительно обновить ядро и залить проект${target ? ` на ${target}` : ""}?`)) return;
+          } else if (target && !window.confirm(`Залить проект на ${target}?`)) return;
+        }
+        let prepareOta = false;
+        // A USB layout migration requires explicit local approval, not a
+        // network fallback. Standard F5 remains available if declined.
+        if (port && /^COM\d+$/i.test(port)) {
+          const settings = await api.projectSettings();
+          if (settings.fqbn.toLowerCase().includes("c6") && await api.otaPreparationAvailable(settings.host)) {
+            prepareOta = window.confirm("Подготовить ESP32-C6 к обновлению ядра по Wi-Fi? Будет сделан полный бэкап flash, проверена новая разметка и перенесены модули. Для защищённого соединения используется время компьютера. Отмена — обычная USB-заливка.");
+          }
         }
         if (debugOnRef.current && !(await stopDebug())) return;
-        await api.upload(port, false);
+        await api.upload(port, false, forceMaster, prepareOta);
       } catch (e) {
         showError(e);
       }
@@ -647,8 +680,9 @@ export default function App() {
     [showError, stopDebug],
   );
 
-  const flash = useCallback(
+  const manualFlash = useCallback(
     async (port: string | null) => {
+      if (!window.confirm("Ручная прошивка ядра по USB может изменить загрузочные разделы. Продолжить?")) return;
       try {
         if (debugOnRef.current && !(await stopDebug())) return;
         await api.flashMaster(port);
@@ -665,10 +699,7 @@ export default function App() {
       api.onJob((ev) => {
         setJob(ev);
         if (ev.state === "ok") appendLog("ok", ev.text);
-        if (ev.state === "error") {
-          setToast({ text: ev.text });
-          appendLog("error", ev.text);
-        }
+        if (ev.state === "error") appendLog("error", ev.text);
       }),
     [appendLog],
   );
@@ -993,7 +1024,7 @@ export default function App() {
   const dirtyRef = useRef(false);
   dirtyRef.current = status?.dirty ?? false;
   useEffect(() => {
-    if (demoMode) return;
+    if (demoMode || !api.isTauri()) return;
     const un = getCurrentWindow().onCloseRequested((e) => {
       if (dirtyRef.current && !window.confirm("Есть несохранённые изменения. Закрыть без сохранения?")) {
         e.preventDefault();
@@ -1031,6 +1062,9 @@ export default function App() {
           break;
         case "upload":
           if (!demoMode && !busy && status?.name != null) void upload(null);
+          break;
+        case "forceMaster":
+          if (!demoMode && !busy && status?.name != null) void upload(null, true);
           break;
         case "fullscreen":
           void api.toggleFullscreen();
@@ -1146,12 +1180,18 @@ export default function App() {
         onCheck={check}
         onBuild={build}
         onUpload={upload}
-        onFlash={flash}
+        onManualFlash={manualFlash}
+        job={job}
+        checkPopup={checkPopup}
+        onDismissCheck={dismissCheck}
         onPull={pull}
         simOn={simOn}
         onToggleSim={toggleSim}
         debugOn={debugOn}
         debugConnecting={debugConnecting}
+        debugObservationMode={debugObservationMode}
+        debugObservationAvailable={debugInfo?.watch_mask === true && debugInfo.online}
+        onDebugObservationMode={setDebugObservationMode}
         debugStatus={debugInfo?.status ?? ""}
         debugForced={debugInfo?.forced ?? 0}
         onToggleDebug={activateDebug}
@@ -1194,6 +1234,9 @@ export default function App() {
           projectGeneration={projectGeneration}
           replacingProject={replacingProject}
           debugFocus={debugOn}
+          debugObservationMode={debugObservationMode}
+          debugObservationAvailable={debugInfo?.watch_mask === true && debugInfo.online}
+          onDebugObservationMode={setDebugObservationMode}
           onOpenDebugParams={debugParamsOnline ? setDebugParamsBlock : undefined}
           revision={revision}
           onReload={reload}
@@ -1248,6 +1291,7 @@ export default function App() {
 
       <BottomPanel
         log={logEntries}
+        onFocusBlock={(id) => focusOn({ kind: "block", id })}
         onClearLog={clearLog}
         selectedPort={selectedPort === "" ? null : selectedPort}
         busy={busy}
@@ -1271,7 +1315,7 @@ export default function App() {
       )}
 
       </DebugReadPanel>
-      <StatusBar status={status} message={message} job={job} boardAddress={debugInfo?.address ?? null} onBoardAddress={(ip) => api.openBoardPage(ip).catch(showError)} />
+      <StatusBar status={status} message={message} boardAddress={debugInfo?.address ?? null} onBoardAddress={(ip) => api.openBoardPage(ip).catch(showError)} />
 
       {toast && <Toast text={toast.text} onClose={closeToast} />}
 

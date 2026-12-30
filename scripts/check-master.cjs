@@ -32,7 +32,13 @@ for (const segment of segments) {
 }
 assert.equal(pages.length, 1, chip + ': expected one device page');
 assert.ok(pages[0].includes(Buffer.concat([adapter, Buffer.from('</script></body></html>')])), chip + ': outdated adapter');
-assert.ok(segments.some(s => s.includes(caps)), chip + ': wrong chip or capabilities');
+const baseCaps = chip === 'esp32c6' ? caps.replace(/,aot$/, '') : caps;
+assert.ok(baseCaps && segments.some(s => s.includes(baseCaps)), chip + ': wrong chip or capabilities');
+if (chip === 'esp32c6') {
+  assert.ok(elf.includes('crab_wamr_c6_xip_available') && segments.some(s => s.includes(',aot')),
+    'esp32c6: expected the AOT-enabled master');
+}
+assert.ok(!segments.some(s => s.includes('profile start')), chip + ': profiling firmware is not a release');
 assert.ok(segments.some(s => s.includes(version)), chip + ': wrong version');
-assert.ok(segments.some(s => s.includes('caps=us,bus,text,scope_stream,scope_mask,rate')), chip + ': outdated debug protocol (rebuild master and editor together)');
+assert.ok(segments.some(s => s.includes('caps=us,bus,text,scope_stream,scope_mask,watch_mask,rate')), chip + ': outdated debug protocol (rebuild master and editor together)');
 console.log(chip, 'adapter SHA256', crypto.createHash('sha256').update(adapter).digest('hex'));

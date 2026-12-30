@@ -50,8 +50,37 @@ struct Ports {
 /// scan priority while it holds it (the protocol only, never the port).
 static STATE: Spin<Option<State>> = Spin::new(None);
 
+#[cfg(feature = "transient4-storage")]
+static MAINTENANCE: crab_master_rs::maintenance::Gate = crab_master_rs::maintenance::Gate::new();
+#[cfg(feature = "transient4-storage")]
+static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+#[cfg(feature = "transient4-storage")]
+static STOP_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+#[cfg(feature = "transient4-storage")]
+pub(super) fn begin_freeze() {
+    MAINTENANCE.close();
+}
+#[cfg(feature = "transient4-storage")]
+pub(super) fn finish_freeze(timeout: Duration) -> bool {
+    use std::sync::atomic::Ordering;
+    let start = Instant::now();
+    loop {
+        if MAINTENANCE.drained() && STOPPED.load(Ordering::Acquire) {
+            return STOP_OK.load(Ordering::Acquire);
+        }
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// `modbus(op, a, b, c, d)`: the import of modules. Never waits for a port.
 pub fn call(op: i32, a: i32, b: i32, c: i32, d: i32) -> i32 {
+    #[cfg(feature = "transient4-storage")]
+    if MAINTENANCE.closed() {
+        return 0;
+    }
     let mut guard = STATE.lock_scan();
     let state = guard.get_or_insert_with(|| State {
         host: ModbusHost::new(),
@@ -214,15 +243,45 @@ fn open(state: &mut Ports, role: RoleSettings) {
 }
 
 fn start_task() -> bool {
+    #[cfg(feature = "transient4-storage")]
+    STOPPED.store(false, std::sync::atomic::Ordering::Release);
     let spawned = super::spawn_background(b"modbus\0", 6144, || {
         let started = Instant::now();
         let mut ports = Ports::default();
         loop {
+            #[cfg(feature = "transient4-storage")]
+            let Some(admission) = MAINTENANCE.enter() else {
+                break;
+            };
             poll_all(&mut ports, started.elapsed().as_millis() as u64);
+            #[cfg(feature = "transient4-storage")]
+            drop(admission);
             std::thread::sleep(POLL);
+        }
+        #[cfg(feature = "transient4-storage")]
+        {
+            use std::sync::atomic::Ordering;
+            let mut ok = true;
+            for uart in [ports.rtu_master.take(), ports.rtu_slave.take()]
+                .into_iter()
+                .flatten()
+            {
+                // Prior frame may already be in HW FIFO; never acknowledge
+                // until TX finished and installed driver was retired.
+                let done =
+                    unsafe { sys::uart_wait_tx_done(uart.port, sys::configTICK_RATE_HZ / 2) }
+                        == sys::ESP_OK;
+                let removed = unsafe { sys::uart_driver_delete(uart.port) } == sys::ESP_OK;
+                ok &= done && removed;
+            }
+            drop(ports);
+            STOP_OK.store(ok, Ordering::Release);
+            STOPPED.store(true, Ordering::Release);
         }
     });
     if !spawned {
+        #[cfg(feature = "transient4-storage")]
+        STOPPED.store(true, std::sync::atomic::Ordering::Release);
         note("задача опроса не запущена".into());
     }
     spawned

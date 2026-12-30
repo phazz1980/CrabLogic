@@ -4,11 +4,12 @@
 //! (`crab-editor/src/debugview.rs`): the session is exclusive with the simulation, the port monitor,
 //! uploads and flashing.
 
+use crab_debug::master::Observation;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crab_build::{net_link::BoardLink, Chosen};
 use crab_codegen::Program;
@@ -153,6 +154,7 @@ pub struct DebugFrame {
     pub firmware_mismatch: Option<FirmwareMismatch>,
     pub safe_mode: Option<SafeModeInfo>,
     pub text_debug_unavailable: bool,
+    pub watch_mask: bool,
     /// The cycle and memory figures of the board (the diagnostics window); none while it has not told.
     pub diag: Option<crate::diag::DiagInfo>,
     /// Inputs, variables and array elements with live values (the «Значения» window).
@@ -193,12 +195,39 @@ fn firmware_mismatch(master_id: Option<&str>, bundled: Option<&str>) -> Option<F
     })
 }
 
+#[derive(Clone, Default)]
+struct CapturePlan {
+    precise: Vec<usize>,
+    rate: Vec<usize>,
+    observation: Option<Observation>,
+    panel: Option<(Instant, Observation)>,
+}
+
+impl CapturePlan {
+    fn effective(&self) -> Option<Observation> {
+        let mut selected = self.observation.clone()?;
+        selected.numbers.extend(self.precise.iter().copied());
+        if let Some((until, panel)) = &self.panel {
+            if Instant::now() < *until {
+                selected.numbers.extend(panel.numbers.iter().copied());
+                selected.texts.extend(panel.texts.iter().copied());
+            }
+        }
+        selected.numbers.sort_unstable();
+        selected.numbers.dedup();
+        selected.texts.sort_unstable();
+        selected.texts.dedup();
+        Some(selected)
+    }
+}
+
 /// A running session with its relay thread.
 struct Running {
     web_panel: Option<web_panel::UsbPanel>,
     plots: Mutex<Vec<String>>,
     visible: Mutex<Vec<String>>,
-    capture: Arc<Mutex<(Vec<usize>, Vec<usize>)>>,
+    capture: Arc<Mutex<CapturePlan>>,
+    observation: Mutex<Option<Vec<String>>>,
     session: Arc<MasterSession>,
     outputs: Vec<Output>,
     watch: crate::watch::Watch,
@@ -302,6 +331,7 @@ fn frame_of(live: &Live, outputs: &[Output]) -> DebugFrame {
                 bad_boots,
                 trip: live.master_trip.clone(),
             }),
+        watch_mask: live.watch_mask,
         text_debug_unavailable: live.connected
             && live.text_watch == Some(false)
             && !live.texts.is_empty(),
@@ -482,6 +512,7 @@ fn off_frame() -> DebugFrame {
         firmware_mismatch: None,
         safe_mode: None,
         text_debug_unavailable: false,
+        watch_mask: false,
         diag: None,
         values: Vec::new(),
         texts: Vec::new(),
@@ -535,12 +566,14 @@ fn relay_frames(
     watch: crate::watch::Watch,
     stop: Arc<AtomicBool>,
     bundled: Option<String>,
-    capture: Arc<Mutex<(Vec<usize>, Vec<usize>)>>,
+    capture: Arc<Mutex<CapturePlan>>,
 ) {
     let mut sent = None;
+    let mut observed = None;
     let mut prev: Option<DebugFrame> = None;
     let mut cursor = TimelineCursor::new(outputs.len());
     let mut seen = 0;
+    let mut previous_uptime = None;
     while !stop.load(Ordering::Acquire) {
         thread::sleep(FRAME_EVERY);
         if stop.load(Ordering::Acquire) {
@@ -550,18 +583,49 @@ fn relay_frames(
             break;
         };
         let live = session.snapshot();
-        if live.connected && live.scope && live.schema_matches == Some(true) {
+        if live
+            .uptime_ms
+            .zip(previous_uptime)
+            .is_some_and(|(new, old)| new < old)
+        {
+            observed = None;
+            sent = None;
+        }
+        previous_uptime = live.uptime_ms;
+        if live.connected && live.schema_matches == Some(true) {
             let desired = capture.lock().unwrap_or_else(|e| e.into_inner());
-            let state = (live.tune_epoch, live.scope_mask, desired.clone());
-            if sent.as_ref() != Some(&state) {
+            let selected = desired.effective();
+            let state = (live.tune_epoch, selected.clone());
+            if live.watch_mask && observed.as_ref() != Some(&state) {
+                session.send(Command::Observe(selected.clone()));
+                observed = Some(state);
+            }
+            let rate = if let Some(ref s) = selected {
+                desired
+                    .rate
+                    .iter()
+                    .copied()
+                    .filter(|i| s.numbers.contains(i))
+                    .collect()
+            } else {
+                desired.rate.clone()
+            };
+            let state = (
+                live.tune_epoch,
+                live.scope_mask,
+                desired.precise.clone(),
+                rate,
+            );
+            if live.scope && sent.as_ref() != Some(&state) {
                 session.send(Command::Visible {
-                    precise: desired.0.clone(),
-                    rate: desired.1.clone(),
+                    precise: state.2.clone(),
+                    rate: state.3.clone(),
                 });
                 sent = Some(state);
             }
         } else {
             sent = None;
+            observed = None;
         }
         drop(session);
         let mut next = frame_of(&live, &outputs);
@@ -651,13 +715,83 @@ pub fn stop_session(app: &AppHandle) {
     app.state::<Arc<EditLock>>().set_debug(false);
 }
 
+/// Keep transport semantics identical to the existing TCP debugging stream:
+/// timeout means no data yet, EOF means reconnect, and writes are bounded.
+struct ProtectedTransport(crab_update_host::desktop_ota::LogicStream);
+impl crab_debug::Transport for ProtectedTransport {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::{ErrorKind, Read};
+        match self.0.read(buf) {
+            Ok(0) => Err(ErrorKind::ConnectionAborted.into()),
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => Ok(0),
+            other => other,
+        }
+    }
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        self.0.write_all(bytes)?;
+        self.0.flush()
+    }
+}
+
+/// The enrolled profile must use the same verified channel as F5. Do not
+/// silently downgrade to the old plaintext listener on an auth failure.
+fn protected_connector(path: std::path::PathBuf, host: &str, password: &str, cancel: Arc<AtomicBool>) -> Result<Connector, String> {
+    use crab_update_host::desktop_ota;
+    let host = crab_debug::net::with_port(host);
+    let board = desktop_ota::configured_logic_target(&path, &host)?;
+    if password.is_empty() { return Err("Для защищённой отладки нужен пароль проекта".into()); }
+    let password = password.to_owned();
+    let open = move || -> std::io::Result<Box<dyn crab_debug::Transport>> {
+        if cancel.load(Ordering::Acquire) { return Err(std::io::ErrorKind::Interrupted.into()); }
+        let mut stream = desktop_ota::open_logic_stream(&path, &host, &board, false, &cancel).map_err(std::io::Error::other)?;
+        crab_build::net_link::login_protected(&mut stream, &password).map_err(std::io::Error::other)?;
+        stream.set_write_timeout(Duration::from_millis(500))?;
+        Ok(Box::new(ProtectedTransport(stream)))
+    };
+    // Initial connection is made before the 5-second schema verdict window,
+    // otherwise old managed cores would be mistaken for disconnected boards.
+    let first = Mutex::new(Some(open().map_err(|e| e.to_string())?));
+    Ok(Box::new(move || {
+        if let Some(stream) = first.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            Ok(stream)
+        } else { open() }
+    }))
+}
+
+fn protected_mqtt_connector(project:&Project,lib:&Library,store:&LocalValues,board:&str,cancel:Arc<AtomicBool>)->Result<Connector,String>{
+    use crab_update_host::{desktop_ota,mqtt_stream::Broker};
+    let settings=project.mqtt_maintenance_broker(lib,store)?.ok_or("Обновление и защищённое подключение через MQTT выключены в настройках проекта.")?;
+    let broker=Broker{host:settings.host.clone(),port:settings.port,user:settings.user.clone(),password:settings.password.clone(),keep_alive:settings.keep_alive};
+    let path=desktop_ota::mqtt_profile(crab_core::local::config_dir().as_deref(),board)?;
+    let board=board.to_owned();let password=project.config.project.password.clone();
+    if password.is_empty(){return Err("Для защищённой отладки нужен пароль проекта.".into());}
+    let open=move||->std::io::Result<Box<dyn crab_debug::Transport>>{
+        if cancel.load(Ordering::Acquire){return Err(std::io::ErrorKind::Interrupted.into());}
+        let mut stream=desktop_ota::open_logic_mqtt(&path,&board,broker.clone(),false,&cancel).map_err(std::io::Error::other)?;
+        crab_build::net_link::login_protected(&mut stream,&password).map_err(std::io::Error::other)?;
+        stream.set_write_timeout(Duration::from_millis(500))?;
+        Ok(Box::new(ProtectedTransport(stream)))
+    };
+    let first=Mutex::new(Some(open().map_err(|e|e.to_string())?));
+    Ok(Box::new(move||if let Some(stream)=first.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(){Ok(stream)}else{open()}))
+}
 /// Connector of the link: USB, or the network with the project password.
-fn connector(project: &Project, chosen: &Chosen) -> Result<Connector, String> {
+fn connector(project: &Project, lib:&Library, store:&LocalValues, chosen: &Chosen, stop: Arc<AtomicBool>) -> Result<Connector, String> {
     match chosen {
         Chosen::Serial(port) => Ok(crab_debug::transport::serial(port)),
         Chosen::Net(host) => {
+            if let Some(board)=host.strip_prefix("mqtt:"){return protected_mqtt_connector(project,lib,store,board,stop);}
             // An open board takes an empty password; a keyed one answers NoPassword at login.
             let password = &project.config.project.password;
+            let selected_host = crab_debug::net::with_port(host);
+            if let Some(path) = crab_update_host::desktop_ota::resolve_network_profile(
+                crab_core::local::config_dir().as_deref(),
+                &selected_host,
+                std::env::var_os("CRAB_OTA_CONFIG").map(std::path::PathBuf::from),
+            )? {
+                return protected_connector(path, host, password, stop);
+            }
             Ok(crab_debug::transport::tcp(host, password))
         }
     }
@@ -693,6 +827,7 @@ fn connect_session(
     app.state::<crate::monitor::MonitorSlot>().release(app);
 
     let chosen = match link {
+        Some(text) if text.starts_with("mqtt:")=>Chosen::Net(text),
         Some(text) => match BoardLink::parse(&text) {
             BoardLink::Serial(port) => Chosen::Serial(port),
             BoardLink::Tcp(host) => Chosen::Net(host),
@@ -702,7 +837,6 @@ fn connect_session(
     // The same project the upload built (local values included), or the CRCs differ.
     let store = LocalValues::open_default().map_err(|e| e.to_string())?;
     let project = project.with_local(&lib, &store);
-    let connector = connector(&project, &chosen)?;
 
     let prepared = crab_codegen::prepare(&project, &lib);
     let mut program = Program::build(&prepared, &lib).map_err(|e| e.to_string())?;
@@ -717,6 +851,8 @@ fn connect_session(
     bind_vars(&mut outputs, &project, &table);
     let watch =
         crate::watch::watch_of(&table, &crate::watch::input_indexes(&project, &lib, &table));
+    let stop = Arc::new(AtomicBool::new(false));
+    let connector = connector(&project,&lib,&store, &chosen, stop.clone())?;
     let session = Arc::new(MasterSession::start(table, modules, connector, || {}));
     // The board names its modules in the first moments: wait for the verdict (match or not), so
     // the editor can upload at once instead of showing a board that runs another schema.
@@ -731,6 +867,7 @@ fn connect_session(
     // The link never came up (a closed socket, a wrong address): say so, not a dead "connected" state.
     if !live.connected && !live.needs_password {
         let status = live.status.clone();
+        stop.store(true, Ordering::Release);
         drop(session);
         return Err(status);
     }
@@ -738,6 +875,7 @@ fn connect_session(
     if let Some(message) =
         crab_core::pins::master_chip_mismatch(&project.config.board, &live.modcaps)
     {
+        stop.store(true, Ordering::Release);
         drop(session);
         return Err(message);
     }
@@ -750,8 +888,7 @@ fn connect_session(
     }
     (first.values, first.texts) = crate::watch::values_of(&live, &watch);
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let capture = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+    let capture = Arc::new(Mutex::new(CapturePlan::default()));
     let relay = {
         let capture = capture.clone();
         let (app, weak, outputs, watch, stop) = (
@@ -782,6 +919,7 @@ fn connect_session(
         web_panel,
         plots: Mutex::default(),
         visible: Mutex::default(),
+        observation: Mutex::default(),
         capture,
         session,
         outputs,

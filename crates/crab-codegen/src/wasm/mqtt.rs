@@ -31,6 +31,14 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn mqtt_block(&mut self, inst: &Instance) -> Result<bool, WasmError> {
+        if self.program.project.config.run.mqtt_enabled == Some(false)
+            && matches!(
+                inst.block.kind.as_str(),
+                "mqtt" | "mqtt_publish" | "mqtt_subscribe"
+            )
+        {
+            return Ok(true);
+        }
         match inst.block.kind.as_str() {
             "mqtt" => self.mqtt_client(inst)?,
             "mqtt_publish" => self.mqtt_publish(inst)?,
@@ -61,6 +69,11 @@ impl Emitter<'_, '_> {
         self.mqtt_num(2, keepalive);
         self.mqtt_num(3, eth as i32);
         self.mqtt_num(4, subs);
+        // Old kernels ignore this reserved setting; actual authorization is
+        // gated by the mqtt_ota capability and the independent device pin.
+        let ota = self.program.project.mqtt_ota_enabled();
+        if ota { self.extras.insert("mqtt_ota1"); }
+        self.mqtt_num(5, i32::from(ota));
         self.mqtt_num(63, 0);
         self.c_i(1);
         self.op(I::GlobalSet(done));

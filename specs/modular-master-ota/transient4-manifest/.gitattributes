@@ -1,0 +1,2 @@
+# Signatures bind exact raw bytes, including whitespace/escapes and malformed JSON.
+fixtures/* -text -diff
